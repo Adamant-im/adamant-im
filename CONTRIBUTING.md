@@ -254,10 +254,10 @@ snippet differ from the source. Browsers enforce every delivered policy, so a he
 from the build's meta policy silently narrows it. Server operators must reinstall the nginx snippet
 whenever it changes.
 
-The build fails if a generated JavaScript chunk contains a direct `eval` or a `Function`
-constructor. This gate scans reachable emitted chunks and direct lexical calls; runtime CSP remains
-the enforcement boundary for indirect forms. Keep runtime dependencies compatible with this gate
-instead of adding `unsafe-eval`.
+The build fails if an emitted JavaScript chunk contains a direct `eval` or `Function` call or a
+simple assignment that aliases the `Function` constructor. The runtime CSP also blocks dynamic
+execution through indirect forms. Keep runtime dependencies compatible with this gate instead of
+adding `unsafe-eval`.
 
 #### Verifying deployed CSP
 
@@ -296,7 +296,7 @@ curl --socks5-hostname 127.0.0.1:9050 -sS -D - -o /dev/null http://<onion-addres
 
 ## Playwright Smoke Checks
 
-Install Chromium for local e2e runs:
+Install Chromium and WebKit for local e2e runs:
 
 ```bash
 npm run test:e2e:install
@@ -378,9 +378,15 @@ npm run electron:serve
 
 ### macOS signing and notarization (local/CI)
 
-For distributable macOS builds, use a valid `Developer ID Application` certificate and notarization.
+The macOS CI workflow builds and signs the Electron app with a `Developer ID Application`
+certificate and packages DMGs. CI currently skips notarization.
 
-The notarization hook (`scripts/electron/notarize.cjs`) supports 3 auth strategies:
+If you trust the source and have verified the download, try opening the app once. Then go to
+**System Settings → Privacy & Security → Open Anyway** and confirm the exception for that app.
+See [Apple's Gatekeeper instructions](https://support.apple.com/en-us/102445).
+
+Local notarization is available through the opt-in npm scripts. The notarization hook
+(`scripts/electron/notarize.cjs`) supports three authentication strategies:
 
 1. Apple ID + app-specific password
 2. Keychain profile (`xcrun notarytool store-credentials`)

@@ -1,7 +1,7 @@
-import { beforeEach, expect, vi } from 'vitest'
+import { beforeEach, vi } from 'vitest'
 import { createPinia, setActivePinia } from 'pinia'
 import { config as testUtilsConfig } from '@vue/test-utils'
-import vueSnapshotSerializer from 'jest-serializer-vue'
+import '@/lib/configureZod'
 import '../__mocks__/globals'
 
 const createMemoryStorage = () => {
@@ -165,5 +165,4 @@ beforeEach(() => {
 ensureMediaDevicesApi()
 ensureCanvasContextApi()
 
-expect.addSnapshotSerializer(vueSnapshotSerializer)
 globalThis.jest = vi
