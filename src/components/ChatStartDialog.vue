@@ -34,7 +34,7 @@
                 />
               </template>
               <v-list :class="`${className}__menu-list`">
-                <v-list-item :class="`${className}__menu-item`" @click="showQrcodeScanner = true">
+                <v-list-item :class="`${className}__menu-item`" @click="openQrcodeScanner">
                   <v-list-item-title :class="`${className}__menu-item-title`">
                     {{ $t('transfer.decode_from_camera') }}
                   </v-list-item-title>
@@ -58,20 +58,13 @@
         </v-col>
 
         <v-col cols="12" :class="`${className}__btn-show-qrcode`">
-          <a :class="`${className}__link`" @click="showQrcodeRendererDialog = true">
+          <a :class="`${className}__link`" @click="openQrcodeRenderer">
             {{ $t('chats.show_my_qr_code') }}
           </a>
         </v-col>
       </v-row>
     </v-card>
 
-    <qrcode-scanner-dialog
-      v-if="showQrcodeScanner"
-      v-model="showQrcodeScanner"
-      @scan="onScanQrcode"
-    />
-
-    <qrcode-renderer-dialog v-model="showQrcodeRendererDialog" :text="uri" logo />
   </v-dialog>
 </template>
 
@@ -82,17 +75,14 @@ import { Cryptos } from '@/lib/constants'
 import { generateURI, parseURIasAIP } from '@/lib/uri'
 import validateAddress from '@/lib/validateAddress'
 import QrcodeCapture from '@/components/QrcodeCapture.vue'
-import QrcodeScannerDialog from '@/components/QrcodeScannerDialog.vue'
-import QrcodeRendererDialog from '@/components/QrcodeRendererDialog.vue'
 import partnerName from '@/mixins/partnerName'
 import { mdiDotsVertical } from '@mdi/js'
 import { logger } from '@/utils/devTools/logger'
+import { useModalsStore } from '@/stores/modals'
 
 export default {
   components: {
-    QrcodeCapture,
-    QrcodeScannerDialog,
-    QrcodeRendererDialog
+    QrcodeCapture
   },
   mixins: [partnerName],
   props: {
@@ -104,17 +94,18 @@ export default {
       required: true
     }
   },
-  emits: ['start-chat', 'error', 'update:modelValue'],
+  emits: ['close', 'dismiss', 'update:modelValue'],
   setup() {
+    const modalsStore = useModalsStore()
+
     return {
-      mdiDotsVertical
+      mdiDotsVertical,
+      modalsStore
     }
   },
   data: () => ({
     recipientAddress: '',
     recipientName: '',
-    showQrcodeScanner: false,
-    showQrcodeRendererDialog: false,
     uriMessage: ''
   }),
   computed: {
@@ -156,8 +147,26 @@ export default {
         return Promise.reject(new Error(this.$t('chats.incorrect_address')))
       }
 
-      this.$emit('start-chat', this.recipientAddress, this.uriMessage, this.recipientName, true)
+      this.$emit('close', {
+        partnerId: this.recipientAddress,
+        messageText: this.uriMessage,
+        partnerName: this.recipientName,
+        retrieveKey: true
+      })
       this.closeDialog()
+    },
+
+    async openQrcodeScanner() {
+      const uri = await this.modalsStore.open({ component: 'QrcodeScannerDialog' })
+
+      if (uri) this.onScanQrcode(uri)
+    },
+
+    openQrcodeRenderer() {
+      this.modalsStore.open({
+        component: 'QrcodeRendererDialog',
+        props: { text: this.uri, logo: true }
+      })
     },
 
     // Clear all values
@@ -200,7 +209,7 @@ export default {
           e.preventDefault()
           this.getInfoFromURI(data)
         } else {
-          this.$emit('error', this.$t('transfer.error_incorrect_address', { crypto: 'ADM' }))
+          this.showError(this.$t('transfer.error_incorrect_address', { crypto: 'ADM' }))
         }
       })
     },
@@ -231,8 +240,11 @@ export default {
         }
         this.startChat()
       } else {
-        this.$emit('error', this.$t('chats.incorrect_address', { crypto: Cryptos.ADM }))
+        this.showError(this.$t('chats.incorrect_address', { crypto: Cryptos.ADM }))
       }
+    },
+    showError(message) {
+      this.$store.dispatch('snackbar/show', { message })
     },
     isValidUserAddress() {
       return validateAddress(Cryptos.ADM, this.recipientAddress)

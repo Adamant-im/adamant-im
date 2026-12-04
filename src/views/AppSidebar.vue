@@ -63,6 +63,7 @@ import { useScreenSize } from '@/hooks/useScreenSize'
 import { sidebarLayoutKey } from '@/lib/constants'
 import { filterRouteParams } from '@/router/filterRouteParams'
 import { useChatStateStore } from '@/stores/modal-state'
+import { useModalsStore } from '@/stores/modals'
 import { storeToRefs } from 'pinia'
 
 const store = useStore()
@@ -197,30 +198,17 @@ if (SAVED_WIDTH_KEY) {
   }
 }
 
-const {
-  actionsDropdownMessageId,
-  isShowPartnerInfoDialog,
-  isShowFreeTokensDialog,
-  isShowSetPasswordDialog,
-  isChatMenuOpen,
-  isEmojiPickerOpen
-} = storeToRefs(chatStateStore)
-const { setShowChatStartDialog } = chatStateStore
+const { actionsDropdownMessageId, isChatMenuOpen, isEmojiPickerOpen } = storeToRefs(chatStateStore)
+const modalsStore = useModalsStore()
 const isSnackbarShowing = computed(() => store.state.snackbar.show)
 const noActiveNodesDialog = computed(() => store.state.chat.noActiveNodesDialog)
-const isShowChatStartDialog = computed({
-  get: () => chatStateStore.isShowChatStartDialog,
-  set: (value) => setShowChatStartDialog(value)
-})
+const isModalOpen = computed(() => modalsStore.stack.some((modal) => modal.isOpen))
 
 const canPressEscape = computed(() => {
   return (
     !noActiveNodesDialog.value &&
-    !isShowChatStartDialog.value &&
-    !isShowFreeTokensDialog.value &&
-    !isShowSetPasswordDialog.value &&
+    !isModalOpen.value &&
     !isSnackbarShowing.value &&
-    !isShowPartnerInfoDialog.value &&
     !isChatMenuOpen.value &&
     !isEmojiPickerOpen.value &&
     actionsDropdownMessageId.value === -1
