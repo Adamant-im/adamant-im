@@ -12,8 +12,22 @@ const LINE_SEPARATOR = /\u2028/g
 export const LINE_BREAK_SYMBOL = '↵'
 const LINE_BREAK_VISUAL = `${LINE_BREAK_SYMBOL} `
 
-/** Everything outside the shared scheme allowlist is rendered as plain text */
-const EMAIL_PATTERN = /^(mailto):[^@]+@[^@]+\.[^@]+$/i
+/**
+ * Whether `href` is a `mailto:` address with a dotted domain: one `@`, a non-empty local part,
+ * no whitespace, and no empty domain label. Plain string checks run in linear time. The old
+ * `/^(mailto):[^@]+@[^@]+\.[^@]+$/i` let both domain quantifiers take dots, which backtracked
+ * quadratically on dot-heavy targets (#1053).
+ */
+export function isMailtoAddress(href: string): boolean {
+  if (href.slice(0, 7).toLowerCase() !== 'mailto:') return false
+
+  const address = href.slice(7)
+  const at = address.indexOf('@')
+  if (at <= 0 || address.includes('@', at + 1) || /\s/.test(address)) return false
+
+  const labels = address.slice(at + 1).split('.')
+  return labels.length > 1 && labels.every((label) => label.length > 0)
+}
 
 /**
  * Applied to the HTML produced by `marked`, never to the markdown source.
@@ -120,7 +134,7 @@ renderer.link = function ({ href, text }) {
   // Both the attribute and the label are escaped: an unescaped quote in `href` used to close
   // the inline `onClick` attribute and let the rest of the URL become a second,
   // attacker-chosen attribute such as `onmouseover`.
-  const isEmail = EMAIL_PATTERN.test(href)
+  const isEmail = isMailtoAddress(href)
   const isLink = !isEmail && hasAllowedUriScheme(href)
 
   // Unsupported protocol: render the label as plain text, as before
