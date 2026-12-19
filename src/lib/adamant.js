@@ -60,6 +60,27 @@ const normalizeCryptoBytes = (value, label) => {
   return toNaclBytes(value)
 }
 
+// libsodium refuses these keys (crypto_sign_ed25519_pk_to_curve25519 / crypto_box). Do the same before NaCl box:
+// a key that is not 32 bytes, encodes y >= 2^255 - 19, is not on the curve, or gives an all-zero X25519 shared
+// secret (the small-order points) would encrypt under a key anyone can compute. Returns null for such a key.
+const toBoxPublicKey = (edPublicKey, dhSecretKey) => {
+  if (edPublicKey.length !== 32) return null
+
+  // p = 2^255 - 19 is ed ff .. ff 7f little-endian; the top bit is the x sign, not part of y
+  const isNonCanonical =
+    (edPublicKey[31] & 0x7f) === 0x7f &&
+    edPublicKey.subarray(1, 31).every((byte) => byte === 0xff) &&
+    edPublicKey[0] >= 0xed
+  if (isNonCanonical) return null
+
+  const dhPublicKey = ed2curve.convertPublicKey(edPublicKey)
+  if (!dhPublicKey) return null
+
+  const sharedSecret = nacl.scalarMult(toNaclBytes(dhSecretKey), toNaclBytes(dhPublicKey))
+
+  return sharedSecret.every((byte) => byte === 0) ? null : dhPublicKey
+}
+
 /**
  * Converts provided `time` to Adamant's epoch timestamp
  * @param {number=} time timestamp to convert
@@ -399,10 +420,15 @@ adamant.encodeMessage = function (msg, recipientPublicKey, privateKey) {
   const nonce = nacl.randomBytes(24)
 
   const plainText = typeof msg === 'string' ? textEncoder.encode(msg) : toNaclBytes(msg)
-  const DHPublicKey = ed2curve.convertPublicKey(
-    normalizeCryptoBytes(recipientPublicKey, 'Recipient public key')
-  )
   const DHSecretKey = ed2curve.convertSecretKey(normalizeCryptoBytes(privateKey, 'Private key'))
+  const DHPublicKey = toBoxPublicKey(
+    normalizeCryptoBytes(recipientPublicKey, 'Recipient public key'),
+    DHSecretKey
+  )
+
+  if (!DHPublicKey) {
+    throw new Error('Recipient public key is not a valid public key for encryption')
+  }
 
   const encrypted = nacl.box(
     toNaclBytes(plainText),
@@ -426,10 +452,14 @@ adamant.encodeMessage = function (msg, recipientPublicKey, privateKey) {
  * @returns {string}
  */
 adamant.decodeMessage = function (msg, senderPublicKey, privateKey, nonce) {
-  const DHPublicKey = ed2curve.convertPublicKey(
-    normalizeCryptoBytes(senderPublicKey, 'Sender public key')
-  )
   const DHSecretKey = ed2curve.convertSecretKey(normalizeCryptoBytes(privateKey, 'Private key'))
+  const DHPublicKey = toBoxPublicKey(
+    normalizeCryptoBytes(senderPublicKey, 'Sender public key'),
+    DHSecretKey
+  )
+
+  if (!DHPublicKey) return ''
+
   const decrypted = nacl.box.open(
     normalizeCryptoBytes(msg, 'Encrypted message'),
     normalizeCryptoBytes(nonce, 'Nonce'),
@@ -523,10 +553,15 @@ adamant.decodeValue = function (source, privateKey, nonce) {
 adamant.encodeBinary = function (source, recipientPublicKey, privateKey) {
   const nonce = nacl.randomBytes(24)
 
-  const DHPublicKey = ed2curve.convertPublicKey(
-    normalizeCryptoBytes(recipientPublicKey, 'Recipient public key')
-  )
   const DHSecretKey = ed2curve.convertSecretKey(normalizeCryptoBytes(privateKey, 'Private key'))
+  const DHPublicKey = toBoxPublicKey(
+    normalizeCryptoBytes(recipientPublicKey, 'Recipient public key'),
+    DHSecretKey
+  )
+
+  if (!DHPublicKey) {
+    throw new Error('Recipient public key is not a valid public key for encryption')
+  }
 
   const encrypted = nacl.box(
     toNaclBytes(source),
@@ -550,10 +585,13 @@ adamant.encodeBinary = function (source, recipientPublicKey, privateKey) {
  * @returns {string} decoded value
  */
 adamant.decodeBinary = function (source, senderPublicKey, privateKey, nonce) {
-  const DHPublicKey = ed2curve.convertPublicKey(
-    normalizeCryptoBytes(senderPublicKey, 'Sender public key')
-  )
   const DHSecretKey = ed2curve.convertSecretKey(toNaclBytes(privateKey))
+  const DHPublicKey = toBoxPublicKey(
+    normalizeCryptoBytes(senderPublicKey, 'Sender public key'),
+    DHSecretKey
+  )
+
+  if (!DHPublicKey) return null
 
   return nacl.box.open(
     toNaclBytes(source),
