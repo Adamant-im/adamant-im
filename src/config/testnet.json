@@ -42,11 +42,7 @@
           },
           {
             "url": "https://info2.adm.im",
-            "alt_ip": "http://207.180.210.95:33088"
-          },
-          {
-            "url": "https://currencyinfo1.bbry.org",
-            "alt_ip": "http://147.93.132.93:1948"
+            "alt_ip": "http://195.26.255.137:33088"
           }
         ],
         "healthCheck": {
@@ -89,10 +85,6 @@
       "displayName": "btc-node",
       "list": [
         {
-          "url": "https://btcnode1.adamant.im/bitcoind",
-          "alt_ip": "http://75.119.138.235:44100/bitcoind"
-        },
-        {
           "url": "https://btcnode3.adamant.im/bitcoind",
           "alt_ip": "http://195.201.242.108:44099/bitcoind"
         },
@@ -117,10 +109,6 @@
           "docs": "https://github.com/blockstream/esplora/blob/master/API.md"
         },
         "list": [
-          {
-            "url": "https://btcnode1.adamant.im",
-            "alt_ip": "http://75.119.138.235:44100"
-          },
           {
             "url": "https://btcnode3.adamant.im",
             "alt_ip": "http://195.201.242.108:44099"
@@ -147,11 +135,7 @@
       "list": [
         {
           "url": "https://dashnode1.adamant.im",
-          "alt_ip": "http://45.85.147.224:44099"
-        },
-        {
-          "url": "https://dashnode2.adamant.im",
-          "alt_ip": "http://207.180.210.95:44099"
+          "alt_ip": "http://195.201.242.108:44101"
         },
         {
           "url": "https://dashnode1.bbry.org",
@@ -232,10 +216,6 @@
       "displayName": "eth-node",
       "list": [
         {
-          "url": "https://ethnode2.adamant.im",
-          "alt_ip": "http://95.216.114.252:44099"
-        },
-        {
           "url": "https://ethnode3.adamant.im",
           "alt_ip": "http://46.4.37.157:44099"
         },
@@ -260,10 +240,6 @@
           "docs": "https://github.com/Adamant-im/ETH-transactions-storage?tab=readme-ov-file#api-request-examples"
         },
         "list": [
-          {
-            "url": "https://ethnode2.adamant.im",
-            "alt_ip": "http://95.216.114.252:44099"
-          },
           {
             "url": "https://ethnode3.adamant.im",
             "alt_ip": "http://46.4.37.157:44099"
