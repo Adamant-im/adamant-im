@@ -61,10 +61,20 @@ Separately, `vue-i18n` 11.4.29 (and `@intlify/core-base`) is inside the affected
 (published 2026-12-16, not yet reported by `npm audit`). The application mitigates the long-tag
 fallback expansion issue because `applyLocale()` in `src/i18n.js` is the only runtime setter for
 `i18n.global.locale.value` and normalizes every input through `SUPPORTED_LOCALES` via
-`normalizeLocale()`, while `fallbackLocale` is fixed to `DEFAULT_LOCALE` / env configuration.
-Because no untrusted locale tag reaches `vue-i18n`, we intentionally wait for `11.5.2` to pass
-the seven-day release-age gate (2026-12-23) instead of adding an urgent exception to
-`.github/dependency-release-age-exceptions.json`.
+`normalizeLocale()`, while `fallbackLocale` is always `'en'` (`VUE_APP_I18N_FALLBACK_LOCALE` is
+not exposed by Vite). Because no untrusted locale tag reaches `vue-i18n`, we intentionally wait
+for `11.5.2` to pass the seven-day release-age gate (2026-12-23) instead of adding an urgent
+exception to `.github/dependency-release-age-exceptions.json`.
+
+Three additional repository advisories are not yet reported by `npm audit`, and their patched
+versions are still inside the seven-day release-age quarantine:
+
+- `tar` 8.1.8 (dev-only): [GHSA-4fq2-59rh-c7cw](https://github.com/isaacs/node-tar/security/advisories/GHSA-4fq2-59rh-c7cw) (low, fixed in `8.1.9`, published 2026-12-15, eligible from 2026-12-22)
+- `minimatch` 11.0.13 (dev-only): [GHSA-x3pc-7mcg-p4r2](https://github.com/isaacs/minimatch/security/advisories/GHSA-x3pc-7mcg-p4r2) (medium, fixed in `11.0.14`, published 2026-12-17, eligible from 2026-12-24)
+- `js-base64` 3.9.10 (runtime, same behavior as `dev`): [GHSA-x596-vp4f-f58g](https://github.com/dankogai/js-base64/security/advisories/GHSA-x596-vp4f-f58g) (low, fixed in `3.9.11`, published 2026-12-19, eligible from 2026-12-26)
+
+The existing dependency and override ranges already allow all three patched versions; refresh the
+lockfile once they clear the seven-day gate.
 
 The previously tracked `deepmerge` advisory
 ([GHSA-gcqx-w48m-w2h4](https://github.com/advisories/GHSA-gcqx-w48m-w2h4)) was withdrawn upstream on
