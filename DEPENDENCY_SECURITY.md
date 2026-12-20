@@ -44,9 +44,9 @@ entry at that point.
 ## Remaining advisory
 
 On 2026-12-20, the runtime audit (`--omit=dev`) reported zero findings, and the full audit
-reported zero critical or high findings with 10 moderate findings. All 10 findings trace to
-[GHSA-c6wh-w8c3-cv3g](https://github.com/advisories/GHSA-c6wh-w8c3-cv3g) in legacy `glob` 7.2.3,
-which is only present in development packaging dependencies:
+reported zero critical or high findings with 10 moderate findings. All 10 `npm audit` findings
+trace to [GHSA-c6wh-w8c3-cv3g](https://github.com/advisories/GHSA-c6wh-w8c3-cv3g) in legacy
+`glob` 7.2.3, which is only present in development packaging dependencies:
 
 - `electron-builder -> app-builder-lib -> @electron/asar` (3.4.1)
 - `electron-builder -> app-builder-lib -> electron-builder-squirrel-windows -> electron-winstaller -> temp -> rimraf` (2.6.3)
@@ -54,6 +54,17 @@ which is only present in development packaging dependencies:
 Both consumers call the callback-based `glob` 7 API, so forcing `glob` 14 via an override would
 break them. Revisit these paths when `electron-builder` upgrades `@electron/asar` and drops the
 legacy `temp -> rimraf` chain.
+
+Separately, `vue-i18n` 11.4.29 (and `@intlify/core-base`) is inside the affected range
+(`>=11.0.0 <11.5.2`) of the medium-severity repository advisory
+[GHSA-8372-hg7c-8476](https://github.com/intlify/vue-i18n/security/advisories/GHSA-8372-hg7c-8476)
+(published 2026-12-16, not yet reported by `npm audit`). The application mitigates the long-tag
+fallback expansion issue because `applyLocale()` in `src/i18n.js` is the only runtime setter for
+`i18n.global.locale.value` and normalizes every input through `SUPPORTED_LOCALES` via
+`normalizeLocale()`, while `fallbackLocale` is fixed to `DEFAULT_LOCALE` / env configuration.
+Because no untrusted locale tag reaches `vue-i18n`, we intentionally wait for `11.5.2` to pass
+the seven-day release-age gate (2026-12-23) instead of adding an urgent exception to
+`.github/dependency-release-age-exceptions.json`.
 
 The previously tracked `deepmerge` advisory
 ([GHSA-gcqx-w48m-w2h4](https://github.com/advisories/GHSA-gcqx-w48m-w2h4)) was withdrawn upstream on
