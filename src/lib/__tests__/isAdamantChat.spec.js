@@ -1,6 +1,8 @@
 import { describe, expect, it } from 'vitest'
+import { shouldDisplayChat } from '@/components/Chat/helpers/chatVisibility'
 import { ADELINA_AI_CHAT_ID, BOUNTY_BOT_CHAT_ID, WELCOME_CHAT_ID } from '@/lib/chat/meta/chat-meta'
 import { isAdamantChat, isStaticChat, isVirtualChat } from '@/lib/chat/meta/utils'
+import { createPartnersListState } from '@/store/modules/partners/utils/createPartnersListState'
 
 describe('isAdamantChat', () => {
   it('should return `true` when it is Bounty Wallet', () => {
@@ -21,11 +23,30 @@ describe('isAdamantChat', () => {
 })
 
 describe('isStaticChat', () => {
-  it('returns false for hidden ADAMANT chats without deleting their metadata', () => {
+  it('hides Adelina AI and Bounty Bot without history while keeping their display names', () => {
     expect(isAdamantChat(ADELINA_AI_CHAT_ID)).toBe(true)
     expect(isStaticChat(ADELINA_AI_CHAT_ID)).toBe(false)
     expect(isStaticChat(BOUNTY_BOT_CHAT_ID)).toBe(false)
     expect(isStaticChat(WELCOME_CHAT_ID)).toBe(true)
+
+    expect(
+      shouldDisplayChat({
+        isAdamantChat: isAdamantChat(ADELINA_AI_CHAT_ID),
+        isStaticChat: isStaticChat(ADELINA_AI_CHAT_ID),
+        messagesCount: 1
+      })
+    ).toBe(false)
+    expect(
+      shouldDisplayChat({
+        isAdamantChat: isAdamantChat(ADELINA_AI_CHAT_ID),
+        isStaticChat: isStaticChat(ADELINA_AI_CHAT_ID),
+        messagesCount: 2
+      })
+    ).toBe(true)
+
+    const partnersList = createPartnersListState()
+    expect(partnersList[ADELINA_AI_CHAT_ID]?.displayName).toBe('chats.virtual.adelina_title')
+    expect(partnersList[BOUNTY_BOT_CHAT_ID]?.displayName).toBe('chats.virtual.bounty_bot_title')
   })
 })
 
