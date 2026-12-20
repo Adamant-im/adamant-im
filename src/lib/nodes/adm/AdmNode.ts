@@ -33,7 +33,11 @@ export class AdmNode extends Node<AxiosInstance> {
     super(endpoint, 'adm', 'node', NODE_LABELS.AdmNode, '', minNodeVersion)
 
     this.wsPort = '36668' // default wsPort
-    this.wsProtocol = this.protocol === 'https:' ? 'wss:' : 'ws:'
+    this.updateURL()
+  }
+
+  override updateURL() {
+    super.updateURL()
     this.wsPortNeeded = this.wsProtocol === 'ws:' && !this.hostname.includes('.onion')
   }
 
