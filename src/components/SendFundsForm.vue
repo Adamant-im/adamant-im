@@ -166,7 +166,12 @@
       <v-checkbox v-if="debug" v-model="dryRun" label="Dry run" color="grey darken-1" />
 
       <div :class="`${className}__actions`">
-        <v-btn :class="`${className}__button`" class="a-btn-primary" @click="confirm">
+        <v-btn
+          :class="`${className}__button`"
+          class="a-btn-primary"
+          :disabled="disabledButton"
+          @click="confirm"
+        >
           {{ $t('transfer.send_button') }}
         </v-btn>
       </div>
@@ -222,6 +227,7 @@
 </template>
 
 <script>
+import { createSessionGuard } from '@/lib/accountSession'
 import { adm } from '@/lib/nodes'
 import {
   AllNodesDisabledError,
@@ -229,7 +235,7 @@ import {
   NoInternetConnectionError
 } from '@/lib/nodes/utils/errors'
 import { PendingTransactionError } from '@/lib/pending-transactions'
-import { computed, nextTick } from 'vue'
+import { computed, markRaw, nextTick } from 'vue'
 
 import QrcodeCapture from '@/components/QrcodeCapture.vue'
 import QrcodeScannerDialog from '@/components/QrcodeScannerDialog.vue'
@@ -370,8 +376,13 @@ export default {
     increaseFee: false,
     showWarningOnPartnerAddressDialog: false,
     warningOnPartnerInfo: {},
-    estimatedGasLimit: null,
-    estimateGasLimitSeq: 0,
+    /** Last gas estimate and the transfer it was made for: `{ key, gasLimit }` */
+    gasEstimate: null,
+
+    /** Amount filled in by the "100%" menu item. It follows the fee until the user edits it. */
+    maxAmountString: '',
+    /** Estimate in progress: `{ key, promise }` */
+    gasEstimateRequest: null,
     confirmedFeeSnapshot: null,
 
     // Account exists check
@@ -394,6 +405,32 @@ export default {
      */
     textDataLabel() {
       return this.$t('transfer.textdata_label', { crypto: CryptosInfo[this.currency].name })
+    },
+
+    /**
+     * Identifies the transfer a gas estimate belongs to, or is empty if there is nothing to
+     * estimate yet. An estimate for another coin, recipient or amount must never be used: ETH
+     * needs 21,000 gas, while a USDT transfer to a new address needs three times as much.
+     * @returns {string}
+     */
+    gasEstimateKey() {
+      const canEstimate =
+        isEthBased(this.currency) &&
+        this.amount > 0 &&
+        this.cryptoAddress &&
+        validateAddress(this.currency, this.cryptoAddress)
+
+      return canEstimate ? JSON.stringify([this.currency, this.cryptoAddress, this.amount]) : ''
+    },
+
+    /**
+     * Gas limit estimated for the current transfer
+     * @returns {number | null}
+     */
+    estimatedGasLimit() {
+      return this.gasEstimate && this.gasEstimate.key === this.gasEstimateKey
+        ? this.gasEstimate.gasLimit
+        : null
     },
 
     /**
@@ -504,7 +541,7 @@ export default {
      * @returns {string}
      */
     maxToTransferFixed() {
-      return formatNumber(this.exponent)(this.maxToTransfer)
+      return this.formatMaxAmount()
     },
 
     /**
@@ -560,9 +597,11 @@ export default {
       })
 
       if (this.confirmedFeeSnapshot?.highGasWarningGwei) {
-        return `${baseMessage}<br><br><b>Warning:</b> gas price is elevated (${escapeHtml(
-          this.confirmedFeeSnapshot.highGasWarningGwei
-        )} Gwei).`
+        const warning = this.$t('transfer.warning_high_gas_price', {
+          gwei: escapeHtml(this.confirmedFeeSnapshot.highGasWarningGwei)
+        })
+
+        return `${baseMessage}<br><br>${warning}`
       }
 
       return baseMessage
@@ -653,12 +692,13 @@ export default {
         this.amount = 0
       }
     },
-    amount() {
-      this.estimateGasLimit()
+    async gasEstimateKey() {
+      await this.estimateGasLimit()
+      // `confirm()` does it itself, because it has to wait for the next estimate
+      if (!this.disabledButton && !this.dialog) this.fitMaxAmount()
     },
     cryptoAddress(cryptoAddress) {
       this.checkIsNewAccount(cryptoAddress)
-      this.estimateGasLimit()
     },
     increaseFee(newValue) {
       const storageKey = isEthBased(this.currency) ? 'ETH' : this.currency
@@ -666,7 +706,6 @@ export default {
     },
     currency() {
       this.restoreIncreaseFeeState()
-      this.estimatedGasLimit = null
     }
   },
   created() {
@@ -735,58 +774,108 @@ export default {
       // Create a new AbortController for the current request
       this.account.abortController = new AbortController()
     },
-    confirm() {
+    /**
+     * Validates the form and opens the confirmation dialog with the fee that will be used.
+     */
+    async confirm() {
+      this.fitMaxAmount()
+      if (!this.validateBeforeConfirm()) return
+
+      if (isEthBased(this.currency)) {
+        this.disabledButton = true
+        try {
+          if (!(await this.ensureGasEstimate())) return
+          // The estimate may have raised the fee. A lowered amount needs an estimate of its own.
+          if (this.fitMaxAmount() && !(await this.ensureGasEstimate())) return
+        } finally {
+          this.disabledButton = false
+        }
+
+        // The estimate may have changed the fee
+        if (!this.validateBeforeConfirm()) return
+      }
+
+      this.confirmedFeeSnapshot = this.createFeeSnapshot()
+      this.dialog = true
+    },
+
+    /**
+     * Waits for the gas estimate of the current transfer.
+     * @returns {Promise<boolean>} whether the transfer can be confirmed with it
+     */
+    async ensureGasEstimate() {
+      const gasEstimateKey = this.gasEstimateKey
+
+      await this.estimateGasLimit()
+
+      // The form was edited while the estimate was in progress: nothing to confirm yet
+      if (gasEstimateKey !== this.gasEstimateKey) return false
+
+      // Without an estimate the fee to approve is unknown. A guessed gas limit may be too low,
+      // and then the transfer fails while its fee is still spent.
+      if (!this.estimatedGasLimit) {
+        this.showSnackbar(this.$t('transfer.error_gas_estimate'))
+        return false
+      }
+
+      return true
+    },
+
+    /**
+     * @returns {boolean} whether the form is valid. Shows the first error otherwise.
+     */
+    validateBeforeConfirm() {
       const abstract = validateForm.call(this)
 
-      if (abstract === true) {
-        const snapshot = {
-          fee: this.transferFee,
-          lockedGasPrice: undefined,
-          lockedGasLimit: undefined,
-          highGasWarningGwei: null
-        }
-
-        if (isEthBased(this.currency)) {
-          const finalGasPriceGetter =
-            this.$store.getters[`${this.currency.toLowerCase()}/finalGasPrice`]
-          if (typeof finalGasPriceGetter === 'function') {
-            const lockedGasPrice = String(finalGasPriceGetter(this.increaseFee))
-            snapshot.lockedGasPrice = lockedGasPrice
-
-            const warningThresholdGwei =
-              CryptosInfo[this.currency]?.warningGasPriceGwei ??
-              CryptosInfo[Cryptos.ETH]?.warningGasPriceGwei
-            if (warningThresholdGwei) {
-              const currentGwei = new BigNumber(lockedGasPrice).div(1e9)
-              if (currentGwei.isGreaterThan(warningThresholdGwei)) {
-                snapshot.highGasWarningGwei = currentGwei.decimalPlaces(2).toFixed()
-              }
-            }
-          }
-
-          const tokenInfo = CryptosInfo[this.currency]
-          const ethInfo = CryptosInfo[Cryptos.ETH]
-          const defaultGasLimit = tokenInfo.defaultGasLimit ?? ethInfo.defaultGasLimit
-          const reliabilityPercent =
-            tokenInfo.reliabilityGasLimitPercent ?? ethInfo.reliabilityGasLimitPercent ?? 0
-          if (this.estimatedGasLimit) {
-            snapshot.lockedGasLimit = new BigNumber(this.estimatedGasLimit)
-              .times(1 + reliabilityPercent / 100)
-              .integerValue()
-              .toFixed(0)
-          } else if (defaultGasLimit) {
-            snapshot.lockedGasLimit = String(defaultGasLimit)
-          }
-        }
-
-        this.confirmedFeeSnapshot = snapshot
-        this.dialog = true
-      } else {
-        this.$store.dispatch('snackbar/show', {
-          message: abstract,
-          timeout: 3500
-        })
+      if (abstract !== true) {
+        this.showSnackbar(abstract)
+        return false
       }
+
+      return true
+    },
+
+    showSnackbar(message) {
+      this.$store.dispatch('snackbar/show', { message, timeout: 3500 })
+    },
+
+    /**
+     * Fee parameters shown in the confirmation dialog. They are passed to the transaction as is,
+     * so that the user pays what they approved.
+     */
+    createFeeSnapshot() {
+      const snapshot = {
+        fee: this.transferFee,
+        lockedGasPrice: undefined,
+        lockedGasLimit: undefined,
+        highGasWarningGwei: null
+      }
+
+      if (!isEthBased(this.currency)) return snapshot
+
+      const tokenInfo = CryptosInfo[this.currency]
+      const ethInfo = CryptosInfo[Cryptos.ETH]
+
+      const finalGasPriceGetter =
+        this.$store.getters[`${this.currency.toLowerCase()}/finalGasPrice`]
+      if (typeof finalGasPriceGetter === 'function') {
+        snapshot.lockedGasPrice = String(finalGasPriceGetter(this.increaseFee))
+
+        const warningThresholdGwei = tokenInfo.warningGasPriceGwei ?? ethInfo.warningGasPriceGwei
+        const currentGwei = new BigNumber(snapshot.lockedGasPrice).div(1e9)
+        if (warningThresholdGwei && currentGwei.isGreaterThan(warningThresholdGwei)) {
+          snapshot.highGasWarningGwei = currentGwei.decimalPlaces(2).toFixed()
+        }
+      }
+
+      const reliabilityPercent =
+        tokenInfo.reliabilityGasLimitPercent ?? ethInfo.reliabilityGasLimitPercent ?? 0
+      snapshot.lockedGasLimit = new BigNumber(this.estimatedGasLimit)
+        .times(1 + reliabilityPercent / 100)
+        .integerValue()
+        .toFixed(0)
+
+      return snapshot
     },
 
     /**
@@ -869,9 +958,13 @@ export default {
     submit() {
       this.disabledButton = true
       this.showSpinner = true
+      const session = createSessionGuard()
 
       return this.sendFunds()
         .then((transactionId) => {
+          // The chats already belong to another account, or to nobody
+          if (!session.isActive()) return
+
           if (!transactionId) {
             throw new Error(this.$t('transfer.error_no_hash'))
           }
@@ -892,6 +985,8 @@ export default {
           this.$emit('send', transactionId, this.currency)
         })
         .catch((error) => {
+          if (!session.isActive()) return
+
           const formattedError = formatSendTxError(error)
           logger.log('SendFundsForm', 'warn', 'Error while sending transaction', formattedError)
           let message = formattedError.errorMessage
@@ -984,11 +1079,40 @@ export default {
     },
 
     /**
+     * Rounds down: a higher last digit would already exceed the balance
+     * @param {number} divider
+     * @returns {string}
+     */
+    formatMaxAmount(divider = 1) {
+      return BigNumber(this.maxToTransfer)
+        .div(divider)
+        .decimalPlaces(this.exponent, BigNumber.ROUND_DOWN)
+        .toFixed()
+    },
+
+    /**
      * Divide amount by predefined value
      * @param {number} divider How much less to send
      */
     divideAmount(divider) {
-      this.amountString = formatNumber(this.exponent)(this.maxToTransfer / divider)
+      this.amountString = this.formatMaxAmount(divider)
+      this.maxAmountString = divider === 1 ? this.amountString : ''
+    },
+
+    /**
+     * Lowers the amount chosen as "100%" if the fee has grown since, so that the user does not
+     * get an error about an amount that the app has filled in. Never changes a typed amount.
+     * @returns {boolean} whether the amount was changed
+     */
+    fitMaxAmount() {
+      const isMaxAmount = this.amountString !== '' && this.amountString === this.maxAmountString
+      if (!isMaxAmount || this.maxToTransfer <= 0 || this.amount <= this.maxToTransfer) return false
+
+      this.divideAmount(1)
+      // The watcher of `amountString` runs later, while the gas estimate depends on the amount now
+      this.amount = +this.amountString
+
+      return true
     },
     pushTransactionToChat(transactionId, adamantAddress) {
       let amount = this.amount
@@ -1066,39 +1190,42 @@ export default {
       const saved = localStorage.getItem(`increaseFee_${storageKey}`)
       this.increaseFee = saved === 'true'
     },
+    /**
+     * Estimates the gas limit for the current transfer, unless it is already known or on its way.
+     * A failed estimate is not kept, so the next call tries again.
+     */
     async estimateGasLimit() {
-      if (!isEthBased(this.currency)) {
-        return
+      const key = this.gasEstimateKey
+      if (!key || this.estimatedGasLimit) return
+
+      if (this.gasEstimateRequest?.key !== key) {
+        this.gasEstimateRequest = markRaw({ key, promise: this.requestGasLimit() })
       }
 
-      const requestSeq = ++this.estimateGasLimitSeq
+      const request = this.gasEstimateRequest
+      const gasLimit = await request.promise
 
-      if (
-        this.amount === 0 ||
-        !this.cryptoAddress ||
-        !validateAddress(this.currency, this.cryptoAddress)
-      ) {
-        this.estimatedGasLimit = null
-        return
+      if (this.gasEstimateRequest === request) {
+        this.gasEstimateRequest = null
       }
+      // A late answer for a transfer that has been edited since is dropped
+      if (gasLimit && key === this.gasEstimateKey) {
+        this.gasEstimate = { key, gasLimit }
+      }
+    },
 
+    /**
+     * @returns {Promise<number | null>} `null` if the estimate failed
+     */
+    async requestGasLimit() {
       try {
-        const gasLimit = await this.$store.dispatch(
-          `${this.currency.toLowerCase()}/estimateGasLimit`,
-          {
-            amount: this.amount,
-            address: this.cryptoAddress
-          }
-        )
-
-        if (requestSeq === this.estimateGasLimitSeq) {
-          this.estimatedGasLimit = gasLimit
-        }
+        return await this.$store.dispatch(`${this.currency.toLowerCase()}/estimateGasLimit`, {
+          amount: this.amount,
+          address: this.cryptoAddress
+        })
       } catch (error) {
         logger.log('SendFundsForm', 'warn', `${this.currency} EstimateGas failed:`, error)
-        if (requestSeq === this.estimateGasLimitSeq) {
-          this.estimatedGasLimit = null
-        }
+        return null
       }
     }
   }

@@ -144,12 +144,13 @@ type GetTransactionsOptions = Pick<
 >
 export function getTransactions(
   options: GetTransactionsOptions
-): Promise<GetTransactionsResponseDto>
+): Promise<
+  GetTransactionsResponseDto & { fetchedCount: number; minHeight: number; maxHeight: number }
+>
 
 export function getTransaction(
-  id: string,
-  returnAsset?: 0 | 1
-): Promise<AnyTransaction | QueuedTransaction | null>
+  id: string
+): Promise<((AnyTransaction | QueuedTransaction) & { isInclusionCorroborated: boolean }) | null>
 
 export function getChats(
   from?: number,
@@ -165,7 +166,6 @@ export type DecodedChatMessageTransaction = ChatMessageTransaction & {
   message: string | object
   i18n: boolean
   isInclusionCorroborated?: boolean
-  hasInclusionConflict?: boolean
 }
 
 export function decodeChat(
@@ -186,7 +186,13 @@ export function getVerifiedCounterpartyPublicKey(
 
 export function isPublicKeyBoundToAddress(address: string, publicKey: string): boolean
 
+export function isTransactionSignatureValid(transaction: unknown): boolean
+
+/** Accepts a missing signature: only for the `/api/chatrooms/{address}` previews */
 export function isTransactionSignatureValidOrAbsent(transaction: unknown): boolean
+
+/** Removes `status` and `isInclusionCorroborated`, which only the app itself may set */
+export function omitLocalTransactionFields<T>(transaction: T): T
 
 export function cacheVerifiedPublicKey(address: string, publicKey: string): boolean
 

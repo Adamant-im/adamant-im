@@ -36,6 +36,15 @@ export class EthClient extends Client<EthNode> {
     }
   }
 
+  /** Whether any available node already has the transaction, pending or mined */
+  async isTransactionKnown(hash: string): Promise<boolean> {
+    try {
+      return Boolean(await this.useClient((client) => client().getTransaction(hash)))
+    } catch {
+      return false
+    }
+  }
+
   // Use with caution:
   // This method can throw an error if there are no online nodes.
   // Better use "useClient()" method.

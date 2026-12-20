@@ -21,7 +21,15 @@ vi.mock('@/lib/nodes/ipfs', () => ({
 }))
 
 import { computeCID, parseAndValidateCid, verifyCidBytes } from '@/lib/files/ipfs'
-import { stripJpegMetadataBytes, stripPngMetadataBytes } from '@/lib/files/crop'
+import {
+  ImageMetadataError,
+  getImageMimeType,
+  stripGifMetadataBytes,
+  stripImageMetadata,
+  stripJpegMetadataBytes,
+  stripPngMetadataBytes,
+  stripWebpMetadataBytes
+} from '@/lib/files/crop'
 import { uploadFile } from '@/lib/files/upload'
 import {
   getNativeAttachmentPath,
@@ -85,6 +93,49 @@ function buildPngWithTextChunk(): Uint8Array {
   return new Uint8Array([...sig, ...textChunk, ...iendChunk])
 }
 
+const ascii = (text: string) => Array.from(new TextEncoder().encode(text))
+
+function buildWebpWithExif(): Uint8Array {
+  const chunk = (type: string, data: number[]) => [
+    ...ascii(type),
+    data.length,
+    0,
+    0,
+    0,
+    ...data,
+    ...(data.length % 2 ? [0] : [])
+  ]
+  const body = [
+    ...ascii('WEBP'),
+    // Flags: animation, EXIF and XMP
+    ...chunk('VP8X', [0x0e, 0, 0, 0, 0, 0, 0, 0, 0, 0]),
+    ...chunk('ANMF', [1, 2, 3]),
+    ...chunk('EXIF', ascii('GPS_SECRET')),
+    ...chunk('XMP ', ascii('XMP_SECRET!'))
+  ]
+  return new Uint8Array([...ascii('RIFF'), body.length, 0, 0, 0, ...body])
+}
+
+function buildGifWithComment(): Uint8Array {
+  const extension = (label: number, blocks: string[]) => [
+    0x21,
+    label,
+    ...blocks.flatMap((block) => [block.length, ...ascii(block)]),
+    0
+  ]
+  return new Uint8Array([
+    ...ascii('GIF89a'),
+    ...[1, 0, 1, 0, 0x80, 0, 0],
+    ...[0, 0, 0, 255, 255, 255], // color table
+    ...extension(0xff, ['NETSCAPE2.0', 'abc']),
+    ...extension(0xfe, ['GPS_SECRET']),
+    ...extension(0xff, ['XMP DataXMP', 'XMP_SECRET']),
+    ...[0x2c, 0, 0, 0, 0, 1, 0, 1, 0, 0, 2, 2, 0x44, 1, 0], // frame
+    0x3b,
+    ...ascii('TRAILING_SECRET')
+  ])
+}
+
 describe('Security hardening: IPFS, attachments, Android file safety, IDB & same-tab account switch', () => {
   beforeEach(() => {
     vi.restoreAllMocks()
@@ -106,9 +157,9 @@ describe('Security hardening: IPFS, attachments, Android file safety, IDB & same
 
     // Attachment store uses null-prototype dictionaries so `toString`/`constructor` never collide
     const state = attachmentModule.state()
-    expect(
-      attachmentModule.getters.getImageUrl(state, {}, {} as any, {})('toString')
-    ).toBeUndefined()
+    expect(attachmentModule.getters.getUploadProgress(state, {}, {} as any, {})('toString')).toBe(
+      100
+    )
     expect(
       attachmentModule.getters.getUploadProgress(state, {}, {} as any, {})('constructor')
     ).toBe(100)
@@ -124,6 +175,20 @@ describe('Security hardening: IPFS, attachments, Android file safety, IDB & same
     const pngWithText = buildPngWithTextChunk()
     const strippedPng = stripPngMetadataBytes(pngWithText)
     expect(new TextDecoder().decode(strippedPng)).not.toContain('SecretName')
+
+    // WebP and GIF lose the metadata and keep the animation
+    const strippedWebp = stripWebpMetadataBytes(buildWebpWithExif())
+    const webpText = new TextDecoder('latin1').decode(strippedWebp)
+    expect(webpText).not.toContain('SECRET')
+    expect(webpText).toContain('ANMF')
+    expect(strippedWebp[20]).toBe(0x02)
+    expect(new DataView(strippedWebp.buffer).getUint32(4, true)).toBe(strippedWebp.length - 8)
+
+    const strippedGif = stripGifMetadataBytes(buildGifWithComment())
+    const gifText = new TextDecoder('latin1').decode(strippedGif)
+    expect(gifText).not.toContain('SECRET')
+    expect(gifText).toContain('NETSCAPE2.0')
+    expect(strippedGif.at(-1)).toBe(0x3b)
 
     const validCid = await computeCID(new Uint8Array([1, 2, 3]))
     const previewCid = await computeCID(new Uint8Array([4, 5, 6]))
@@ -155,6 +220,31 @@ describe('Security hardening: IPFS, attachments, Android file safety, IDB & same
     const uploadedEntries = sentFormData.getAll('files') as File[]
     expect(uploadedEntries.map((entry) => entry.name)).toEqual(['file', 'preview'])
     expect(uploadedEntries.map((entry) => entry.name).join(',')).not.toContain('passport')
+  })
+
+  it('never returns an image whose metadata could not be removed', async () => {
+    // The browser of this spec decodes no images, like Chrome with HEIC
+    vi.spyOn(globalThis, 'Image').mockImplementation(function (this: any) {
+      queueMicrotask(() => this.onerror())
+      return this
+    } as any)
+    vi.spyOn(URL, 'createObjectURL').mockReturnValue('blob:stub')
+    vi.spyOn(URL, 'revokeObjectURL').mockImplementation(() => {})
+    const strip = (name: string, type: string, bytes: Uint8Array = new Uint8Array([1, 2, 3])) =>
+      stripImageMetadata(new File([bytes as BlobPart], name, { type }))
+
+    await expect(strip('photo.heic', 'image/heic')).rejects.toBeInstanceOf(ImageMetadataError)
+    // Browsers report no type for the formats they do not know
+    expect(getImageMimeType(new File([], 'IMG_0001.HEIC'))).toBe('image/heic')
+    await expect(strip('IMG_0001.HEIC', '')).rejects.toBeInstanceOf(ImageMetadataError)
+    await expect(strip('photo.tiff', 'image/tiff')).rejects.toBeInstanceOf(ImageMetadataError)
+    await expect(strip('photo.jpg', 'image/jpeg')).rejects.toBeInstanceOf(ImageMetadataError)
+    await expect(strip('photo.webp', 'image/webp')).rejects.toBeInstanceOf(ImageMetadataError)
+
+    const webp = await strip('photo.webp', 'image/webp', buildWebpWithExif())
+    expect(new TextDecoder('latin1').decode(await webp.arrayBuffer())).not.toContain('SECRET')
+    expect(webp.lastModified).toBe(0)
+    expect(getImageMimeType(new File([], 'notes.txt', { type: 'text/plain' }))).toBe('')
   })
 
   it('strips Unicode BiDi/control characters from attachment names and blocks executable/active native extensions', () => {

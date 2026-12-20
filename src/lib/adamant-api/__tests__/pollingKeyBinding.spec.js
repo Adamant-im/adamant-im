@@ -37,7 +37,10 @@ vi.mock('@/lib/adamant', async () => {
       ...actual.default,
       createPassphraseHash: () => Buffer.alloc(32),
       makeKeypair: () => ({ publicKey, privateKey: Buffer.alloc(64) }),
-      decodeMessage: () => 'decoded message'
+      decodeMessage: () => 'decoded message',
+      // The keys here are not real ones, so nothing can be signed with them. Only the presence of
+      // a signature is checked; its verification is covered in directFetchKeyBinding.spec.js.
+      verifyTransaction: (transaction) => Boolean(transaction.signature)
     }
   }
 })
@@ -70,6 +73,7 @@ function incomingTransaction(senderPublicKey, chatType = 1) {
     senderId: PARTNER_ADDRESS,
     recipientId: OWN_ADDRESS,
     senderPublicKey,
+    signature: 'stub',
     asset: { chat: { type: chatType, message: 'ff', own_message: 'ee' } }
   }
 }
@@ -125,6 +129,17 @@ describe('getChats key binding', () => {
     expect(requests).toHaveLength(1)
   })
 
+  it('drops an unsigned transaction', async () => {
+    const { signature: _signature, ...unsigned } = incomingTransaction(PARTNER_KEY)
+    chatsResponse = { count: 1, transactions: [unsigned], nodeTimestamp: 0 }
+
+    const result = await api.getChats()
+
+    expect(result.transactions).toEqual([])
+    expect(result.fetchedCount).toBe(1)
+    expect(state.publicKeys[PARTNER_ADDRESS]).toBeUndefined()
+  })
+
   it('requests and returns direct ADM transfers without trying to decode them', async () => {
     const directTransfer = {
       id: 'direct-transfer',
@@ -133,7 +148,8 @@ describe('getChats key binding', () => {
       type: 0,
       senderId: PARTNER_ADDRESS,
       recipientId: OWN_ADDRESS,
-      amount: 100_000_000
+      amount: 100_000_000,
+      signature: 'stub'
     }
     chatsResponse = {
       count: 1,

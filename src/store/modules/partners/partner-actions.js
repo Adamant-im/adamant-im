@@ -14,13 +14,18 @@ const ADDRESS_VALID_TIMEOUT = 3 * 60 * 60 * 1000 // check crypto address from KV
 let bgTimer = null
 
 export default {
-  /** Resets module state */
+  /**
+   * Resets module state.
+   *
+   * Contacts are not saved here: the account keys are already cleared at this point, so there is
+   * nothing left to encrypt and sign with, and a throwing save would interrupt the cleanup of the
+   * modules that follow. Edits are saved by the background sync instead.
+   */
   reset: {
     root: true,
     handler(context) {
-      context.dispatch('saveContactsList')
-      context.commit('reset')
       clearInterval(bgTimer)
+      context.commit('reset')
     }
   },
 

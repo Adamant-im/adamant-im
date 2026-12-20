@@ -21,6 +21,7 @@
     "unable_to_retrieve_no_public_key": "`无法解密消息：缺少对方的公钥`",
     "max_files": "上传不超过 {count} 个文件",
     "max_file_size": "允许的最大文件大小：250 MB",
+    "image_metadata_warning": "无法从 {name} 中移除位置等元数据。是否按原样发送该文件？",
     "file": "0 个文件 | 1 个文件 | {n} 文件 | {n} 文件",
     "files": "文件",
     "file_loading_error": "加载文件失败",
@@ -113,6 +114,7 @@
     "unsupported_transaction_type": "不支持此交易类型。请更新到最新的应用程序版本。"
   },
   "common": {
+    "clearnet_link_warning": "您正在使用 Tor 版本。此链接（{origin}）将在 Tor 之外打开，可能会暴露您的 IP 地址。是否继续？",
     "cancel": "取消",
     "confirm": "确认",
     "no": "否",
@@ -225,7 +227,7 @@
     "incorrect_password": "密码无效",
     "login_via_password": "通过密码登录",
     "popup_confirm_text": "设置",
-    "popup_hint": "建议使用 8 个以上字符…",
+    "popup_hint": "至少需要 8 个字符",
     "popup_title": "设置密码",
     "remove_password": "删除密码",
     "remove_password_hint": "或者删除密码以使用密码短语登录",
@@ -295,6 +297,7 @@
       "disclaimer": "所有内置的 ADAMANT 钱包均由您的密码短语保护，只有您可以访问。您可以导出私钥以在其他地方使用，但请记住：妥善保管私钥完全是您自己的责任。",
       "eth": "以太坊和ERC-20代币",
       "passphrase": "密码短语",
+      "shared_key_warning": "Bitcoin、Dogecoin 和 Dash 钱包共用同一个私钥。任何人获得其中任意一个密钥，都能控制您在这三个网络中的资金。",
       "title": "导出私钥"
     },
     "format_messages": "Markdown格式",
@@ -401,6 +404,7 @@
     "error_all_nodes_offline": "所有 {crypto} 节点均已离线",
     "error_precision": "小数位数过多——请降低精度",
     "error_field_is_required": "此字段为必填项",
+    "error_gas_estimate": "无法估算网络手续费，请重试。",
     "error_incorrect_address": "{crypto} 钱包地址不正确",
     "error_incorrect_amount": "金额不正确",
     "error_no_address": "请输入收款人的钱包地址",
@@ -426,6 +430,7 @@
     "send_button": "发送",
     "to_address_label": "收款地址",
     "to_name_label": "收款人：{name}",
+    "warning_high_gas_price": "注意：当前 Gas 价格较高（{gwei} Gwei）。",
     "warning_on_partner_address": {
       "warning": "警告",
       "headline": "对方的账户可能已被盗用",

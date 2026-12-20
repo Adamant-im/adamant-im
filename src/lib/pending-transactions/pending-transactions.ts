@@ -15,12 +15,13 @@ export function assertNoPendingTransaction(crypto: string, nonce: string | numbe
     return
   }
 
+  const pendingCrypto = pendingTransaction.crypto ?? crypto
   const nonceProvided = pendingTransaction.nonce != undefined && nonce != undefined
   if (nonceProvided && Number(nonce) <= Number(pendingTransaction.nonce)) {
-    throw new PendingTransactionError(pendingTransaction, crypto)
+    throw new PendingTransactionError(pendingTransaction, pendingCrypto)
   }
   if (!nonceProvided && !pendingTransaction.confirmations) {
-    throw new PendingTransactionError(pendingTransaction, crypto)
+    throw new PendingTransactionError(pendingTransaction, pendingCrypto)
   }
 }
 

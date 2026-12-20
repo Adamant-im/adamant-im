@@ -20,7 +20,8 @@ export function useClearPendingTransaction(
       const currentTransaction = transaction.value
 
       const pendingTransaction = PendingTxStore.get(cryptoSymbol)
-      const isPendingTransaction = pendingTransaction?.id === currentTransaction?.id
+      const isPendingTransaction =
+        !!pendingTransaction && pendingTransaction.id === currentTransaction?.id
       const hasStatusChanged = status !== previousStatus
       const shouldRefreshStore =
         status === TransactionStatus.REGISTERED ||

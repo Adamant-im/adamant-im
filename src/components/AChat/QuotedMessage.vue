@@ -81,7 +81,7 @@ class ValidationError extends Error {
 }
 
 async function fetchTransaction(transactionId: string, address: string) {
-  const rawTx = (await getTransaction(transactionId, 1)) as ChatMessageTransaction | null
+  const rawTx = (await getTransaction(transactionId)) as ChatMessageTransaction | null
 
   if (!rawTx) {
     throw new ValidationError(

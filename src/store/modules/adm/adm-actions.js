@@ -57,10 +57,12 @@ export default {
     if (response) {
       context.commit('transactions', {
         transactions: response.transactions,
+        minHeight: response.minHeight,
+        maxHeight: response.maxHeight,
         updateTimestamps: true
       })
       // get new transactions until we fetch the newest one
-      if (options.fromHeight && response.transactions.length === admApi.TX_CHUNK_SIZE) {
+      if (options.fromHeight && response.fetchedCount === admApi.TX_CHUNK_SIZE) {
         this.dispatch('adm/getNewTransactions')
       }
     }
@@ -88,10 +90,12 @@ export default {
     const response = await admApi.getTransactions(options)
 
     if (response) {
-      const hasResult = Array.isArray(response.transactions) && response.transactions.length
+      const hasResult = response.fetchedCount > 0
       if (hasResult) {
         context.commit('transactions', {
           transactions: response.transactions,
+          minHeight: response.minHeight,
+          maxHeight: response.maxHeight,
           updateTimestamps: true
         })
       }

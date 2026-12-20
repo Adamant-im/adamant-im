@@ -8,7 +8,6 @@ import { getConnectionAwareTimeout } from '@/lib/network/connection'
 import type { NodeInfo } from '@/types/wallets'
 
 const DEFAULT_ADM_REQUEST_TIMEOUT_MS = 25_000
-export const MAX_ADM_TIME_DELTA_SKEW_SECONDS = 3600
 const STRICT_PORT_PATTERN = /^\d{1,5}$/
 
 export function parseValidWsPort(port: unknown): string | null {
@@ -22,14 +21,6 @@ export function parseValidWsPort(port: unknown): string | null {
   return String(numericPort)
 }
 
-export function clampNodeTimeDelta(deltaSeconds: number): number {
-  if (!Number.isFinite(deltaSeconds)) return 0
-  return Math.max(
-    -MAX_ADM_TIME_DELTA_SKEW_SECONDS,
-    Math.min(MAX_ADM_TIME_DELTA_SKEW_SECONDS, deltaSeconds)
-  )
-}
-
 type FetchNodeInfoResult = {
   socketSupport: boolean
   version: string
@@ -37,10 +28,14 @@ type FetchNodeInfoResult = {
   wsPort?: string
 }
 
+export type PayloadContext = {
+  /** Difference between the local and the node clock, seconds */
+  timeDelta: number
+}
 export type Payload =
   | Record<string, any>
   | {
-      (ctx: AdmNode): Record<string, any>
+      (ctx: PayloadContext): Record<string, any>
     }
 export type RequestConfig<P extends Payload> = {
   url: string
@@ -53,6 +48,9 @@ export type RequestConfig<P extends Payload> = {
  * to the node and verify is status (online/offline, version, ping, etc.)
  */
 export class AdmNode extends Node<AxiosInstance> {
+  /** Whether the node has reported its time, i.e. `timeDelta` is not just the default */
+  isTimeDeltaKnown = false
+
   constructor(endpoint: NodeInfo, minNodeVersion = '0.0.0') {
     super(endpoint, 'adm', 'node', NODE_LABELS.AdmNode, '', minNodeVersion)
 
@@ -94,9 +92,11 @@ export class AdmNode extends Node<AxiosInstance> {
     return this.client.request(config).then(
       (response) => {
         const body = response.data
-        // Refresh time delta on each request, clamped to prevent forged timestamp skew
+        // Refresh time delta on each request. The value is the node's claim: before signing,
+        // `AdmClient.getSigningTimeDelta()` compares it with the other nodes.
         if (body && Number.isFinite(body.nodeTimestamp)) {
-          this.timeDelta = clampNodeTimeDelta(utils.epochTime() - body.nodeTimestamp)
+          this.timeDelta = utils.epochTime() - body.nodeTimestamp
+          this.isTimeDeltaKnown = true
         }
 
         return body

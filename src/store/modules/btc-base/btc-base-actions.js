@@ -6,10 +6,12 @@ import {
   assertNoPendingTransaction,
   createPendingTransaction,
   invalidatePendingTransaction,
-  PendingTxStore
+  PendingTxStore,
+  runInSendQueue
 } from '@/lib/pending-transactions'
 import { storeCryptoAddress, validateStoredCryptoAddresses } from '@/lib/store-crypto-address'
 import shouldUpdate from '@/store/utils/coinUpdatesGuard'
+import { createSessionGuard } from '@/lib/accountSession'
 import { logger } from '@/utils/devTools/logger'
 
 const DEFAULT_CUSTOM_ACTIONS = () => ({})
@@ -178,6 +180,10 @@ function createActions(options) {
         })
     },
 
+    /**
+     * Signs and broadcasts a transfer on behalf of the account that was active when it was called.
+     * The transfer is abandoned if the user logs out before it is broadcast.
+     */
     async sendTokens(context, { amount, admAddress, address, comments, fee, replyToId }) {
       if (!api) return
       address = address.trim()
@@ -187,8 +193,11 @@ function createActions(options) {
         throw new Error('Transaction fee must be positive')
       }
 
-      const crypto = context.state.crypto
+      const { crypto, address: sender } = context.state
       const nodeName = crypto.toLowerCase()
+      const session = createSessionGuard()
+      // `api` holds the signing key and is replaced at the next login
+      const senderApi = api
 
       // 1. Check nodes availability
       if (admAddress) {
@@ -196,74 +205,86 @@ function createActions(options) {
       }
       await nodes[nodeName].assertAnyNodeOnline()
 
-      // 2. Invalidate previous pending transaction if finalized
-      await invalidatePendingTransaction(crypto, async (hashLocal) => {
-        const transaction = await api.getTransaction(hashLocal)
-        return !!transaction && transaction.confirmations > 0
-      })
+      return runInSendQueue(`${crypto}:${sender}`, async () => {
+        session.assertActive()
 
-      // 3. Sign transaction offline
-      const signedTransaction = await api.createTransaction(address, amount, fee)
-
-      // 4. Ensure there is no pending transaction (skipped, no nonce in BTC like cryptos)
-      await assertNoPendingTransaction(context.state.crypto, 0)
-
-      // 5. Send crypto transfer message to ADM blockchain (if ADM address provided)
-      if (admAddress) {
-        const msgPayload = {
-          address: admAddress,
-          amount: BigNumber(amount).toFixed(),
-          comments,
-          crypto,
-          hash: signedTransaction.txid,
-          replyToId
-        }
-        // Send a special message to indicate that we're performing a crypto transfer
-        const success = await context.dispatch('sendCryptoTransferMessage', msgPayload, {
-          root: true
+        // 2. Invalidate previous pending transaction if finalized
+        await invalidatePendingTransaction(crypto, async (hashLocal) => {
+          const transaction = await senderApi.getTransaction(hashLocal)
+          return !!transaction && transaction.confirmations > 0
         })
-        if (!success) {
-          throw new Error('adm_message')
-        }
-      }
+        session.assertActive()
 
-      // 6. Save pending transaction
-      const pendingTransaction = createPendingTransaction({
-        hash: signedTransaction.txid,
-        senderId: context.state.address,
-        recipientId: address,
-        amount,
-        fee
-      })
-      await PendingTxStore.save(context.state.crypto, pendingTransaction)
-      context.commit('transactions', [pendingTransaction])
+        // 3. Sign transaction offline
+        const signedTransaction = await senderApi.createTransaction(address, amount, fee)
+        session.assertActive()
 
-      // 7. Send signed transaction to the blockchain
-      try {
-        const hash = await api.sendTransaction(signedTransaction.hex)
-        logger.log(
-          'btc-base-actions',
-          'info',
-          `${crypto} transaction has been sent: localHash: ${signedTransaction.txid}, responseHash: ${hash}`
-        )
+        // 4. Ensure there is no pending transaction (skipped, no nonce in BTC like cryptos)
+        await assertNoPendingTransaction(crypto, 0)
 
-        context.commit('transactions', [
-          {
-            hash,
-            senderId: context.state.address,
-            recipientId: address,
-            amount,
-            fee,
-            status: 'PENDING'
+        // 5. Send crypto transfer message to ADM blockchain (if ADM address provided)
+        if (admAddress) {
+          const msgPayload = {
+            address: admAddress,
+            amount: BigNumber(amount).toFixed(),
+            comments,
+            crypto,
+            hash: signedTransaction.txid,
+            replyToId
           }
-        ])
+          // Send a special message to indicate that we're performing a crypto transfer
+          const success = await context.dispatch('sendCryptoTransferMessage', msgPayload, {
+            root: true
+          })
+          if (!success) {
+            throw new Error('adm_message')
+          }
+        }
+        session.assertActive()
 
-        return hash
-      } catch (error) {
-        context.commit('transactions', [{ hash: signedTransaction.txid, status: 'REJECTED' }])
-        PendingTxStore.remove(context.state.crypto)
-        throw error
-      }
+        // 6. Save pending transaction
+        const pendingTransaction = createPendingTransaction({
+          hash: signedTransaction.txid,
+          senderId: sender,
+          recipientId: address,
+          amount,
+          fee
+        })
+        PendingTxStore.save(crypto, pendingTransaction)
+        context.commit('transactions', [pendingTransaction])
+
+        // 7. Send signed transaction to the blockchain
+        try {
+          const hash = await senderApi.sendTransaction(signedTransaction.hex)
+          logger.log(
+            'btc-base-actions',
+            'info',
+            `${crypto} transaction has been sent: localHash: ${signedTransaction.txid}, responseHash: ${hash}`
+          )
+
+          // The payment is on its way, but the list may already belong to another account
+          if (session.isActive()) {
+            context.commit('transactions', [
+              {
+                hash,
+                senderId: sender,
+                recipientId: address,
+                amount,
+                fee,
+                status: 'PENDING'
+              }
+            ])
+          }
+
+          return hash
+        } catch (error) {
+          if (session.isActive()) {
+            context.commit('transactions', [{ hash: signedTransaction.txid, status: 'REJECTED' }])
+          }
+          PendingTxStore.removeIfHash(crypto, signedTransaction.txid)
+          throw error
+        }
+      })
     },
 
     getNewTransactions(context) {

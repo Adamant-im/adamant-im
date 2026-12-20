@@ -20,16 +20,18 @@ export default {
 
   /**
    * Sets transactions list appending or replacing existing ones.
+   *
+   * `minHeight` and `maxHeight` of a history page are the boundaries the node returned. They also
+   * cover transactions that failed verification and are therefore missing from the list.
    * @param {{transactions: object, minHeight: number, maxHeight: number}} state current state
-   * @param {Array<{id: string, height: number}>} transactions transactions list
+   * @param {Array<{id: string, height: number}> | {transactions: Array, updateTimestamps: boolean, minHeight?: number, maxHeight?: number}} payload
+   *   transactions list
    */
-  transactions(state, transactions) {
-    const updateTimestamps = transactions.updateTimestamps
-    if (updateTimestamps) {
-      transactions = transactions.transactions
-    }
-    let minHeight = Infinity
-    let maxHeight = -1
+  transactions(state, payload) {
+    const updateTimestamps = payload.updateTimestamps
+    const transactions = updateTimestamps ? payload.transactions : payload
+    let minHeight = (updateTimestamps && payload.minHeight) || Infinity
+    let maxHeight = (updateTimestamps && payload.maxHeight) || -1
 
     const address = state.address
     transactions.forEach((tx) => {
@@ -39,9 +41,8 @@ export default {
         ...tx,
         direction: isStringEqualCI(tx.recipientId, address) ? 'to' : 'from',
         partner: isStringEqualCI(tx.recipientId, address) ? tx.senderId : tx.recipientId,
-        status: tx.hasInclusionConflict
-          ? 'INVALID'
-          : tx.isInclusionCorroborated === true && tx.confirmations >= 1
+        status:
+          tx.isInclusionCorroborated === true && tx.confirmations >= 1
             ? 'CONFIRMED'
             : tx.status && tx.status !== 'CONFIRMED'
               ? tx.status

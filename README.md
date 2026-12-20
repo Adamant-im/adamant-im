@@ -106,6 +106,35 @@ To serve your own build from a server, use the files in [`deploy/nginx`](deploy/
 
 Reinstall `security-headers.conf` whenever it changes. Browsers enforce both the header policy and the policy inside the build, so an outdated header can block features of a newer build.
 
+## Linux sandbox
+
+The desktop app runs web content inside the Chromium sandbox, which needs unprivileged user namespaces. Some distributions restrict them, for example Ubuntu 23.10 and later. The app does not turn the sandbox off by itself. If it cannot start, it shows a message that leads here.
+
+The recommended solution is to allow user namespaces for this app only. On a system with AppArmor 4, create `/etc/apparmor.d/adamant-im` with the real path to the AppImage:
+
+```text
+abi <abi/4.0>,
+include <tunables/global>
+
+profile adamant-im "/path/to/ADAMANT-Messenger.AppImage" flags=(unconfined) {
+  userns,
+}
+```
+
+Then load it:
+
+```bash
+sudo apparmor_parser --replace /etc/apparmor.d/adamant-im
+```
+
+See [how Chromium describes the restriction](https://chromium.googlesource.com/chromium/src/+/main/docs/security/apparmor-userns-restrictions.md) for more details.
+
+If this is not possible, you can run the app without the sandbox. Any vulnerability in the web content or in the engine can then reach your files and other programs, so use it only as a last resort:
+
+```bash
+ADAMANT_ALLOW_NO_SANDBOX=1 ./ADAMANT-Messenger.AppImage
+```
+
 ## Security and Privacy Notes
 
 - Private keys are derived and stored client-side

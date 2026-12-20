@@ -31,7 +31,9 @@ async function run() {
     throw new Error(`Unsupported ANDROID_RELEASE_TYPE "${releaseType}". Expected APK or AAB.`)
   }
 
-  const keystorePath = process.env.ANDROID_KEYSTORE_PATH?.trim()
+  // Relative to `./android`, like Gradle resolves it. The signing tools run in the project root.
+  const keystoreEnvPath = process.env.ANDROID_KEYSTORE_PATH?.trim()
+  const keystorePath = keystoreEnvPath && path.resolve(androidDir, keystoreEnvPath)
   const keystoreAlias = process.env.ANDROID_KEYSTORE_ALIAS?.trim()
   const hasSigningPasswords = Boolean(
     process.env.ANDROID_KEYSTORE_PASSWORD && process.env.ANDROID_KEYSTORE_ALIAS_PASSWORD

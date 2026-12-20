@@ -42,21 +42,11 @@ describe('ADM transaction mutations', () => {
         height: 100,
         confirmations: 1,
         isInclusionCorroborated: true
-      },
-      {
-        id: 'conflicting-transfer',
-        senderId: 'U222222',
-        recipientId: 'U111111',
-        amount: 10_000_000,
-        height: 100,
-        confirmations: 1,
-        hasInclusionConflict: true
       }
     ])
 
     expect(state.transactions['registered-transfer'].status).toBe('REGISTERED')
     expect(state.transactions['single-node-transfer'].status).toBe('REGISTERED')
     expect(state.transactions['confirmed-transfer'].status).toBe('CONFIRMED')
-    expect(state.transactions['conflicting-transfer'].status).toBe('INVALID')
   })
 })

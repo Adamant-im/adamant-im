@@ -21,6 +21,7 @@
     "unable_to_retrieve_no_public_key": "`Unable to decrypt message: partner's public key is missing`",
     "max_files": "Upload not more than {count} files",
     "max_file_size": "Maximum file size allowed: 250 MB",
+    "image_metadata_warning": "Location and other metadata could not be removed from {name}. Send the file as is?",
     "file": "0 files | 1 file | {n} files | {n} files",
     "files": "file(s)",
     "file_loading_error": "Failed to load the file",
@@ -113,6 +114,7 @@
     "unsupported_transaction_type": "This transaction type is not supported. Please update to the latest app version."
   },
   "common": {
+    "clearnet_link_warning": "You are using the Tor version. This link ({origin}) opens outside Tor and may reveal your IP address. Continue?",
     "cancel": "Cancel",
     "confirm": "Confirm",
     "no": "No",
@@ -225,7 +227,7 @@
     "incorrect_password": "Invalid password",
     "login_via_password": "Login via password",
     "popup_confirm_text": "Set",
-    "popup_hint": "8+ symbols recommended…",
+    "popup_hint": "At least 8 characters required",
     "popup_title": "Set password",
     "remove_password": "Remove password",
     "remove_password_hint": "Or remove your password to log in with a passphrase",
@@ -295,6 +297,7 @@
       "disclaimer": "All built-in ADAMANT wallets are secured by your passphrase, giving you exclusive access. While you can export private keys for use elsewhere, remember: keeping them safe is entirely your responsibility.",
       "eth": "Ethereum & ERC-20 tokens",
       "passphrase": "Passphrase",
+      "shared_key_warning": "Bitcoin, Dogecoin, and Dash wallets share one private key. Anyone who gets any of these keys controls your funds in all three networks.",
       "title": "Export private keys"
     },
     "format_messages": "Markdown formatting",
@@ -401,6 +404,7 @@
     "error_all_nodes_offline": "All {crypto} nodes offline",
     "error_precision": "Too many decimals—Reduce precision",
     "error_field_is_required": "Field is required",
+    "error_gas_estimate": "The network fee could not be estimated. Please try again.",
     "error_incorrect_address": "Incorrect {crypto} wallet address",
     "error_incorrect_amount": "Incorrect amount",
     "error_no_address": "Enter recipient wallet address",
@@ -426,6 +430,7 @@
     "send_button": "Send",
     "to_address_label": "To Address",
     "to_name_label": "To {name}",
+    "warning_high_gas_price": "Warning: the gas price is high now ({gwei} Gwei).",
     "warning_on_partner_address": {
       "warning": "Warning",
       "headline": "Partner's account may be compromised",

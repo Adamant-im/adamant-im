@@ -118,6 +118,11 @@ export abstract class Node<C = unknown> {
    */
   height = 0
   /**
+   * Time of the latest block or data known to the node, Unix time in seconds.
+   * `undefined` if the node does not report it.
+   */
+  tipTime?: number
+  /**
    * Will be updated after `GET /api/node/status`
    */
   socketSupport = false
@@ -205,7 +210,10 @@ export abstract class Node<C = unknown> {
         return new URL(baseURL || this.url).protocol as HttpProtocol
       }
 
-      const setOnlineStatus = ({ height, ping }: HealthcheckResult, protocol: HttpProtocol) => {
+      const setOnlineStatus = (
+        { height, ping, tipTime }: HealthcheckResult,
+        protocol: HttpProtocol
+      ) => {
         if (!this.healthcheckCount) {
           logger.log(
             'HealthCheck',
@@ -221,6 +229,7 @@ export abstract class Node<C = unknown> {
 
         this.healthcheckCount++
         this.height = height
+        this.tipTime = tipTime
         this.online = true
         this.ping = ping
 
@@ -447,6 +456,7 @@ export abstract class Node<C = unknown> {
       this.online = false
       this.outOfSync = false
       this.height = 0
+      this.tipTime = undefined
       this.ping = Infinity
       this.preferDomain = true
       void this.startHealthcheck()

@@ -21,6 +21,7 @@
     "unable_to_retrieve_no_public_key": "`Impossible de déchiffrer le message : clé publique du correspondant manquante`",
     "max_files": "Ne téléversez pas plus de {count} fichiers",
     "max_file_size": "Taille maximale de fichier autorisée : 250 Mo",
+    "image_metadata_warning": "La position et les autres métadonnées n’ont pas pu être supprimées de {name}. Envoyer le fichier tel quel ?",
     "file": "0 fichier | 1 fichier | {n} fichiers | {n} fichiers",
     "files": "fichier(s)",
     "file_loading_error": "Échec du chargement du fichier",
@@ -113,6 +114,7 @@
     "unsupported_transaction_type": "Ce type de transaction n'est pas pris en charge. Veuillez mettre à jour l'application vers la dernière version."
   },
   "common": {
+    "clearnet_link_warning": "Vous utilisez la version Tor. Ce lien ({origin}) s’ouvrira en dehors de Tor et peut révéler votre adresse IP. Continuer ?",
     "cancel": "Annuler",
     "confirm": "Confirmer",
     "no": "Non",
@@ -225,7 +227,7 @@
     "incorrect_password": "Mot de passe incorrect",
     "login_via_password": "Se connecter avec un mot de passe",
     "popup_confirm_text": "Définir",
-    "popup_hint": "8 caractères ou plus recommandés…",
+    "popup_hint": "8 caractères minimum requis",
     "popup_title": "Définir le mot de passe",
     "remove_password": "Supprimer le mot de passe",
     "remove_password_hint": "Ou supprimez le mot de passe pour vous connecter avec la phrase secrète",
@@ -295,6 +297,7 @@
       "disclaimer": "Tous les portefeuilles intégrés d'ADAMANT sont protégés par votre phrase secrète. Vous pouvez exporter vos clés privées pour les utiliser ailleurs, mais n'oubliez pas : leur sécurité relève de votre entière responsabilité.",
       "eth": "Ethereum et jetons ERC-20",
       "passphrase": "Phrase secrète",
+      "shared_key_warning": "Les portefeuilles Bitcoin, Dogecoin et Dash partagent une même clé privée. Toute personne qui obtient l’une de ces clés contrôle vos fonds sur les trois réseaux.",
       "title": "Exporter les clés privées"
     },
     "format_messages": "Formatage Markdown",
@@ -401,6 +404,7 @@
     "error_all_nodes_offline": "Tous les nœuds {crypto} sont hors ligne",
     "error_precision": "Trop de décimales : réduisez la précision",
     "error_field_is_required": "Ce champ est obligatoire",
+    "error_gas_estimate": "Impossible d’estimer les frais de réseau. Veuillez réessayer.",
     "error_incorrect_address": "Adresse {crypto} incorrecte",
     "error_incorrect_amount": "Montant incorrect",
     "error_no_address": "Saisissez l'adresse du portefeuille du destinataire",
@@ -426,6 +430,7 @@
     "send_button": "Envoyer",
     "to_address_label": "Adresse du destinataire",
     "to_name_label": "À {name}",
+    "warning_high_gas_price": "Attention : le prix du gaz est élevé en ce moment ({gwei} Gwei).",
     "warning_on_partner_address": {
       "warning": "Avertissement",
       "headline": "Le compte de votre correspondant est peut-être compromis",

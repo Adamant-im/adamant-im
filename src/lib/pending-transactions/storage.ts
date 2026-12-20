@@ -32,6 +32,12 @@ export const PendingTxStore = {
 
     storage.setItem(state)
   },
+  /** Removes the entry only if it still belongs to the given transaction */
+  removeIfHash(coin: string, txHash: string) {
+    if (this.get(coin)?.hash === txHash) {
+      this.remove(coin)
+    }
+  },
   clear() {
     storage.removeItem()
   }

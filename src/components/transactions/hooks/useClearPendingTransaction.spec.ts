@@ -90,4 +90,27 @@ describe('useClearPendingTransaction', () => {
     expect(pendingTxStoreMock.remove).toHaveBeenCalledWith('BTC')
     expect(dispatchSpy).toHaveBeenCalledWith('btc/getNewTransactions')
   })
+
+  it('does nothing while neither the transaction nor a pending one is known', async () => {
+    pendingTxStoreMock.get.mockReset().mockReturnValue(null)
+    pendingTxStoreMock.remove.mockClear()
+
+    const store = createStoreMock()
+    const dispatchSpy = vi.spyOn(store, 'dispatch')
+    const status = ref('PENDING')
+
+    const TestComponent = defineComponent({
+      setup() {
+        useClearPendingTransaction('BTC', ref(undefined) as any, status as any)
+        return () => h('div')
+      }
+    })
+    mount(TestComponent, { global: { plugins: [store] } })
+
+    status.value = 'REJECTED'
+    await nextTick()
+
+    expect(pendingTxStoreMock.remove).not.toHaveBeenCalled()
+    expect(dispatchSpy).not.toHaveBeenCalled()
+  })
 })

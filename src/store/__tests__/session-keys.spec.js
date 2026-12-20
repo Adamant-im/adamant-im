@@ -1,0 +1,200 @@
+import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { Base64 } from 'js-base64'
+
+const { admGet, admPost, coinKeys, persisted, emptyClients, silentNode, PUBLIC_KEY } = vi.hoisted(
+  () => ({
+    admGet: vi.fn(),
+    admPost: vi.fn(),
+    /** Private keys handed to the BTC, DOGE and DASH wallets */
+    coinKeys: [],
+    persisted: { security: [], chats: [] },
+    emptyClients: new Proxy(
+      {},
+      { get: () => ({ getNodes: () => [], onStatusUpdate: () => {}, useFastest: true }) }
+    ),
+    silentNode: (name) => {
+      const node = new Proxy({}, { get: () => () => new Promise(() => {}) })
+      return { [name]: node, default: node }
+    },
+    PUBLIC_KEY: Uint8Array.from([
+      2, 121, 190, 102, 126, 249, 220, 187, 172, 85, 160, 98, 149, 206, 135, 11, 7, 2, 155, 252,
+      219, 45, 206, 40, 217, 89, 242, 129, 91, 22, 248, 23, 152
+    ])
+  })
+)
+
+vi.mock('tiny-secp256k1', () => ({}))
+vi.mock('ecpair', () => ({
+  ECPairFactory: () => ({
+    fromPrivateKey: (key) => {
+      const privateKey = Uint8Array.from(key)
+      coinKeys.push(privateKey)
+      return { privateKey, publicKey: PUBLIC_KEY }
+    }
+  })
+}))
+vi.mock('@/lib/nodes/adm', () => ({
+  default: { get: admGet, post: admPost, assertAnyNodeOnline: () => Promise.resolve() }
+}))
+// Balance updates of the wallets are not a part of this spec: their nodes never answer
+vi.mock('@/lib/nodes', () => ({
+  nodes: emptyClients,
+  ...silentNode('dogeIndexer'),
+  ...silentNode('btcIndexer'),
+  ...silentNode('ethIndexer')
+}))
+vi.mock('@/lib/nodes/services', () => ({ services: emptyClients, default: emptyClients }))
+vi.mock('@/lib/nodes/eth', () => silentNode('eth'))
+vi.mock('@/lib/nodes/btc', () => silentNode('btc'))
+vi.mock('@/lib/nodes/dash', () => silentNode('dash'))
+vi.mock('@/lib/nodes/doge', () => silentNode('doge'))
+vi.mock('@/lib/nodes/eth-indexer', () => silentNode('ethIndexer'))
+vi.mock('@/lib/nodes/btc-indexer', () => silentNode('btcIndexer'))
+vi.mock('@/lib/nodes/doge-indexer', () => silentNode('dogeIndexer'))
+vi.mock('@/lib/nodes/rate-info-service', () => silentNode('rateInfoClient'))
+vi.mock('@/lib/nodes/ipfs', () => silentNode('ipfs'))
+// The common test setup replaces it with a stub
+vi.unmock('@/lib/idb/state')
+vi.mock('@/lib/idb/db', () => ({ default: Promise.resolve(null) }))
+vi.mock('@/lib/idb/stores/Modules', () => ({ default: { getAll: async () => [] } }))
+vi.mock('@/lib/idb/stores/Chats', () => ({ default: { getAll: async () => persisted.chats } }))
+vi.mock('@/lib/idb/stores/Security', () => ({
+  default: { getAll: async () => persisted.security }
+}))
+vi.mock('@/lib/idb/crypto', () => ({ encryptPassword: async () => 'ab'.repeat(32) }))
+
+import utils from '@/lib/adamant'
+import * as admApi from '@/lib/adamant-api'
+import { AttachmentApi } from '@/lib/attachment-api'
+import { createPasswordKdfDescriptor, savePasswordKdfDescriptor } from '@/lib/idb/passwordKdf'
+import { AllNodesOfflineError } from '@/lib/nodes/utils/errors'
+import { createSessionGuard } from '@/lib/accountSession'
+import cache from '@/store/cache'
+import { getEthPrivateKey } from '@/store/modules/eth-base/eth-key-vault'
+import store from '@/store'
+
+const PASSPHRASE =
+  'abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about'
+const ADDRESS = utils.getAddressFromPublicKey(
+  utils.makeKeypair(utils.createPassphraseHash(PASSPHRASE)).publicKey
+)
+const account = { address: ADDRESS, balance: '0', unconfirmedBalance: '0' }
+const isZeroed = (key) => key.every((byte) => byte === 0)
+
+/** Nothing that belongs to the account may be left in the store or in the API client */
+function expectNoSession() {
+  expect(admApi.isReady()).toBe(false)
+  expect(store.state.passphrase).toBe('')
+  expect(store.state.password).toBe('')
+  expect(store.state.address).toBe('')
+  expect(store.state.chat.chats).not.toHaveProperty('U42')
+}
+
+describe('account keys in memory', () => {
+  beforeEach(async () => {
+    await store.dispatch('reset')
+    coinKeys.length = 0
+    admPost.mockReset().mockResolvedValue({ success: false })
+    admGet.mockReset().mockImplementation(async (url) => {
+      if (url === '/api/accounts') return { success: true, account }
+      return { success: false }
+    })
+    savePasswordKdfDescriptor(createPasswordKdfDescriptor())
+    persisted.security = [
+      { name: 'passphrase', value: Base64.encode(PASSPHRASE) },
+      { name: 'address', value: ADDRESS }
+    ]
+    persisted.chats = [{ name: 'U42', value: { messages: [], offset: 0 } }]
+  })
+
+  it('are destroyed at logout in every module', async () => {
+    const attachmentKeys = []
+    const destroy = vi.spyOn(AttachmentApi.prototype, 'destroy').mockImplementation(function () {
+      attachmentKeys.push(this.myKeypair.privateKey)
+      destroy.mockRestore()
+      this.destroy()
+    })
+
+    await store.dispatch('login', PASSPHRASE)
+    const ethAddress = store.state.eth.address
+    const seed = cache.mnemonicToSeedSync(PASSPHRASE)
+    expect(admApi.isReady()).toBe(true)
+    expect(coinKeys).toHaveLength(3)
+    expect(coinKeys.some(isZeroed)).toBe(false)
+    expect(getEthPrivateKey(ethAddress)).not.toBe('')
+
+    // A contact edited a while ago used to interrupt the cleanup of the modules after it
+    store.state.partners.lastChange = 1
+    await store.dispatch('logout')
+
+    expectNoSession()
+    expect(() => admApi.sendTokens('U42', 1)).toThrow()
+    expect(coinKeys.every(isZeroed)).toBe(true)
+    expect(getEthPrivateKey(ethAddress)).toBe('')
+    expect(isZeroed(seed)).toBe(true)
+    expect(attachmentKeys).toHaveLength(1)
+    expect(attachmentKeys.every(isZeroed)).toBe(true)
+  })
+
+  it('belong to a session that ends at logout', async () => {
+    await store.dispatch('login', PASSPHRASE)
+    const session = createSessionGuard()
+    expect(session.isActive()).toBe(true)
+
+    await store.dispatch('logout')
+    await store.dispatch('login', PASSPHRASE)
+
+    // The address is the same, but it is another session
+    expect(store.state.address).toBe(ADDRESS)
+    expect(session.isActive()).toBe(false)
+  })
+
+  it('are destroyed when a node rejects the login', async () => {
+    let seed
+    admGet.mockImplementation(async () => {
+      seed = cache.mnemonicToSeedSync(PASSPHRASE)
+      return { success: true, account: { ...account, address: 'U1' } }
+    })
+
+    await expect(store.dispatch('login', PASSPHRASE)).rejects.toThrow()
+
+    expectNoSession()
+    expect(isZeroed(seed)).toBe(true)
+  })
+
+  it('are destroyed when a node rejects the password login', async () => {
+    let seed
+    admGet.mockImplementation(async () => {
+      seed = cache.mnemonicToSeedSync(PASSPHRASE)
+      // The decrypted data waits for the answer of the node
+      expect(store.state.passphrase).toBe('')
+      expect(store.state.chat.chats).not.toHaveProperty('U42')
+      throw new Error('Request failed with status code 500')
+    })
+
+    await expect(store.dispatch('loginViaPassword', 'password')).rejects.toThrow('500')
+
+    expectNoSession()
+    expect(isZeroed(seed)).toBe(true)
+  })
+
+  it('stay when the password login is accepted', async () => {
+    await store.dispatch('loginViaPassword', 'password')
+
+    expect(admApi.isReady()).toBe(true)
+    expect(store.state.address).toBe(ADDRESS)
+    expect(Base64.decode(store.state.passphrase)).toBe(PASSPHRASE)
+    expect(store.state.chat.chats).toHaveProperty('U42')
+  })
+
+  it('stay when the account is unlocked without any node available', async () => {
+    admGet.mockRejectedValue(new AllNodesOfflineError('adm'))
+
+    await expect(store.dispatch('loginViaPassword', 'password')).rejects.toMatchObject({
+      idbUnlocked: true
+    })
+
+    expect(admApi.isReady()).toBe(true)
+    expect(store.state.chat.chats).toHaveProperty('U42')
+  })
+})

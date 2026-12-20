@@ -1,5 +1,6 @@
 import { defineComponent, h, type PropType, type VNode, type VNodeArrayChildren } from 'vue'
 
+import { guardExternalLink } from '@/lib/openExternalLink'
 import { hasAllowedUriScheme } from '@/lib/uriSchemes'
 
 /**
@@ -17,7 +18,8 @@ import { hasAllowedUriScheme } from '@/lib/uriSchemes'
  * explicit tag and attribute allowlist. Element names and attribute names that are not
  * on the allowlist are never passed to `h()`, so this sink is structurally unable to
  * produce an event handler, a `<script>`, or a `<style>`, no matter what the input is
- * or what an upstream sanitizer missed.
+ * or what an upstream sanitizer missed. The only handlers here are our own: they ask the users of
+ * the Tor version before a link takes them to the clearnet.
  *
  * Profiles:
  *
@@ -173,7 +175,10 @@ function toVNodes(nodes: NodeListOf<ChildNode>, profile: Profile): VNodeArrayChi
       return
     }
 
-    const rendered = h(tag, props, toVNodes(element.childNodes, profile))
+    const listeners = props.href
+      ? { onClick: guardExternalLink, onAuxclick: guardExternalLink }
+      : undefined
+    const rendered = h(tag, { ...props, ...listeners }, toVNodes(element.childNodes, profile))
 
     if (tag === 'table') {
       // A table needs a separate scroll container. Inside a chat bubble, which sizes to its

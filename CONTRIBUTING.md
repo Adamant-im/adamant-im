@@ -222,6 +222,12 @@ instead.
 | Server-side Tor build of `dev` (`tor-dev`)        | `dev`           | `tor`        | `tor.json`            |
 | Electron and Capacitor Android workflow artifacts | `master`, `dev` | `production` | `mainnet.json`        |
 
+Pull request previews are built and deployed by different workflows, because the build runs the code
+of the pull request. `preview.yml` builds it without any secrets. `preview-deploy.yml` and
+`preview-teardown.yml` use the Surge token, always run from the default branch, and never execute
+anything from the pull request. So changes to these two take effect only after they are merged.
+Pull requests from forks are built but not deployed.
+
 The Quality workflow runs `npm run wallets:data:check` for pull requests and pushes to `dev` and
 `master`. GitHub Actions workflows that deploy or package the app run it again before building, so
 they cannot publish a commit whose generated files drift from the pinned metadata.

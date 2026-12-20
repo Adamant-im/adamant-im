@@ -1,6 +1,38 @@
 import { logger } from '@/utils/devTools/logger'
 import { ALLOWED_URI_PROTOCOLS } from '@/lib/uriSchemes'
 import { isTorMode } from '@/lib/uri'
+import { i18n } from '@/i18n'
+
+/**
+ * Asks the user before leaving the Tor network. Always allows the links that do not leave it, and
+ * every link in the other versions of the app.
+ * @returns {boolean} whether the link may be opened
+ */
+function confirmClearnetLink({
+  protocol,
+  hostname,
+  origin
+}: Pick<URL, 'protocol' | 'hostname' | 'origin'>): boolean {
+  const isClearnet = (protocol === 'http:' || protocol === 'https:') && !hostname.endsWith('.onion')
+
+  if (!isTorMode() || !isClearnet || typeof window.confirm !== 'function') return true
+
+  return window.confirm(i18n.global.t('common.clearnet_link_warning', { origin }))
+}
+
+/**
+ * Click handler for a plain `<a href>`, which the browser opens by itself, past
+ * `openExternalLink()`. Must be set for both `click`, which also covers the keyboard, and
+ * `auxclick`, which is fired by the middle button.
+ */
+export function guardExternalLink(event: MouseEvent): void {
+  const isRightButton = event.type === 'auxclick' && event.button !== 1
+  if (isRightButton) return
+
+  if (!confirmClearnetLink(event.currentTarget as HTMLAnchorElement)) {
+    event.preventDefault()
+  }
+}
 
 /**
  * Opens a URL outside the application.
@@ -33,19 +65,7 @@ export function openExternalLink(url: string | undefined | null): boolean {
     return false
   }
 
-  if (
-    isTorMode() &&
-    (scheme === 'http:' || scheme === 'https:') &&
-    !parsed.hostname.endsWith('.onion') &&
-    typeof window.confirm === 'function'
-  ) {
-    const confirmed = window.confirm(
-      `You are in Tor mode. Opening this clearnet link (${parsed.origin}) may reveal your IP address outside Tor. Continue?`
-    )
-    if (!confirmed) {
-      return false
-    }
-  }
+  if (!confirmClearnetLink(parsed)) return false
 
   window.open(url, '_blank', 'resizable,scrollbars,status,noopener,noreferrer')
 

@@ -22,22 +22,41 @@ function isMinedBlockNumber(blockNumber: unknown): boolean {
   return blockNumber !== undefined && blockNumber !== null
 }
 
-function isReceiptReverted(receipt?: TransactionReceipt): boolean {
-  if (
-    !receipt ||
-    !('status' in receipt) ||
-    receipt.status === undefined ||
-    receipt.status === null
-  ) {
-    return false
-  }
+type ReceiptOutcome = 'success' | 'reverted' | 'unknown'
 
-  const statusValue = receipt.status as unknown
-  if (typeof statusValue === 'boolean') {
-    return !statusValue
-  }
+/**
+ * Only an explicit status counts. A receipt without one, or with a value that is not defined by
+ * EIP-658, says nothing about the outcome.
+ */
+function getReceiptOutcome(receipt: TransactionReceipt): ReceiptOutcome {
+  const status = receipt.status as unknown
 
-  return Number(statusValue) === 0
+  if (typeof status === 'boolean') return status ? 'success' : 'reverted'
+  if (typeof status !== 'bigint' && typeof status !== 'number' && typeof status !== 'string') {
+    return 'unknown'
+  }
+  if (status === '') return 'unknown'
+
+  const value = Number(status)
+  if (value === 1) return 'success'
+
+  return value === 0 ? 'reverted' : 'unknown'
+}
+
+/**
+ * Returns the receipt only if it belongs to this very transaction in this very block. The two come
+ * from separate requests, so a faulty node or a chain reorganization can make them disagree.
+ */
+function getMatchingReceipt({ transaction, receipt }: Params): TransactionReceipt | undefined {
+  if (!receipt) return undefined
+
+  const isSameHash = (a: unknown, b: unknown) =>
+    typeof a === 'string' && typeof b === 'string' && isStringEqualCI(a, b)
+
+  return isSameHash(receipt.transactionHash, transaction.hash) &&
+    isSameHash(receipt.blockHash, transaction.blockHash)
+    ? receipt
+    : undefined
 }
 
 function computeConfirmations(
@@ -118,11 +137,12 @@ function hasMatchingTransferLog(
  * @param currentBlockNumber Latest chain block number for confirmation count calculation
  */
 export function normalizeEthTransaction(
-  { transaction, receipt }: Params,
+  { transaction, receipt: receivedReceipt }: Params,
   address: string,
   blockTimestamp?: number | bigint,
   currentBlockNumber?: number | bigint
 ): EthTransaction {
+  const receipt = getMatchingReceipt({ transaction, receipt: receivedReceipt })
   const gasPrice = 'gasPrice' in transaction ? transaction.gasPrice : '0'
   const gasForFee = receipt?.gasUsed || transaction.gas
   const fee = ethUtils.calculateFee(gasForFee.toString(), gasPrice.toString())
@@ -133,13 +153,13 @@ export function normalizeEthTransaction(
 
   let status: (typeof TransactionStatus)[keyof typeof TransactionStatus] =
     TransactionStatus.REGISTERED
-  if (isMined) {
-    if (!receipt) {
-      status = TransactionStatus.REGISTERED
-    } else if (isReceiptReverted(receipt)) {
-      status = TransactionStatus.REJECTED
-    } else {
+  if (isMined && receipt) {
+    const outcome = getReceiptOutcome(receipt)
+
+    if (outcome === 'success') {
       status = TransactionStatus.CONFIRMED
+    } else if (outcome === 'reverted') {
+      status = TransactionStatus.REJECTED
     }
   }
 
@@ -169,11 +189,12 @@ export function normalizeEthTransaction(
  */
 export function normalizeErc20Transaction(
   crypto: CryptoSymbol,
-  { transaction, receipt }: Params,
+  { transaction, receipt: receivedReceipt }: Params,
   address: string,
   blockTimestamp?: number | bigint,
   currentBlockNumber?: number | bigint
 ): Erc20Transaction {
+  const receipt = getMatchingReceipt({ transaction, receipt: receivedReceipt })
   const gasPrice = 'gasPrice' in transaction ? transaction.gasPrice : 0
   const effectiveGasPrice = 'effectiveGasPrice' in transaction ? transaction.effectiveGasPrice : 0
   const gasUsed = receipt && 'gasUsed' in receipt ? receipt.gasUsed : 0
@@ -213,16 +234,21 @@ export function normalizeErc20Transaction(
     status = TransactionStatus.REJECTED
     recipientId = ''
     amount = '0'
-  } else if (isMined) {
-    if (!receipt) {
-      status = TransactionStatus.REGISTERED
-    } else if (
-      isReceiptReverted(receipt) ||
-      !hasMatchingTransferLog(receipt, expectedContractId!, transaction.from, recipientId, rawValue)
-    ) {
+  } else if (isMined && receipt) {
+    const outcome = getReceiptOutcome(receipt)
+
+    if (outcome === 'reverted') {
       status = TransactionStatus.REJECTED
-    } else {
-      status = TransactionStatus.CONFIRMED
+    } else if (outcome === 'success') {
+      status = hasMatchingTransferLog(
+        receipt,
+        expectedContractId!,
+        transaction.from,
+        recipientId,
+        rawValue
+      )
+        ? TransactionStatus.CONFIRMED
+        : TransactionStatus.REJECTED
     }
   }
 

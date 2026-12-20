@@ -396,6 +396,20 @@ const getters = {
   }
 }
 
+/**
+ * Whether the message refers to a transfer made in a blockchain other than ADM.
+ * @param {{type: string, hash: unknown}} message normalized message
+ * @returns {boolean}
+ */
+function isCryptoTransferMessage(message) {
+  return (
+    Boolean(message.type) &&
+    !['message', 'reaction', 'attachment', Cryptos.ADM].includes(message.type) &&
+    typeof message.hash === 'string' &&
+    message.hash.trim().length > 0
+  )
+}
+
 const mutations = {
   /**
    * @param {number} height
@@ -496,28 +510,6 @@ const mutations = {
       return
     }
 
-    // Shouldn't duplicate third-party crypto transactions (case-insensitive and across all chats)
-    if (
-      message.type &&
-      message.type !== 'message' &&
-      message.type !== 'reaction' &&
-      message.type !== 'attachment' &&
-      message.type !== Cryptos.ADM &&
-      typeof message.hash === 'string' &&
-      message.hash.trim().length > 0
-    ) {
-      const normalizedHash = message.hash.trim().toLowerCase()
-      const isDuplicateTransfer = Object.values(state.chats).some((existingChat) =>
-        existingChat.messages.some(
-          (localTransaction) =>
-            localTransaction.type === message.type &&
-            typeof localTransaction.hash === 'string' &&
-            localTransaction.hash.trim().toLowerCase() === normalizedHash
-        )
-      )
-      if (isDuplicateTransfer) return
-    }
-
     // Create chat if not exists
     if (!state.chats[partnerId]) {
       state.chats[partnerId] = createChat()
@@ -532,6 +524,21 @@ const mutations = {
       localMessage.height = message.height
       localMessage.confirmations = message.confirmations
       return
+    }
+
+    // Shouldn't duplicate third-party crypto transactions within the chat.
+    // The hash is public and says nothing about who sent the message, so a repeated hash in
+    // another chat must not hide either message: the sender, recipient and amount check
+    // (`getInconsistentStatus`) marks the one that does not match the payment.
+    if (isCryptoTransferMessage(message)) {
+      const hash = message.hash.trim()
+      const isDuplicateTransfer = chat.messages.some(
+        (localTransaction) =>
+          localTransaction.type === message.type &&
+          typeof localTransaction.hash === 'string' &&
+          isStringEqualCI(localTransaction.hash.trim(), hash)
+      )
+      if (isDuplicateTransfer) return
     }
 
     // use unshift when loading chat history

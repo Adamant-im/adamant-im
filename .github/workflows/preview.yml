@@ -1,5 +1,7 @@
 name: Preview Workflow
 
+# Runs the code of the pull request, so it must never get secrets, a deployment environment or write
+# permissions. The result is deployed by `preview-deploy.yml`.
 on:
   pull_request:
     types:
@@ -10,22 +12,16 @@ on:
 permissions:
   contents: read
 
-env:
-  PREVIEW_DOMAIN: https://msg-adamant-pr-${{ github.event.number }}.surge.sh
-
 jobs:
-  build-and-deploy-to-surge:
-    name: Build and Deploy to surge
+  build:
+    name: Build preview
     runs-on: ubuntu-latest
-    environment: testing
-    permissions:
-      contents: read
-      pull-requests: write
     steps:
       - name: Checkout repository 🛎️
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           submodules: true
+          persist-credentials: false
 
       - name: Setup Node version 🍀
         uses: ./.github/actions/setup-node
@@ -44,19 +40,8 @@ jobs:
       - name: Archive artifacts 📁
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
+          name: preview-dist
           path: dist
-
-      - name: Install pinned Surge CLI
-        run: npm install --global --ignore-scripts surge@0.59.0
-
-      - name: Deploy to surge 🚀
-        env:
-          SURGE_TOKEN: ${{ secrets.SURGE_TOKEN }}
-        run: surge ./dist "$PREVIEW_DOMAIN"
-
-      - name: Comment PR 💬
-        uses: thollander/actions-comment-pull-request@24bffb9b452ba05a4f3f77933840a6a841d1b32b # v3
-        with:
-          message: |
-            Deployed to ${{ env.PREVIEW_DOMAIN }} 🚀
-          comment-tag: deploy-message
+          include-hidden-files: true # `.well-known`
+          if-no-files-found: error
+          retention-days: 7

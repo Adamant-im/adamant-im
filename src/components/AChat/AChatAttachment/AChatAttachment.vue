@@ -73,20 +73,20 @@
       <ImageLayout
         v-if="hasImagesOnly"
         :partnerId="partnerId"
-        :images="transaction.localFiles || transaction.asset.files"
+        :images="files"
         :transaction="transaction"
         @click:image="openModal"
       />
       <InlineLayout
         v-else
         :partnerId="partnerId"
-        :files="transaction.localFiles || transaction.asset.files"
+        :files="files"
         :transaction="transaction"
         @click:file="openModal"
       />
 
       <AChatImageModal
-        :files="transaction.asset.files"
+        :files="assetFiles"
         :transaction="transaction"
         :index="currentIndex"
         :modal="isModalOpen"
@@ -109,8 +109,9 @@ import { mdiCheck } from '@mdi/js'
 import { useFormatMessage } from '../hooks/useFormatMessage'
 import { usePartnerId } from '../hooks/usePartnerId'
 import { useTransactionTime } from '../hooks/useTransactionTime'
+import { FileAsset } from '@/lib/adamant-api/asset'
 import { NormalizedChatMessageTransaction } from '@/lib/chat/helpers'
-import { isLocalFile } from '@/lib/files'
+import { isFileAsset, isLocalFile, LocalFile } from '@/lib/files'
 import { downloadFile, isStringEqualCI } from '@/lib/textHelpers'
 import { TransactionStatus, tsIcon } from '@/lib/constants'
 import QuotedMessage from '../QuotedMessage.vue'
@@ -204,20 +205,28 @@ export default defineComponent({
       emit('longpress')
     }
 
-    const hasImagesOnly = computed(() => {
-      const files = props.transaction.localFiles || props.transaction.asset?.files
-      if (!Array.isArray(files) || files.length === 0) {
-        return false
-      }
+    // Messages saved by the versions that did not check the files may still have malformed ones
+    const assetFiles = computed<FileAsset[]>(() => {
+      const files: unknown = props.transaction.asset?.files
 
-      return files.every((file) => {
-        if (isLocalFile(file)) {
-          return file.file.isImage
-        }
-
-        return Boolean(file && ['jpg', 'jpeg', 'png'].includes(file.extension!))
-      })
+      return Array.isArray(files) ? files.filter(isFileAsset) : []
     })
+
+    const files = computed<Array<FileAsset | LocalFile>>(() => {
+      const localFiles = (props.transaction.localFiles ?? []).filter(isLocalFile)
+
+      return localFiles.length > 0 ? localFiles : assetFiles.value
+    })
+
+    const hasImagesOnly = computed(
+      () =>
+        files.value.length > 0 &&
+        files.value.every((file) =>
+          isLocalFile(file)
+            ? file.file.isImage
+            : ['jpg', 'jpeg', 'png'].includes(file.extension ?? '')
+        )
+    )
 
     return {
       t,
@@ -239,6 +248,8 @@ export default defineComponent({
       isModalOpen,
       openModal,
       closeModal,
+      assetFiles,
+      files,
       hasImagesOnly
     }
   }

@@ -137,28 +137,17 @@ describe('useAdmTransactionQuery', () => {
       amount: 1,
       fee: 0.5
     })
+  })
 
-    vi.clearAllMocks()
+  it('keeps asking about an included transfer until a second node confirms it', () => {
+    useAdmTransactionQuery('adm-tx-id')
+    const { refetchInterval } = useQueryMock.mock.calls[0][0]
+    const included = { id: 'adm-tx-id', status: 'REGISTERED', height: 42, confirmations: 3 }
+    const ask = (data: object, dataUpdateCount: number) =>
+      refetchInterval({ state: { status: 'success', data, dataUpdateCount } })
 
-    const conflictingTransaction = {
-      id: 'conflicting-adm-tx',
-      height: 42,
-      confirmations: 3,
-      isInclusionCorroborated: false,
-      hasInclusionConflict: true,
-      amount: 100_000_000,
-      fee: 50_000_000
-    }
-    vi.mocked(admApi.getTransaction).mockResolvedValueOnce(conflictingTransaction as any)
-    vi.mocked(admApi.decodeTransaction).mockReturnValueOnce(conflictingTransaction as any)
-
-    useAdmTransactionQuery('conflicting-adm-tx')
-    const conflictingQuery = useQueryMock.mock.calls[0]?.[0]
-
-    await expect(conflictingQuery.queryFn()).resolves.toMatchObject({
-      status: TransactionStatus.INVALID,
-      amount: 1,
-      fee: 0.5
-    })
+    expect(ask(included, 1)).toBe(4321)
+    // The usual schedule gives up by now. The second node may come online later.
+    expect(ask(included, 10)).toBe(60_000)
   })
 })

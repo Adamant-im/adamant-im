@@ -1,8 +1,10 @@
 import { MutationTree, GetterTree, ActionTree } from 'vuex'
 import { RootState } from '@/store/types'
 import { AttachmentsState } from '@/store/modules/attachment/types'
+import { createSessionGuard } from '@/lib/accountSession'
 import { AttachmentApi } from '@/lib/attachment-api'
 import { logger } from '@/utils/devTools/logger'
+import { AttachmentReference, getAttachmentKey } from './getAttachmentKey'
 
 const createSafeDict = <T>(): Record<string, T> => Object.create(null) as Record<string, T>
 
@@ -15,9 +17,9 @@ const state = (): AttachmentsState => ({
 })
 
 const mutations: MutationTree<AttachmentsState> = {
-  setAttachment(state, { cid, url }) {
+  setAttachment(state, { url, ...reference }: AttachmentReference & { url: string }) {
     const next = Object.assign(createSafeDict<string>(), state.attachments)
-    next[cid] = url
+    next[getAttachmentKey(reference)] = url
     state.attachments = next
   },
 
@@ -36,8 +38,10 @@ const mutations: MutationTree<AttachmentsState> = {
 }
 
 const getters: GetterTree<AttachmentsState, RootState> = {
-  getImageUrl: (state) => (cid: string) => {
-    return hasOwn(state.attachments, cid) ? state.attachments[cid] : undefined
+  getImageUrl: (state) => (reference: AttachmentReference) => {
+    const key = getAttachmentKey(reference)
+
+    return hasOwn(state.attachments, key) ? state.attachments[key] : undefined
   },
   getUploadProgress: (state) => (cid: string) => {
     return hasOwn(state.uploadProgress, cid) ? state.uploadProgress[cid] : 100
@@ -62,41 +66,40 @@ const actions: ActionTree<AttachmentsState, RootState> = {
   },
   getAttachment(
     _context,
-    {
-      cid,
-      publicKey,
-      nonce,
-      size
-    }: { cid: string; publicKey: string; nonce: string; size?: number }
+    { cid, publicKey, nonce, size }: AttachmentReference & { size?: number }
   ) {
     return attachmentApi?.getFile(cid, nonce, publicKey, size)
   },
   async getAttachmentUrl(
-    { state, commit },
-    {
-      cid,
-      publicKey,
-      nonce,
-      size
-    }: { cid: string; publicKey: string; nonce: string; size?: number }
+    { getters, commit },
+    { size, ...reference }: AttachmentReference & { size?: number }
   ) {
-    if (hasOwn(state.attachments, cid)) {
-      return state.attachments[cid]
-    } else {
-      try {
-        const fileData = await attachmentApi?.getFile(cid, nonce, publicKey, size)
-        if (!fileData) {
-          throw new Error('Failed to fetch image')
-        }
+    const cachedUrl = getters.getImageUrl(reference)
+    if (cachedUrl) return cachedUrl
 
-        const blob = new Blob([fileData], { type: 'application/octet-stream' })
-        const url = URL.createObjectURL(blob)
-        commit('setAttachment', { cid, url })
-        return url
-      } catch (error) {
-        logger.log('attachment-store', 'warn', 'Error fetching image:', error)
-        throw error
+    const session = createSessionGuard()
+
+    try {
+      const { cid, nonce, publicKey } = reference
+      const fileData = await attachmentApi?.getFile(cid, nonce, publicKey, size)
+      // The file must not get into the cache of the next account
+      session.assertActive()
+      if (!fileData) {
+        throw new Error('Failed to fetch image')
       }
+
+      // The same file may have been requested twice, e.g. by the chat and by the image viewer
+      const existingUrl = getters.getImageUrl(reference)
+      if (existingUrl) return existingUrl
+
+      const blob = new Blob([fileData], { type: 'application/octet-stream' })
+      const url = URL.createObjectURL(blob)
+      commit('setAttachment', { ...reference, url })
+
+      return url
+    } catch (error) {
+      logger.log('attachment-store', 'warn', 'Error fetching image:', error)
+      throw error
     }
   },
   async uploadAttachment(state, { file, publicKey }: { file: Uint8Array; publicKey: string }) {

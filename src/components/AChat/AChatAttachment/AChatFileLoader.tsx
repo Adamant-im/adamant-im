@@ -2,6 +2,7 @@ import { computed, defineComponent, PropType, unref } from 'vue'
 import { useStore } from 'vuex'
 import { useQuery } from '@tanstack/vue-query'
 
+import { getSessionId } from '@/lib/accountSession'
 import { FileAsset } from '@/lib/adamant-api/asset'
 import { NormalizedChatMessageTransaction } from '@/lib/chat/helpers'
 import { LocalFile, isLocalFile } from '@/lib/files'
@@ -34,7 +35,15 @@ export const AChatFileLoader = defineComponent(
     })
 
     const { data, isLoading, error } = useQuery({
-      queryKey: ['file', (props.file as FileAsset).id],
+      // The query cache outlives a logout, while the URLs in it are revoked. The key and the nonce
+      // are listed because the same CID in another message may decrypt differently.
+      queryKey: [
+        'file',
+        getSessionId(),
+        publicKey,
+        computed(() => (props.file as FileAsset).nonce),
+        computed(() => (props.file as FileAsset).id)
+      ],
       queryFn: async () => {
         const file = props.file as FileAsset
 
@@ -47,7 +56,7 @@ export const AChatFileLoader = defineComponent(
 
         return fileUrl
       },
-      enabled: !isLocalFile(props.file),
+      enabled: computed(() => !isLocalFile(props.file)),
       retry: false,
       refetchOnWindowFocus: false,
       refetchOnMount: true
@@ -55,7 +64,13 @@ export const AChatFileLoader = defineComponent(
 
     const fileUrl = computed(() => {
       if (isLocalFile(props.file)) {
-        return store.getters['attachment/getImageUrl'](props.file.file.cid)
+        const { cid, encoded } = props.file.file
+
+        return store.getters['attachment/getImageUrl']({
+          cid,
+          publicKey: publicKey.value,
+          nonce: encoded.nonce
+        })
       }
 
       return data.value

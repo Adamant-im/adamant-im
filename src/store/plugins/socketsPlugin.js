@@ -3,7 +3,8 @@ import {
   cacheVerifiedPublicKey,
   decodeChat,
   getPublicKey,
-  isTransactionSignatureValidOrAbsent
+  isTransactionSignatureValid,
+  omitLocalTransactionFields
 } from '@/lib/adamant-api'
 import { Transactions, TransactionStatus } from '@/lib/constants'
 import { isStringEqualCI } from '@/lib/textHelpers'
@@ -11,23 +12,22 @@ import { logger } from '@/utils/devTools/logger'
 import { isChatTransactionVisible } from '@/lib/chat/helpers/isChatTransactionVisible'
 
 function subscribe(store) {
-  socketClient.subscribe('newMessage', (transaction) => {
+  socketClient.subscribe('newMessage', (receivedTransaction) => {
     if (
-      !transaction?.id ||
-      ![Transactions.SEND, Transactions.CHAT_MESSAGE].includes(transaction.type)
+      !receivedTransaction?.id ||
+      ![Transactions.SEND, Transactions.CHAT_MESSAGE].includes(receivedTransaction.type)
     )
       return
-    if (!isChatTransactionVisible(transaction)) return
-    if (
-      typeof isTransactionSignatureValidOrAbsent === 'function' &&
-      !isTransactionSignatureValidOrAbsent(transaction)
-    ) {
+    if (!isChatTransactionVisible(receivedTransaction)) return
+    if (!isTransactionSignatureValid(receivedTransaction)) {
       logger.warn(
         'socketsPlugin',
-        `Dropped a socket transaction with invalid signature or ID: ${transaction.id}`
+        `Dropped a socket transaction with invalid signature or ID: ${receivedTransaction.id}`
       )
       return
     }
+
+    const transaction = omitLocalTransactionFields(receivedTransaction)
     if (transaction.type === Transactions.SEND && !(Number(transaction.amount) > 0)) return
 
     const accountAddress = store.state.address

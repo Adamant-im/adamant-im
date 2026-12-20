@@ -18,10 +18,12 @@ const { ethApiMock, admNodeMock, pendingTransactionsMock } = vi.hoisted(() => ({
     assertNoPendingTransaction: vi.fn(),
     invalidatePendingTransaction: vi.fn(),
     createPendingTransaction: vi.fn((value) => value),
+    runInSendQueue: vi.fn((_account, send) => send()),
     PendingTxStore: {
       get: vi.fn(),
       save: vi.fn(),
-      remove: vi.fn()
+      remove: vi.fn(),
+      removeIfHash: vi.fn()
     }
   }
 }))

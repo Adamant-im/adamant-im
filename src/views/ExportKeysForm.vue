@@ -51,8 +51,7 @@
       </div>
 
       <div :class="`${className}__shared-key-warning`">
-        Bitcoin, Dogecoin, and Dash wallets share a single underlying SHA-256(passphrase) private
-        key. Exposing any one of these keys compromises funds across all three networks.
+        {{ t('options.export_keys.shared_key_warning') }}
       </div>
 
       <div :class="`${className}__copy-all-row`">

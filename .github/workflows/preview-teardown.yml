@@ -1,12 +1,17 @@
 name: Preview Teardown Workflow
 
+# Has access to the deployment token, so it must not check out the pull request. Unlike
+# `pull_request`, this event takes the workflow from the repository and not from the pull request.
 on:
-  pull_request:
+  pull_request_target:
     types:
       - closed
 
-permissions:
-  contents: read
+permissions: {}
+
+concurrency:
+  group: preview-${{ github.event.pull_request.head.ref }}
+  cancel-in-progress: true
 
 env:
   PREVIEW_DOMAIN: https://msg-adamant-pr-${{ github.event.number }}.surge.sh
@@ -14,14 +19,19 @@ env:
 jobs:
   tear-down-preview-domain:
     name: Tear down preview domain job
+    # Only these pull requests get a preview
+    if: github.event.pull_request.head.repo.full_name == github.repository
     runs-on: ubuntu-latest
     environment: testing
     permissions:
       contents: read
       pull-requests: write
     steps:
-      - name: Checkout repository 🛠️
+      - name: Checkout the default branch 🛠️
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+          persist-credentials: false
 
       - name: Setup Node.js 🍀
         uses: ./.github/actions/setup-node

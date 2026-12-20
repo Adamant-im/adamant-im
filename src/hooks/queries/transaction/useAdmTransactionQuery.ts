@@ -8,15 +8,19 @@ import * as admApi from '@/lib/adamant-api'
 import { Cryptos, TransactionStatus, TransactionStatusType } from '@/lib/constants'
 import { UseTransactionQueryParams } from './types'
 
+/** How many times an included but uncorroborated transfer is checked at the usual rate */
+const UNCORROBORATED_FAST_ATTEMPTS = 5
+/** How often it is checked afterwards, e.g. while only one ADM node is available */
+export const UNCORROBORATED_REFETCH_INTERVAL = 60_000
+
 const fetchTransaction = async (transactionId: string, currentUserAdmAddress: string) => {
-  const rawTransaction = await admApi.getTransaction(transactionId, 1)
+  const rawTransaction = await admApi.getTransaction(transactionId)
   if (!rawTransaction) throw new Error('Transaction not found')
   if (!rawTransaction.id) throw new Error('Invalid transaction response: missing ID')
 
   const transaction = decodeTransaction(rawTransaction, currentUserAdmAddress)
-  const status = transaction.hasInclusionConflict
-    ? TransactionStatus.INVALID
-    : transaction.isInclusionCorroborated === true && transaction.confirmations >= 1
+  const status =
+    transaction.isInclusionCorroborated === true && transaction.confirmations >= 1
       ? TransactionStatus.CONFIRMED
       : TransactionStatus.REGISTERED
 
@@ -37,18 +41,36 @@ export function useAdmTransactionQuery(
     transaction?: DecodedChatMessageTransaction
   ): { status?: TransactionStatusType; timestamp?: number } | undefined => transaction
 
+  /**
+   * A transfer that is already in a block but not corroborated by a second node stays
+   * `REGISTERED` for as long as no second node is available, so it must not be polled at the
+   * rate meant for new transfers. The slow check still picks the second node up once it appears.
+   */
+  const isWaitingForSecondNode = (
+    transaction: DecodedChatMessageTransaction | undefined,
+    updateCount: number
+  ) =>
+    Number(transaction?.confirmations) >= 1 &&
+    transaction?.isInclusionCorroborated !== true &&
+    updateCount >= UNCORROBORATED_FAST_ATTEMPTS
+
   return useQuery({
     queryKey: ['transaction', Cryptos.ADM, transactionId],
     queryFn: () => fetchTransaction(unref(transactionId), store.state.address),
     retry: retryFactory(Cryptos.ADM, unref(transactionId)),
     retryDelay: retryDelayFactory(Cryptos.ADM, unref(transactionId)),
-    refetchInterval: ({ state }) =>
-      refetchIntervalFactory(
+    refetchInterval: ({ state }) => {
+      const interval = refetchIntervalFactory(
         Cryptos.ADM,
         state.status,
         toTransactionStatusShape(state.data),
         state.error
-      ),
+      )
+
+      return interval !== false && isWaitingForSecondNode(state.data, state.dataUpdateCount)
+        ? Math.max(interval, UNCORROBORATED_REFETCH_INTERVAL)
+        : interval
+    },
     refetchOnWindowFocus: false,
     refetchOnMount:
       params?.refetchOnMount ??

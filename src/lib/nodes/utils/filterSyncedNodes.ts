@@ -3,6 +3,27 @@ import { getNodeSyncThreshold } from './getHealthcheckConfig'
 
 interface Node {
   height: number
+  tipTime?: number
+}
+
+/**
+ * How old the latest block of a node may be before the node is considered stuck, in seconds.
+ * Far above the usual block interval, so that a slow block does not disqualify a healthy node.
+ */
+const MAX_TIP_AGE_SECONDS: Partial<Record<TNodeLabel, number>> = {
+  'btc-node': 3 * 60 * 60,
+  'btc-indexer': 3 * 60 * 60,
+  'dash-node': 60 * 60,
+  'doge-node': 60 * 60,
+  'eth-node': 10 * 60,
+  'rates-info': 3 * 60 * 60
+}
+
+function isStuck(node: Node, nodeLabel: TNodeLabel): boolean {
+  const maxAge = MAX_TIP_AGE_SECONDS[nodeLabel]
+  if (!maxAge || !node.tipTime) return false
+
+  return Date.now() / 1000 - node.tipTime > maxAge
 }
 
 type GroupNodes<N extends Node> = {
@@ -54,12 +75,16 @@ export function filterSyncedNodes<N extends Node>(
     return acc
   })
 
-  // Prevent a single malicious node reporting a fabricated high height from eclipsing
-  // honest peers when no quorum of >= 2 agreeing nodes exists (e.g. a 1-vs-1 tie).
+  // No two nodes agree, e.g. there are only two of them. The highest one cannot be trusted just
+  // because of its height: a node reporting a made-up height would push the honest ones out.
+  // What a node does reveal about itself is a stale latest block, so only such nodes are left out.
   if (nodes.length > 1 && winner.nodes.length <= 1) {
+    const movingNodes = nodes.filter((node) => !isStuck(node, nodeLabel))
+
     return {
       height: winner.height,
-      nodes: [...nodes]
+      // If every node looks stuck, the device clock is the likely reason
+      nodes: movingNodes.length > 0 ? movingNodes : [...nodes]
     }
   }
 

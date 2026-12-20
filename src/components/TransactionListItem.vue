@@ -79,7 +79,7 @@
 <script>
 import { computed, ref, toRef } from 'vue'
 import formatDate from '@/filters/date'
-import { EPOCH, Cryptos, TransactionStatus, tsColor, tsIcon } from '@/lib/constants'
+import { EPOCH, Cryptos, isErc20, TransactionStatus, tsColor, tsIcon } from '@/lib/constants'
 import partnerName from '@/mixins/partnerName'
 import { isStringEqualCI } from '@/lib/textHelpers'
 import { BigNumber } from '@/lib/bignumber'
@@ -236,6 +236,16 @@ export default {
 
       // Until REST has returned a transaction, retain the state supplied by the wallet list.
       if (this.crypto === Cryptos.ADM && this.liveQueryPending) return this.status
+
+      // The indexer has found this ETH or ERC-20 transaction in a block, and only its receipt is
+      // still to be checked. A node that does not keep old transactions does not disprove it.
+      if (
+        (this.crypto === Cryptos.ETH || isErc20(this.crypto)) &&
+        this.status === TransactionStatus.REGISTERED &&
+        !this.liveTransaction?.id
+      ) {
+        return this.status
+      }
 
       return this.hasLiveStatusTracking || (this.crypto === Cryptos.ADM && this.liveTransaction?.id)
         ? this.liveStatus

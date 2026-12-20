@@ -31,16 +31,8 @@ mac:
 
 afterSign: 'scripts/electron/notarize.cjs'
 afterAllArtifactBuild: 'scripts/electron/staple.cjs'
-afterPack: 'scripts/electron/sandboxFix.mjs'
-
-electronFuses:
-  runAsNode: false
-  enableCookieEncryption: true
-  enableNodeOptionsEnvironmentVariable: false
-  enableNodeCliInspectArguments: false
-  enableEmbeddedAsarIntegrityValidation: true
-  onlyLoadAppFromAsar: true
-  grantFileProtocolExtraPrivileges: false
+# Sets the Electron fuses on every platform, then installs the Linux sandbox loader
+afterPack: 'scripts/electron/afterPack.mjs'
 
 dmg:
   sign: true

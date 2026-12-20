@@ -19,6 +19,8 @@ export type BlockchainInfo = {
   headers: number
   bestblockhash: string
   difficulty: number
+  /** Time of the latest block. Not reported by older node versions. */
+  time?: number
   mediantime: number
   verificationprogress: number
   initialblockdownload: boolean

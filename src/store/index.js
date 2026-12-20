@@ -57,6 +57,7 @@ import cache from '@/store/cache'
 import rate from './modules/rate'
 import { cryptoTransferAsset, replyWithCryptoTransferAsset } from '@/lib/adamant-api/asset'
 import { PendingTxStore } from '@/lib/pending-transactions'
+import { startNewSession } from '@/lib/accountSession'
 import servicesModule from './modules/services'
 import servicesPlugin from './modules/services/services-plugin'
 import { logger } from '@/utils/devTools/logger'
@@ -133,6 +134,7 @@ const store = {
       state.IDBReady = value
     },
     reset(state) {
+      startNewSession()
       lock()
       resetKVSAddresses()
       state.address = ''
@@ -168,57 +170,49 @@ const store = {
         // Invalid mnemonics are rejected by loginOrRegister() as a rejected promise.
       }
 
-      return loginOrRegister(passphrase).then((account) => {
-        if (
-          expectedAddress &&
-          account?.address &&
-          !isStringEqualCI(account.address, expectedAddress)
-        ) {
-          lock()
-          throw new Error(
-            `Account address mismatch: expected ${expectedAddress}, received ${account.address}`
-          )
-        }
+      return loginOrRegister(passphrase)
+        .then((account) => {
+          if (
+            expectedAddress &&
+            account?.address &&
+            !isStringEqualCI(account.address, expectedAddress)
+          ) {
+            throw new Error(
+              `Account address mismatch: expected ${expectedAddress}, received ${account.address}`
+            )
+          }
 
-        commit('setAddress', expectedAddress || account.address)
-        commit('setBalance', account.balance)
-        commit('setUnconfirmedBalance', account.unconfirmedBalance)
-        commit('setPassphrase', passphrase)
+          commit('setAddress', expectedAddress || account.address)
+          commit('setBalance', account.balance)
+          commit('setUnconfirmedBalance', account.unconfirmedBalance)
+          commit('setPassphrase', passphrase)
 
-        // retrieve wallet data
-        dispatch('afterLogin', passphrase)
-      })
+          // retrieve wallet data
+          dispatch('afterLogin', passphrase)
+        })
+        .catch((error) => {
+          // Locks the API client and clears the cached seed of the rejected passphrase
+          dispatch('reset')
+          throw error
+        })
     },
     loginViaPassword({ commit, dispatch }, password) {
-      return loginViaPassword(password, this).then((account) => {
-        let expectedAddress = null
-        try {
-          expectedAddress = utils.getAddressFromPublicKey(
-            utils.makeKeypair(utils.createPassphraseHash(account.passphrase)).publicKey
-          )
-        } catch {
-          // Handled by unlock() inside loginViaPassword().
-        }
+      return loginViaPassword(password, this)
+        .then((account) => {
+          // Derived locally from the decrypted passphrase, never taken from the node
+          commit('setAddress', account.address)
+          commit('setIDBReady', true)
 
-        if (
-          expectedAddress &&
-          account?.address &&
-          !isStringEqualCI(account.address, expectedAddress)
-        ) {
-          lock()
-          throw new Error(
-            `Account address mismatch: expected ${expectedAddress}, received ${account.address}`
-          )
-        }
-
-        if (expectedAddress) {
-          commit('setAddress', expectedAddress)
-        }
-        commit('setIDBReady', true)
-
-        // retrieve wallet data
-        dispatch('afterLogin', account.passphrase)
-      })
+          // retrieve wallet data
+          dispatch('afterLogin', account.passphrase)
+        })
+        .catch((error) => {
+          // An account unlocked offline stays open, any other failure must leave nothing behind
+          if (!error?.idbUnlocked) {
+            dispatch('reset')
+          }
+          throw error
+        })
     },
     logout({ dispatch, commit }) {
       dispatch('stopInterval')

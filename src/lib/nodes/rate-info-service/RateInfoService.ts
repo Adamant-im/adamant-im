@@ -51,7 +51,8 @@ export class RateInfoService extends Node<AxiosInstance> {
 
     return {
       ping: Date.now() - start,
-      height: this.height
+      height: this.height,
+      tipTime: this.height / 1000
     }
   }
 

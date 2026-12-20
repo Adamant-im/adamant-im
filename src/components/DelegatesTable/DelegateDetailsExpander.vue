@@ -7,6 +7,8 @@
             :href="getExplorerDelegateUrl(delegate.address)"
             target="_blank"
             rel="noopener noreferrer"
+            @click="guardExternalLink"
+            @auxclick="guardExternalLink"
           >
             {{ delegate.address }}
           </a>
@@ -36,6 +38,7 @@ import { useI18n } from 'vue-i18n'
 
 import { getExplorerDelegateUrl } from '@/config/utils'
 import numberFormat from '@/filters/numberFormat'
+import { guardExternalLink } from '@/lib/openExternalLink'
 
 export default defineComponent({
   props: {
@@ -80,7 +83,8 @@ export default defineComponent({
     return {
       classes,
       delegateDetails,
-      getExplorerDelegateUrl
+      getExplorerDelegateUrl,
+      guardExternalLink
     }
   }
 })

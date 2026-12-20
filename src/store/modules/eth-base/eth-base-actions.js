@@ -7,7 +7,8 @@ import {
   assertNoPendingTransaction,
   invalidatePendingTransaction,
   createPendingTransaction,
-  PendingTxStore
+  PendingTxStore,
+  runInSendQueue
 } from '../../../lib/pending-transactions'
 import { signTransaction, TransactionFactory } from 'web3-eth-accounts'
 import api from '@/lib/nodes/eth'
@@ -16,9 +17,15 @@ import { isErc20 } from '@/lib/constants'
 import Erc20 from '../erc20/erc20.abi.json'
 import { Base64 } from 'js-base64'
 import { logger } from '@/utils/devTools/logger'
+import { createSessionGuard } from '@/lib/accountSession'
 import { clearEthAccountSecrets, getEthPrivateKey } from './eth-key-vault'
 
-const ETH_SHARED_NONCE_LOCK_KEY = 'ETH'
+/**
+ * ETH and all ERC-20 tokens spend the same account nonce, so a pending transfer of any of them
+ * blocks the others. The lock has its own key: stored under `ETH`, a token transfer would be
+ * restored after a reload as an ETH payment of the same amount.
+ */
+const ETH_SHARED_NONCE_LOCK_KEY = 'ETH_SHARED_NONCE'
 
 /** Interval between attempts to fetch the registered tx details */
 const CHUNK_SIZE = 25
@@ -304,6 +311,38 @@ const catchUpNewTransactions = async (
   }
 }
 
+/**
+ * Broadcasts a signed transaction.
+ *
+ * An error does not always mean a failure: the answer of a node that accepted the transaction may
+ * be lost on the way. Releasing the nonce then would show a sent payment as rejected and invite
+ * the user to pay twice, so the nodes are asked about the transaction first.
+ *
+ * @param {{ rawTransaction: string, transactionHash: string }} signedTransaction
+ * @returns {Promise<string>} transaction hash
+ */
+const broadcast = async ({ rawTransaction, transactionHash }) => {
+  let sentTransactionHash
+
+  try {
+    sentTransactionHash = await api.sendSignedTransaction(rawTransaction)
+  } catch (err) {
+    if (await api.isTransactionKnown(transactionHash)) return transactionHash
+
+    throw err
+  }
+
+  if (sentTransactionHash !== transactionHash) {
+    logger.log(
+      'eth-base-actions',
+      'warn',
+      `Something wrong with sent ETH tx, computed hash and sent tx differs: ${transactionHash} and ${sentTransactionHash}`
+    )
+  }
+
+  return sentTransactionHash
+}
+
 export default function createActions(config) {
   const { onInit = () => {}, initTransaction, createSpecificActions } = config
 
@@ -360,6 +399,10 @@ export default function createActions(config) {
       }
     },
 
+    /**
+     * Signs and broadcasts a transfer on behalf of the account that was active when it was called.
+     * The transfer is abandoned if the user logs out before it is broadcast.
+     */
     async sendTokens(
       context,
       {
@@ -374,7 +417,8 @@ export default function createActions(config) {
       }
     ) {
       address = address.trim()
-      const crypto = context.state.crypto
+      const { crypto, address: sender } = context.state
+      const session = createSessionGuard()
 
       // 1. Check nodes availability
       if (admAddress) {
@@ -382,113 +426,108 @@ export default function createActions(config) {
       }
       await api.assertAnyNodeOnline()
 
-      // 2. Invalidate previous pending transactions (shared ETH nonce lock + per-token key)
-      await invalidatePendingTransaction(ETH_SHARED_NONCE_LOCK_KEY, (hashLocal) =>
-        api.isTransactionFinalized(hashLocal)
-      )
-      if (crypto !== ETH_SHARED_NONCE_LOCK_KEY) {
-        await invalidatePendingTransaction(crypto, (hashLocal) =>
-          api.isTransactionFinalized(hashLocal)
-        )
-      }
+      // ETH and all tokens share the queue, as they share the nonce
+      return runInSendQueue(`ETH:${sender}`, async () => {
+        session.assertActive()
 
-      // 3. Ensure there is no pending transaction on the shared ETH account nonce sequence
-      const nonce = await api.getNonce(context.state.address)
-      await assertNoPendingTransaction(ETH_SHARED_NONCE_LOCK_KEY, nonce)
-      if (crypto !== ETH_SHARED_NONCE_LOCK_KEY) {
-        await assertNoPendingTransaction(crypto, nonce)
-      }
-
-      // 4. Sign transaction offline using confirmed/locked fee parameters when supplied
-      const unsignedTransaction = await initTransaction(
-        api,
-        context,
-        address,
-        amount,
-        nonce,
-        increaseFee,
-        { lockedGasPrice, lockedGasLimit }
-      )
-      const privateKey = getEthPrivateKey(context.state.address) || context.state.privateKey
-      if (!privateKey) {
-        throw new Error('Ethereum signing key is unavailable')
-      }
-      const signedTransaction = await signTransaction(
-        TransactionFactory.fromTxData(unsignedTransaction),
-        privateKey
-      )
-
-      // 5. Send crypto transfer message to ADM blockchain (if ADM address provided)
-      if (admAddress) {
-        const msgPayload = {
-          address: admAddress,
-          amount,
-          comments,
-          crypto,
-          hash: signedTransaction.transactionHash,
-          replyToId
-        }
-        // Send a rich ADM message to indicate that we're performing an ETH transfer
-        const success = await context.dispatch('sendCryptoTransferMessage', msgPayload, {
-          root: true
-        })
-        if (!success) {
-          throw new Error('adm_message')
-        }
-      }
-
-      // 6. Save pending transaction under both the coin key and the shared ETH nonce lock
-      const pendingTransaction = createPendingTransaction({
-        hash: signedTransaction.transactionHash,
-        senderId: context.state.address,
-        recipientId: address,
-        amount,
-        fee: utils.calculateFee(unsignedTransaction.gasLimit, unsignedTransaction.gasPrice),
-        nonce: Number(unsignedTransaction.nonce) // convert BigInt to Number
-      })
-      await PendingTxStore.save(crypto, pendingTransaction)
-      if (crypto !== ETH_SHARED_NONCE_LOCK_KEY) {
-        await PendingTxStore.save(ETH_SHARED_NONCE_LOCK_KEY, pendingTransaction)
-      }
-      context.commit('transactions', [pendingTransaction])
-
-      // 7. Send signed transaction to ETH blockchain
-      try {
-        /**
-         * @type {import('web3-types').TransactionReceipt}
-         */
-        const sentTransactionHash = await api.sendSignedTransaction(
-          signedTransaction.rawTransaction
-        )
-
-        if (sentTransactionHash !== signedTransaction.transactionHash) {
-          logger.log(
-            'eth-base-actions',
-            'warn',
-            `Something wrong with sent ETH tx, computed hash and sent tx differs: ${signedTransaction.transactionHash} and ${sentTransactionHash}`
+        // 2. Invalidate previous pending transactions (shared ETH nonce lock + per-coin key)
+        for (const key of [ETH_SHARED_NONCE_LOCK_KEY, crypto]) {
+          await invalidatePendingTransaction(key, (hashLocal) =>
+            api.isTransactionFinalized(hashLocal)
           )
         }
 
-        context.commit('transactions', [
-          {
-            hash: sentTransactionHash,
-            senderId: unsignedTransaction.from,
-            recipientId: address,
-            amount,
-            fee: undefined,
-            status: 'PENDING',
-            gasPrice: undefined
-          }
-        ])
+        // 3. Ensure there is no pending transaction on the shared ETH account nonce sequence
+        const nonce = await api.getNonce(sender)
+        assertNoPendingTransaction(ETH_SHARED_NONCE_LOCK_KEY, nonce)
+        assertNoPendingTransaction(crypto, nonce)
 
-        return sentTransactionHash
-      } catch (err) {
-        context.commit('transactions', [
-          { hash: signedTransaction.transactionHash, status: 'REJECTED' }
-        ])
-        PendingTxStore.remove(context.state.crypto)
-        throw err
-      }
+        // 4. Sign transaction offline using confirmed/locked fee parameters when supplied
+        session.assertActive()
+        const unsignedTransaction = await initTransaction(
+          api,
+          context,
+          address,
+          amount,
+          nonce,
+          increaseFee,
+          { lockedGasPrice, lockedGasLimit }
+        )
+        session.assertActive()
+        const privateKey = getEthPrivateKey(sender) || context.state.privateKey
+        if (!privateKey) {
+          throw new Error('Ethereum signing key is unavailable')
+        }
+        const signedTransaction = await signTransaction(
+          TransactionFactory.fromTxData(unsignedTransaction),
+          privateKey
+        )
+        session.assertActive()
+
+        // 5. Send crypto transfer message to ADM blockchain (if ADM address provided)
+        if (admAddress) {
+          const msgPayload = {
+            address: admAddress,
+            amount,
+            comments,
+            crypto,
+            hash: signedTransaction.transactionHash,
+            replyToId
+          }
+          // Send a rich ADM message to indicate that we're performing an ETH transfer
+          const success = await context.dispatch('sendCryptoTransferMessage', msgPayload, {
+            root: true
+          })
+          if (!success) {
+            throw new Error('adm_message')
+          }
+          session.assertActive()
+        }
+
+        // 6. Save pending transaction under the coin key and take the shared ETH nonce lock
+        const pendingTransaction = createPendingTransaction({
+          hash: signedTransaction.transactionHash,
+          senderId: sender,
+          recipientId: address,
+          amount,
+          fee: utils.calculateFee(unsignedTransaction.gasLimit, unsignedTransaction.gasPrice),
+          nonce: Number(unsignedTransaction.nonce) // convert BigInt to Number
+        })
+        PendingTxStore.save(crypto, pendingTransaction)
+        PendingTxStore.save(ETH_SHARED_NONCE_LOCK_KEY, { ...pendingTransaction, crypto })
+        context.commit('transactions', [pendingTransaction])
+
+        // 7. Send signed transaction to ETH blockchain
+        try {
+          const sentTransactionHash = await broadcast(signedTransaction)
+
+          // The payment is on its way, but the list may already belong to another account
+          if (session.isActive()) {
+            context.commit('transactions', [
+              {
+                hash: sentTransactionHash,
+                senderId: unsignedTransaction.from,
+                recipientId: address,
+                amount,
+                fee: undefined,
+                status: 'PENDING',
+                gasPrice: undefined
+              }
+            ])
+          }
+
+          return sentTransactionHash
+        } catch (err) {
+          if (session.isActive()) {
+            context.commit('transactions', [
+              { hash: signedTransaction.transactionHash, status: 'REJECTED' }
+            ])
+          }
+          PendingTxStore.removeIfHash(crypto, signedTransaction.transactionHash)
+          PendingTxStore.removeIfHash(ETH_SHARED_NONCE_LOCK_KEY, signedTransaction.transactionHash)
+          throw err
+        }
+      })
     },
 
     /**

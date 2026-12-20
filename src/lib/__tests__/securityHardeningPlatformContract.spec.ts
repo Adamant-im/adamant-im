@@ -19,14 +19,9 @@ describe('Security hardening: Electron, Android, CSP, Tor, API & CI/CD contracts
   it('enables restrictive Electron Fuses and minimal macOS entitlements in builder configs', () => {
     for (const builderFile of ['electron-builder.yml', 'electron-builder.arm64.yml']) {
       const content = readRepoFile(builderFile)
-      expect(content, builderFile).toContain('electronFuses:')
-      expect(content, builderFile).toContain('runAsNode: false')
-      expect(content, builderFile).toContain('enableCookieEncryption: true')
-      expect(content, builderFile).toContain('enableNodeOptionsEnvironmentVariable: false')
-      expect(content, builderFile).toContain('enableNodeCliInspectArguments: false')
-      expect(content, builderFile).toContain('enableEmbeddedAsarIntegrityValidation: true')
-      expect(content, builderFile).toContain('onlyLoadAppFromAsar: true')
-      expect(content, builderFile).toContain('grantFileProtocolExtraPrivileges: false')
+      // Fuses set by electron-builder itself would be applied after the Linux binary is renamed
+      expect(content, builderFile).not.toContain('electronFuses')
+      expect(content, builderFile).toContain("afterPack: 'scripts/electron/afterPack.mjs'")
       expect(content, builderFile).toContain(
         "entitlementsInherit: './build/osx/entitlements.mac.inherit.plist'"
       )
@@ -46,9 +41,13 @@ describe('Security hardening: Electron, Android, CSP, Tor, API & CI/CD contracts
     expect(mainSource).toContain('if (import.meta.env.DEV && process.env.VITE_DEV_SERVER_URL)')
     expect(mainSource).toContain('setPermissionCheckHandler')
     expect(mainSource).toContain('setPermissionRequestHandler')
+    // The camera reads QR codes, and the app has a setting for desktop notifications
+    expect(mainSource).toContain("ALLOWED_PERMISSIONS = new Set(['media', 'notifications'])")
     expect(mainSource).toContain("app.on('web-contents-created'")
     expect(mainSource).toContain("webContents.on('will-redirect'")
     expect(mainSource).toContain("webContents.on('will-frame-navigate'")
+    // Links of the main frame are left to `will-navigate`, which opens them in the browser
+    expect(mainSource).toContain('if (details?.isMainFrame) return')
     expect(mainSource).toContain('x-content-type-options')
     expect(mainSource).toContain('referrer-policy')
     expect(mainSource).toContain("frame-src 'none'")
@@ -71,6 +70,8 @@ describe('Security hardening: Electron, Android, CSP, Tor, API & CI/CD contracts
     expect(buildAndroid).not.toContain('shell: true')
     expect(buildAndroid).toContain('SHA256withRSA')
     expect(buildAndroid).toContain('env:ANDROID_KEYSTORE_PASSWORD')
+    // The path is documented as relative to `./android`, while the tools run in the project root
+    expect(buildAndroid).toContain('path.resolve(androidDir, keystoreEnvPath)')
 
     const gradle = readRepoFile('android/app/build.gradle')
     expect(gradle).toContain('minifyEnabled true')
@@ -181,5 +182,46 @@ describe('Security hardening: Electron, Android, CSP, Tor, API & CI/CD contracts
       expect(content, `${wf} must not pass --token on surge CLI`).not.toContain('--token')
       expect(content, `${wf} must not pass --keystorepass on CLI`).not.toContain('--keystorepass')
     }
+  })
+
+  describe('workflows started by a pull request', () => {
+    const workflowDir = path.join(projectRoot, '.github/workflows')
+    const workflows = readdirSync(workflowDir)
+      .filter((file) => file.endsWith('.yml'))
+      .map((file) => [file, readRepoFile(`.github/workflows/${file}`)] as const)
+    const withTrigger = (trigger: string) =>
+      workflows.filter(([, content]) => new RegExp(`^  ${trigger}:`, 'm').test(content))
+
+    it('never give secrets to the code of the pull request', () => {
+      const untrusted = withTrigger('pull_request')
+      expect(untrusted.map(([file]) => file)).toContain('preview.yml')
+
+      for (const [file, content] of untrusted) {
+        expect(content, file).not.toMatch(/\$\{\{[^}]*\bsecrets\b|^\s+environment:/m)
+      }
+      expect(readRepoFile('.github/workflows/preview.yml')).not.toMatch(/: write\b/)
+    })
+
+    it('never run the code of the pull request next to secrets', () => {
+      const privileged = [...withTrigger('workflow_run'), ...withTrigger('pull_request_target')]
+      expect(privileged.map(([file]) => file).sort()).toEqual([
+        'preview-deploy.yml',
+        'preview-teardown.yml'
+      ])
+
+      for (const [file, content] of privileged) {
+        // Only pull requests from this repository
+        expect(content, file).toMatch(/head(_repository|\.repo)\.full_name == github\.repository/)
+        // Only the trusted code, which does not install or build anything from the checkout
+        const refs = [...content.matchAll(/^\s+ref: (.+)$/gm)].map(([, ref]) => ref)
+        expect(refs, file).toEqual(['${{ github.event.repository.default_branch }}'])
+        expect(content.match(/uses: actions\/checkout@/g), file).toHaveLength(1)
+        expect(content, file).not.toMatch(/npm (ci|run|test|exec)|npx /)
+        // Values set by the author of the pull request must not become a part of a script
+        for (const [, script] of content.matchAll(/^\s+run: ((?:.|\n {10,})+)/gm)) {
+          expect(script, file).not.toContain('${{')
+        }
+      }
+    })
   })
 })

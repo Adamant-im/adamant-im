@@ -119,6 +119,7 @@ import { createStore } from 'vuex'
 import { createI18n } from 'vue-i18n'
 import { createVuetify } from 'vuetify'
 
+import { startNewSession } from '@/lib/accountSession'
 import { Rates } from '@/lib/constants'
 import { rateStateMock } from '@/components/__tests__/__mocks__/store/modules/rate'
 import SendFundsForm from '@/components/SendFundsForm'
@@ -295,6 +296,208 @@ function mockupStore() {
     walletsModule
   }
 }
+
+describe('SendFundsForm gas estimate', () => {
+  const RECIPIENT = '0x7e0Bd3F27EC0997A3B17045023097372b4c563B3'
+  let estimates, snackbar, store, wrapper, fee
+
+  /** Estimates stay in progress until the test answers them */
+  const createEstimate = (crypto) => () =>
+    new Promise((resolve) => {
+      estimates.push({ crypto, resolve })
+    })
+  const pending = (crypto) => estimates.filter((estimate) => estimate.crypto === crypto)
+  const flush = () => new Promise((resolve) => setTimeout(resolve, 0))
+
+  beforeEach(async () => {
+    estimates = []
+    snackbar = vi.fn()
+    fee = () => 0.001
+    const modules = mockupStore()
+    const ethBased = (crypto) => ({
+      namespaced: true,
+      state: { balance: 100, address: RECIPIENT },
+      getters: {
+        fee:
+          () =>
+          (...args) =>
+            fee(...args),
+        finalGasPrice: () => () => 1_000_000_000
+      },
+      actions: { estimateGasLimit: createEstimate(crypto) }
+    })
+    store = createStore({
+      state: modules.mainModule().state,
+      modules: {
+        adm: modules.admModule(),
+        eth: ethBased('ETH'),
+        usdt: ethBased('USDT'),
+        partners: modules.partnersModule(),
+        chat: modules.chatModule(),
+        rate: modules.rateModule(),
+        options: { ...modules.optionsModule(), mutations: { updateOption() {} } },
+        wallets: modules.walletsModule(),
+        snackbar: { namespaced: true, actions: { show: (_, payload) => snackbar(payload) } }
+      }
+    })
+
+    wrapper = shallowMount(SendFundsForm, {
+      global: {
+        plugins: [
+          store,
+          createI18n({ legacy: false, locale: 'en', messages: { en: {} }, missingWarn: false }),
+          vuetify
+        ],
+        mocks: { $route: { query: {} } },
+        stubs: {
+          ...DEFAULT_STUBS,
+          'v-form': {
+            template: '<div><slot /></div>',
+            methods: { validate: () => Promise.resolve({ valid: true }) }
+          }
+        }
+      },
+      props: { cryptoCurrency: 'ETH' }
+    })
+    wrapper.vm.validateBeforeConfirm = () => true
+    wrapper.vm.cryptoAddress = RECIPIENT
+    wrapper.vm.amountString = '1'
+    await nextTick()
+    await nextTick()
+  })
+
+  it('never uses the ETH estimate for a token sent to the same recipient', async () => {
+    wrapper.vm.currency = 'USDT'
+    await nextTick()
+    await nextTick()
+    // The ETH answer comes after the switch
+    pending('ETH').forEach(({ resolve }) => resolve(21_000))
+    await flush()
+    expect(wrapper.vm.estimatedGasLimit).toBeNull()
+
+    const confirmed = wrapper.vm.confirm()
+    pending('USDT').forEach(({ resolve }) => resolve(64_031))
+    await confirmed
+
+    expect(wrapper.vm.dialog).toBe(true)
+    expect(Number(wrapper.vm.confirmedFeeSnapshot.lockedGasLimit)).toBeGreaterThanOrEqual(64_031)
+  })
+
+  it('drops the estimate when the amount changes', async () => {
+    pending('ETH').forEach(({ resolve }) => resolve(21_000))
+    await flush()
+    expect(wrapper.vm.estimatedGasLimit).toBe(21_000)
+
+    wrapper.vm.amountString = '2'
+    await nextTick()
+    await nextTick()
+
+    expect(wrapper.vm.estimatedGasLimit).toBeNull()
+  })
+
+  it('tells the user instead of confirming a guessed gas limit', async () => {
+    const confirmed = wrapper.vm.confirm()
+    pending('ETH').forEach(({ resolve }) => resolve(null))
+    await confirmed
+
+    expect(wrapper.vm.dialog).toBe(false)
+    expect(snackbar).toHaveBeenCalledWith(
+      expect.objectContaining({ message: 'transfer.error_gas_estimate' })
+    )
+    expect(wrapper.vm.disabledButton).toBe(false)
+  })
+
+  describe('that raises the fee', () => {
+    // Numbers of a real account: the estimated gas limit is 50 units higher than the default one,
+    // and the new maximum differs from the old one in the last digit
+    const DEFAULT_FEE = 0.000001377660658
+    const ESTIMATED_FEE = 0.00000138079170495
+
+    const answerAll = () => estimates.splice(0).forEach(({ resolve }) => resolve(21_000))
+    const confirm = async () => {
+      let done = false
+      const confirmed = wrapper.vm.confirm().then(() => (done = true))
+      for (let step = 0; step < 10 && !done; step++) {
+        answerAll()
+        await flush()
+      }
+      await confirmed
+    }
+
+    beforeEach(async () => {
+      fee = (...args) => (args[5] ? ESTIMATED_FEE : DEFAULT_FEE)
+      store.state.eth.balance = 0.00720395
+      wrapper.vm.amountString = ''
+      wrapper.vm.validateBeforeConfirm = () =>
+        wrapper.vm.amount > 0 && wrapper.vm.amount <= wrapper.vm.maxToTransfer
+      await flush()
+      estimates = []
+    })
+
+    it.each([
+      ['before', true],
+      ['after', false]
+    ])('lowers the full amount if it arrives %s the click on Send', async (_, isEarly) => {
+      wrapper.vm.divideAmount(1)
+      expect(wrapper.vm.amountString).toBe('0.00720257')
+      await flush()
+      if (isEarly) {
+        answerAll()
+        await flush()
+        expect(wrapper.vm.amountString).toBe('0.00720256')
+      }
+
+      await confirm()
+
+      expect(wrapper.vm.dialog).toBe(true)
+      expect(wrapper.vm.amount).toBe(0.00720256)
+      expect(wrapper.vm.amount + wrapper.vm.confirmedFeeSnapshot.fee).toBeLessThanOrEqual(
+        0.00720395
+      )
+      expect(wrapper.vm.confirmedFeeSnapshot.lockedGasLimit).toBeDefined()
+    })
+
+    it('lowers the amount of 100% when the gas price has grown before the click', async () => {
+      wrapper.vm.divideAmount(1)
+      await flush()
+      answerAll()
+      await flush()
+      answerAll()
+      await flush()
+      store.state.eth.balance = 0.0072
+
+      await confirm()
+
+      expect(wrapper.vm.dialog).toBe(true)
+      expect(wrapper.vm.amount).toBe(0.00719861)
+    })
+
+    it('never changes a typed amount', async () => {
+      wrapper.vm.divideAmount(1)
+      wrapper.vm.amountString = '0.007202571'
+      await flush()
+
+      await confirm()
+
+      expect(wrapper.vm.dialog).toBe(false)
+      expect(wrapper.vm.amountString).toBe('0.007202571')
+    })
+  })
+
+  it.each([
+    [1, '0.00720256'],
+    [2, '0.00360128']
+  ])('never rounds the maximum divided by %d up', (divider, expected) => {
+    fee = () => 0.00000138079170495
+    store.state.eth.balance = 0.00720395
+    wrapper.vm.amountString = ''
+
+    wrapper.vm.divideAmount(divider)
+
+    expect(wrapper.vm.amountString).toBe(expected)
+    expect(wrapper.vm.maxToTransferFixed).toBe('0.00720256')
+  })
+})
 
 describe('SendFundsForm', () => {
   let i18n, store, main, adm, eth, bnb, partners, chat, rate, options, wrapper, wallets
@@ -779,6 +982,24 @@ describe('SendFundsForm', () => {
       await wrapper.vm.submit()
 
       expect(wrapper.vm.pushTransactionToChat).toHaveBeenCalledWith(transactionId, 'U111111')
+    })
+
+    it.each([
+      ['succeeds', () => Promise.resolve(transactionId)],
+      ['fails', () => Promise.reject(new Error('No hash'))]
+    ])('does not touch the next account when the transfer %s after a logout', async (_, finish) => {
+      wrapper.vm.sendFunds = vi.fn(async () => {
+        startNewSession()
+        return finish()
+      })
+      wrapper.vm.pushTransactionToChat = vi.fn()
+      wrapper.setData({ address: 'U111111', cryptoAddress: 'U111111' })
+
+      await wrapper.vm.submit()
+
+      expect(wrapper.vm.pushTransactionToChat).not.toHaveBeenCalled()
+      expect(wrapper.emitted('send')).toBeUndefined()
+      expect(wrapper.emitted('error')).toBeUndefined()
     })
 
     it('should emit error when sendFunds rejected', async () => {

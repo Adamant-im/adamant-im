@@ -6,6 +6,7 @@ import socketClient from '@/lib/sockets'
 const handlers = {}
 const getPublicKey = vi.fn()
 const cacheVerifiedPublicKey = vi.fn()
+const isTransactionSignatureValid = vi.fn(() => true)
 const decodeChat = vi.fn((transaction) => ({ ...transaction, decoded: true }))
 const mutationSubscribers = []
 let chatFulfilledWatcher
@@ -27,7 +28,12 @@ vi.mock('@/lib/adamant-api', () => ({
   cacheVerifiedPublicKey: (...args) => cacheVerifiedPublicKey(...args),
   decodeChat: (...args) => decodeChat(...args),
   getPublicKey: (...args) => getPublicKey(...args),
-  isTransactionSignatureValidOrAbsent: vi.fn(() => true)
+  isTransactionSignatureValid: (...args) => isTransactionSignatureValid(...args),
+  omitLocalTransactionFields: ({
+    status: _status,
+    isInclusionCorroborated: _isInclusionCorroborated,
+    ...transaction
+  }) => transaction
 }))
 
 const { default: socketsPlugin } = await import('../socketsPlugin')
@@ -99,6 +105,16 @@ beforeEach(() => {
 const flush = () => new Promise((resolve) => setTimeout(resolve, 0))
 
 describe('socketsPlugin request budget', () => {
+  it('drops a transaction that is unsigned or has a wrong signature', async () => {
+    isTransactionSignatureValid.mockReturnValueOnce(false)
+    const transaction = incoming({ type: 0, amount: 10_000_000 })
+    handlers.newMessage(transaction)
+    await flush()
+
+    expect(isTransactionSignatureValid).toHaveBeenCalledWith(transaction)
+    expect(store.dispatch).not.toHaveBeenCalled()
+  })
+
   it.each([0, 8])(
     'does not overwrite a reconciled ADM transfer on a repeated type %s socket event',
     async (type) => {

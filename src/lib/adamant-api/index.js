@@ -6,7 +6,12 @@ import utils from '@/lib/adamant'
 import client from '@/lib/nodes/adm'
 import { encryptPassword } from '@/lib/idb/crypto'
 import { loadPasswordKdfDescriptor } from '@/lib/idb/passwordKdf'
-import { restoreState } from '@/lib/idb/state'
+import { applyPersistedState, readPersistedState } from '@/lib/idb/state'
+import {
+  isAllNodesDisabledError,
+  isAllNodesOfflineError,
+  isNodeOfflineError
+} from '@/lib/nodes/utils/errors'
 import { i18n } from '@/i18n'
 import store from '@/store'
 import { isStringEqualCI } from '@/lib/textHelpers'
@@ -419,15 +424,48 @@ function isVerifiedKvsTransaction(tx, ownerAddress, key) {
 }
 
 /**
- * Verifies a transaction's Ed25519 signature and recomputed ID when signature fields are present.
- * Returns `false` if a signature is present and invalid; returns `true` when verified or when
- * the endpoint projection omits `signature` (e.g. `/api/chatrooms/{address}`).
+ * Verifies a transaction's Ed25519 signature, sender and recomputed ID.
+ *
+ * Every endpoint the app reads transactions from returns the signature, except the chat list
+ * preview handled by `isTransactionSignatureValidOrAbsent()`. A missing signature is therefore
+ * treated exactly like a broken one: otherwise a node could skip the check by omitting the field.
+ * @param {object} transaction transaction as returned by the node
+ * @returns {boolean}
+ */
+export function isTransactionSignatureValid(transaction) {
+  return utils.verifyTransaction(transaction)
+}
+
+/**
+ * Same as `isTransactionSignatureValid()`, but accepts a transaction without a signature.
+ *
+ * Only for `/api/chatrooms/{address}`: its `lastTransaction` projection omits `signature`.
+ * Such a record is a preview and never evidence of a payment.
+ * @param {object} transaction transaction as returned by the node
+ * @returns {boolean}
  */
 export function isTransactionSignatureValidOrAbsent(transaction) {
   if (!transaction || typeof transaction !== 'object') return false
   if (transaction.signature === undefined || transaction.signature === null) return true
 
-  return utils.verifyTransaction(transaction)
+  return isTransactionSignatureValid(transaction)
+}
+
+/**
+ * Removes the fields the app computes itself, so that a node cannot supply them.
+ *
+ * `isInclusionCorroborated` is set only by `getTransaction()` after several nodes agree on the
+ * block, and `status` is derived from it.
+ * @template T
+ * @param {T} transaction transaction as returned by the node
+ * @returns {T}
+ */
+export function omitLocalTransactionFields(transaction) {
+  const sanitized = { ...transaction }
+  delete sanitized.isInclusionCorroborated
+  delete sanitized.status
+
+  return sanitized
 }
 
 /**
@@ -582,13 +620,19 @@ export function storeCryptoAddress(crypto, address) {
 
 /**
  * Retrieves ADM transactions.
+ *
+ * Transactions that fail verification are dropped. `fetchedCount`, `minHeight` and `maxHeight`
+ * describe the page as the node returned it, so a dropped transaction neither ends the
+ * pagination early nor makes it request the same page again.
  * @param {{type: number, from: number, to: number}} options specifies height range
- * @returns {Promise<{success: boolean, transactions: Array}>}
+ * @returns {Promise<{success: boolean, transactions: Array, fetchedCount: number, minHeight: number, maxHeight: number}>}
  */
 export function getTransactions(options = {}) {
   const query = {
     inId: myAddress,
-    limit: TX_CHUNK_SIZE
+    limit: TX_CHUNK_SIZE,
+    // The signature covers the asset: without it a transfer with a comment cannot be verified
+    returnAsset: 1
   }
 
   if (options.minAmount) {
@@ -609,9 +653,18 @@ export function getTransactions(options = {}) {
 
   return client.get('/api/transactions', query).then((response) => {
     if (response && Array.isArray(response.transactions)) {
+      const heights = response.transactions
+        .map((tx) => Number(tx?.height))
+        .filter((height) => height > 0)
+
       return {
         ...response,
-        transactions: response.transactions.filter((tx) => isTransactionSignatureValidOrAbsent(tx))
+        transactions: response.transactions
+          .filter((tx) => isTransactionSignatureValid(tx))
+          .map((tx) => omitLocalTransactionFields(tx)),
+        fetchedCount: response.transactions.length,
+        minHeight: Math.min(...heights),
+        maxHeight: Math.max(...heights)
       }
     }
 
@@ -619,89 +672,26 @@ export function getTransactions(options = {}) {
   })
 }
 
-function doTransactionsAgreeOnCanonicalFields(primary, secondary) {
-  if (!primary || !secondary) return false
-
-  return (
-    String(primary.id) === String(secondary.id) &&
-    Number(primary.type) === Number(secondary.type) &&
-    Number(primary.amount) === Number(secondary.amount) &&
-    Number(primary.timestamp) === Number(secondary.timestamp) &&
-    isStringEqualCI(primary.senderId || '', secondary.senderId || '') &&
-    isStringEqualCI(primary.recipientId || '', secondary.recipientId || '')
-  )
-}
-
 /**
  * Returns transaction with the specified ID.
- * Rejects any signed transaction whose Ed25519 signature or recomputed ID is invalid,
- * and annotates independent multi-node inclusion corroboration when another node is reachable.
+ *
+ * Only a record whose signature, sender and ID are valid and whose ID is the requested one is
+ * accepted. Everything a node could alter about the payment itself is covered by that check, so
+ * a bad answer discredits the node and never the payment: it is skipped and another node is
+ * asked. What the signature does not cover is the inclusion in a block, which is confirmed by
+ * at least two nodes naming the same block.
  * @param {string} id transaction ID
- * @param {number} returnAsset 1 - Populate `asset` property; 0 - Leave `asset` empty
- * @returns {Promise<{id: string, height: number, amount: number, isInclusionCorroborated?: boolean, hasInclusionConflict?: boolean} | null>}
+ * @returns {Promise<{id: string, height: number, amount: number, isInclusionCorroborated: boolean} | null>}
  */
-export function getTransaction(id, returnAsset = 0) {
-  if (typeof client.getTransactionWithCorroboration === 'function') {
-    return client
-      .getTransactionWithCorroboration(id, returnAsset)
-      .then(({ transaction: tx, corroboratedTransaction: secondTx }) => {
-        if (!tx) return null
-        if (!isTransactionSignatureValidOrAbsent(tx)) {
-          logger.error('adamant-api', 'Rejected transaction with invalid signature or ID', {
-            id: tx.id
-          })
-          return null
-        }
+export function getTransaction(id) {
+  const isRequestedTransaction = (tx) =>
+    String(tx?.id) === String(id) && isTransactionSignatureValid(tx)
 
-        const primaryConfirmed = Number(tx.confirmations) >= 1 && Number(tx.height) > 0
-        let isInclusionCorroborated = false
-        let hasInclusionConflict = false
-
-        if (secondTx) {
-          if (!isTransactionSignatureValidOrAbsent(secondTx)) {
-            hasInclusionConflict = true
-          } else if (!doTransactionsAgreeOnCanonicalFields(tx, secondTx)) {
-            hasInclusionConflict = true
-          } else if (
-            primaryConfirmed &&
-            Number(secondTx.confirmations) >= 1 &&
-            Number(secondTx.height) > 0
-          ) {
-            isInclusionCorroborated = true
-          }
-        }
-
-        return {
-          ...tx,
-          isInclusionCorroborated,
-          hasInclusionConflict
-        }
-      })
-  }
-
-  const query = { id, returnAsset }
   return client
-    .get('/api/transactions/get', query)
-    .then((response) => {
-      if (response.success) return response
-      return client.get('/api/transactions/unconfirmed/get', query)
-    })
-    .then((response) => {
-      const tx = response.transaction || null
-      if (!tx) return null
-      if (!isTransactionSignatureValidOrAbsent(tx)) {
-        logger.error('adamant-api', 'Rejected transaction with invalid signature or ID', {
-          id: tx.id
-        })
-        return null
-      }
-
-      return {
-        ...tx,
-        isInclusionCorroborated: false,
-        hasInclusionConflict: false
-      }
-    })
+    .getTransactionWithCorroboration(id, isRequestedTransaction)
+    .then(({ transaction, isInclusionCorroborated }) =>
+      transaction ? { ...omitLocalTransactionFields(transaction), isInclusionCorroborated } : null
+    )
 }
 
 /**
@@ -731,13 +721,15 @@ export function getChats(from = 0, offset = 0, orderBy = 'desc') {
     const fetchedCount = transactions.length
     const lastProcessedHeight = transactions[transactions.length - 1]?.height || 0
 
-    const promises = transactions.filter(isChatTransactionVisible).map((transaction) => {
-      if (!isTransactionSignatureValidOrAbsent(transaction)) {
+    const promises = transactions.filter(isChatTransactionVisible).map((receivedTransaction) => {
+      if (!isTransactionSignatureValid(receivedTransaction)) {
         logger.error('adamant-api', 'Dropped transaction with invalid signature or ID', {
-          id: transaction.id
+          id: receivedTransaction.id
         })
         return Promise.resolve(null)
       }
+
+      const transaction = omitLocalTransactionFields(receivedTransaction)
 
       if (transaction.type === Transactions.SEND) {
         return Promise.resolve(transaction)
@@ -885,7 +877,7 @@ export function getVerifiedCounterpartyPublicKey(transaction, address) {
  * @param address ADM address of the current user account
  */
 export function decodeTransaction(transaction, address) {
-  if (!isTransactionSignatureValidOrAbsent(transaction)) {
+  if (!isTransactionSignatureValid(transaction)) {
     throw new Error(`Invalid transaction signature or ID for tx ${transaction?.id}`)
   }
 
@@ -942,59 +934,62 @@ export function loginOrRegister(passphrase) {
 }
 
 /**
+ * Whether the request failed only because no ADM node could be reached.
+ * @param {unknown} error
+ * @returns {boolean}
+ */
+function isNoNodeAvailableError(error) {
+  return Boolean(
+    error &&
+    (isAllNodesOfflineError(error) || isAllNodesDisabledError(error) || isNodeOfflineError(error))
+  )
+}
+
+/**
  * Login via password.
+ *
+ * The decrypted state reaches the store only after the login is accepted: by a node, or offline
+ * when no node is available. A rejected login therefore leaves neither the passphrase nor the
+ * chats in memory. The encrypted data on disk is not changed in either case.
  * @param {string} password
  * @param {any} store
- * @returns {Promise} Encrypted password
+ * @returns {Promise<object>} account data with the decrypted passphrase
+ * @throws when the login is rejected. `idbUnlocked` is set on the error if the account was
+ *   unlocked offline.
  */
-export function loginViaPassword(password, store) {
+export async function loginViaPassword(password, store) {
   const descriptor = loadPasswordKdfDescriptor()
 
   if (!descriptor) {
-    return Promise.reject(new Error('Password login data is unavailable'))
+    throw new Error('Password login data is unavailable')
   }
 
-  return encryptPassword(password, descriptor)
-    .then((encryptedPassword) => {
-      // Decrypt and restore IDB state before committing the password hash to the store.
-      return restoreState(store, encryptedPassword).then(() => encryptedPassword)
-    })
-    .then((encryptedPassword) => {
-      const passphrase = Base64.decode(store.state.passphrase || '')
+  const encryptedPassword = await encryptPassword(password, descriptor)
+  const persistedState = await readPersistedState(encryptedPassword)
+  const passphrase = Base64.decode(persistedState.passphrase || '')
 
-      try {
-        unlock(passphrase)
-      } catch (e) {
-        lock()
-        return Promise.reject(e)
-      }
+  const commitLogin = () => {
+    applyPersistedState(store, persistedState)
+    store.commit('setPassword', encryptedPassword)
+  }
 
-      store.commit('setPassword', encryptedPassword)
+  try {
+    unlock(passphrase)
 
-      return getCurrentAccount()
-        .then((account) => ({
-          ...account,
-          passphrase
-        }))
-        .catch((err) => {
-          const isOfflineOrUnavailable =
-            err?.name === 'AllNodesOfflineError' ||
-            err?.name === 'AllNodesDisabledError' ||
-            err?.name === 'NodeOfflineError' ||
-            (typeof navigator !== 'undefined' && navigator.onLine === false)
+    const account = await getCurrentAccount()
+    commitLogin()
 
-          if (isOfflineOrUnavailable && isReady()) {
-            if (err && typeof err === 'object') {
-              err.idbUnlocked = true
-            }
-            throw err
-          }
+    return { ...account, passphrase }
+  } catch (error) {
+    if (isNoNodeAvailableError(error) && isReady()) {
+      commitLogin()
+      error.idbUnlocked = true
+    } else {
+      lock()
+    }
 
-          lock()
-          store.commit('resetPassword')
-          throw err
-        })
-    })
+    throw error
+  }
 }
 
 /**
@@ -1030,15 +1025,16 @@ export async function getChatRooms(address, params) {
       return []
     }
 
-    const isOutgoing = isStringEqualCI(chat.lastTransaction.senderId, address)
+    const lastTransaction = omitLocalTransactionFields(chat.lastTransaction)
+    const isOutgoing = isStringEqualCI(lastTransaction.senderId, address)
     const partner = isOutgoing
       ? {
-          publicKey: chat.lastTransaction.recipientPublicKey,
-          address: chat.lastTransaction.recipientId
+          publicKey: lastTransaction.recipientPublicKey,
+          address: lastTransaction.recipientId
         }
       : {
-          publicKey: chat.lastTransaction.senderPublicKey,
-          address: chat.lastTransaction.senderId
+          publicKey: lastTransaction.senderPublicKey,
+          address: lastTransaction.senderId
         }
 
     // Bulk chatroom responses are the main source of public keys in the app, so the binding
@@ -1050,14 +1046,14 @@ export async function getChatRooms(address, params) {
     }
 
     try {
-      if (chat.lastTransaction.type === 0) {
-        return [chat.lastTransaction]
+      if (lastTransaction.type === 0) {
+        return [lastTransaction]
       }
 
-      return [decodeChat(chat.lastTransaction, partner.publicKey)]
+      return [decodeChat(lastTransaction, partner.publicKey)]
     } catch (err) {
       logger.log('index.js', 'warn', 'Failed to parse chat message', {
-        id: chat.lastTransaction?.id,
+        id: lastTransaction?.id,
         err: err?.name || 'Error'
       })
       return []
@@ -1127,10 +1123,12 @@ export async function getChatRoomMessages(address1, address2, paramsArg, recursi
     lastOffset += messages.length
     let addedUniqueIds = 0
 
-    const decodedMessages = messages.flatMap((message) => {
-      if (!message || typeof message !== 'object') {
+    const decodedMessages = messages.flatMap((receivedMessage) => {
+      if (!receivedMessage || typeof receivedMessage !== 'object') {
         return []
       }
+
+      const message = omitLocalTransactionFields(receivedMessage)
 
       if (message.id !== undefined) {
         const idKey = String(message.id)
@@ -1145,7 +1143,7 @@ export async function getChatRoomMessages(address1, address2, paramsArg, recursi
         return []
       }
 
-      if (!isTransactionSignatureValidOrAbsent(message)) {
+      if (!isTransactionSignatureValid(message)) {
         logger.error('adamant-api', 'Dropped chatroom message with invalid signature or ID', {
           id: message.id
         })

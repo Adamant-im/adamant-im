@@ -54,14 +54,15 @@ export class EthNode extends Node<() => Web3Eth> {
 
   protected async checkHealth() {
     const time = Date.now()
-    const blockNumber = await withTimeout(
-      this.client().getBlockNumber(),
+    const block = await withTimeout(
+      this.client().getBlock('latest'),
       getConnectionAwareTimeout(DEFAULT_ETH_REQUEST_TIMEOUT_MS)
     )
 
     return {
-      height: Number(blockNumber),
-      ping: Date.now() - time
+      height: Number(block.number),
+      ping: Date.now() - time,
+      tipTime: Number(block.timestamp)
     }
   }
 

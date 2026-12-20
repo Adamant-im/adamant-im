@@ -303,8 +303,8 @@ describe('Security hardening: ADM crypto, KVS, chat authenticity, account bindin
     )
   })
 
-  it('corroborates ADM transactions across a second node and marks conflicts', async () => {
-    const validSendTx: any = {
+  it('accepts only the requested authentic transaction and takes corroboration from the client', async () => {
+    const transfer: any = {
       ...signTx(
         {
           type: Transactions.SEND,
@@ -317,38 +317,83 @@ describe('Security hardening: ADM crypto, KVS, chat authenticity, account bindin
         alice.keypair
       ),
       confirmations: 5,
-      height: 100
+      height: 100,
+      blockId: '1'
     }
 
-    // Single node only: uncorroborated (provisional)
+    // Whatever the node claims about the checks of the app itself is dropped
     admCorroborateMock.mockResolvedValueOnce({
-      transaction: validSendTx,
-      corroboratedTransaction: null
+      transaction: { ...transfer, isInclusionCorroborated: true, status: 'CONFIRMED' },
+      isInclusionCorroborated: false
     })
-    const singleNodeTx = (await admApi.getTransaction(validSendTx.id)) as any
-    expect(singleNodeTx.isInclusionCorroborated).toBe(false)
-    expect(singleNodeTx.hasInclusionConflict).toBe(false)
+    const uncorroborated = (await admApi.getTransaction(transfer.id)) as any
+    expect(uncorroborated.isInclusionCorroborated).toBe(false)
+    expect(uncorroborated.status).toBeUndefined()
 
-    // Two nodes agree: corroborated
     admCorroborateMock.mockResolvedValueOnce({
-      transaction: validSendTx,
-      corroboratedTransaction: { ...validSendTx, confirmations: 4, height: 100 }
+      transaction: transfer,
+      isInclusionCorroborated: true
     })
-    const corroboratedTx = (await admApi.getTransaction(validSendTx.id)) as any
-    expect(corroboratedTx.isInclusionCorroborated).toBe(true)
-    expect(corroboratedTx.hasInclusionConflict).toBe(false)
+    const corroborated = (await admApi.getTransaction(transfer.id)) as any
+    expect(corroborated.isInclusionCorroborated).toBe(true)
 
-    // Second node disagrees on amount: conflict
-    admCorroborateMock.mockResolvedValueOnce({
-      transaction: validSendTx,
-      corroboratedTransaction: { ...validSendTx, amount: 999999999, confirmations: 4, height: 100 }
-    })
-    const conflictedTx = (await admApi.getTransaction(validSendTx.id)) as any
-    expect(conflictedTx.isInclusionCorroborated).toBe(false)
-    expect(conflictedTx.hasInclusionConflict).toBe(true)
+    admCorroborateMock.mockResolvedValueOnce({ transaction: null, isInclusionCorroborated: false })
+    await expect(admApi.getTransaction(transfer.id)).resolves.toBeNull()
+
+    const isAcceptable = admCorroborateMock.mock.calls[0][1]
+    const unsigned = { ...transfer, signature: undefined }
+    expect(isAcceptable(transfer)).toBe(true)
+    expect(isAcceptable({ ...transfer, amount: 999999999 })).toBe(false)
+    expect(isAcceptable(unsigned)).toBe(false)
+    // Authentic, but not the one that was asked for
+    expect(
+      isAcceptable(
+        signTx({ ...transfer, timestamp: 7001, signature: undefined, id: undefined }, alice.keypair)
+      )
+    ).toBe(false)
   })
 
-  it('isolates malformed Type-2 messages and deduplicates transfer hashes case-insensitively across chats', () => {
+  it('keeps ADM transfers with a comment in the history and drops unsigned records', async () => {
+    admApi.unlock(bob.passphrase)
+    const base = {
+      amount: 100000000,
+      senderId: alice.address,
+      senderPublicKey: alice.publicKeyHex,
+      recipientId: bob.address
+    }
+    const withComment: Record<string, any> = {
+      ...signTx(
+        {
+          ...base,
+          type: Transactions.CHAT_MESSAGE,
+          timestamp: 7100,
+          asset: { chat: { message: 'ff', own_message: 'ee', type: 1 } }
+        },
+        alice.keypair
+      ),
+      height: 300,
+      status: 'CONFIRMED',
+      isInclusionCorroborated: true
+    }
+    const unsigned = {
+      ...signTx({ ...base, type: Transactions.SEND, timestamp: 7101 }, alice.keypair),
+      signature: undefined,
+      height: 200
+    }
+    admGetMock.mockResolvedValueOnce({ success: true, transactions: [withComment, unsigned] })
+
+    const response = (await admApi.getTransactions({})) as any
+
+    // The signature covers the asset, so it has to be requested
+    expect(admGetMock.mock.calls[0][1]).toMatchObject({ returnAsset: 1 })
+    expect(response.transactions.map((tx: any) => tx.id)).toEqual([withComment.id])
+    expect(response.transactions[0].status).toBeUndefined()
+    expect(response.transactions[0].isInclusionCorroborated).toBeUndefined()
+    // The dropped record still counts for the pagination
+    expect(response).toMatchObject({ fetchedCount: 2, minHeight: 200, maxHeight: 300 })
+  })
+
+  it('isolates malformed Type-2 messages and deduplicates transfer hashes case-insensitively within a chat', () => {
     const state = chatModule.state() as any
     const validMsg = {
       id: 'valid-msg-1',
@@ -382,8 +427,7 @@ describe('Security hardening: ADM crypto, KVS, chat authenticity, account bindin
     ).not.toThrow()
     expect(commit).toHaveBeenCalled()
 
-    // Case-insensitive + cross-chat transfer hash deduplication
-    const firstTransfer = {
+    const transfer = {
       id: 'adm-tx-1',
       senderId: alice.address,
       recipientId: bob.address,
@@ -393,22 +437,31 @@ describe('Security hardening: ADM crypto, KVS, chat authenticity, account bindin
       amount: 1,
       status: TransactionStatus.PENDING
     }
-    const replayInOtherChat = {
-      id: 'adm-tx-2',
-      senderId: 'U999999999999999999',
-      recipientId: bob.address,
-      timestamp: 201,
-      type: Cryptos.ETH,
-      hash: '0xabcdef123456',
-      amount: 1,
-      status: TransactionStatus.PENDING
-    }
+    const push = (message: Record<string, unknown>) =>
+      chatModule.mutations.pushMessage(state, { message, userId: bob.address })
 
-    chatModule.mutations.pushMessage(state, { message: firstTransfer, userId: bob.address })
-    chatModule.mutations.pushMessage(state, { message: replayInOtherChat, userId: bob.address })
-
+    push(transfer)
+    push({ ...transfer, id: 'adm-tx-2', hash: '0xabcdef123456' })
     expect(state.chats[alice.address].messages).toHaveLength(1)
-    expect(state.chats['U999999999999999999']).toBeUndefined()
+
+    // The hash is public: a stranger repeating it must not hide the message of the real sender
+    push({ ...transfer, id: 'adm-tx-3', senderId: 'U999999999999999999', hash: '0xabcdef123456' })
+    expect(state.chats['U999999999999999999'].messages).toHaveLength(1)
+
+    const strangerFirst = chatModule.state() as any
+    chatModule.mutations.pushMessage(strangerFirst, {
+      message: { ...transfer, id: 'adm-tx-4', senderId: 'U999999999999999999' },
+      userId: bob.address
+    })
+    chatModule.mutations.pushMessage(strangerFirst, { message: transfer, userId: bob.address })
+    expect(strangerFirst.chats[alice.address].messages).toHaveLength(1)
+
+    // A repeated ID still updates the message that is already there
+    push({ ...transfer, status: TransactionStatus.CONFIRMED, height: 10 })
+    expect(state.chats[alice.address].messages[0]).toMatchObject({
+      status: TransactionStatus.CONFIRMED,
+      height: 10
+    })
   })
 
   it('zeroes and drops in-memory keys, cached seeds, ETH vault, and AttachmentApi keys on logout', () => {

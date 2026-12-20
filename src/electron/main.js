@@ -10,9 +10,9 @@ import { ALLOWED_URI_PROTOCOLS } from '@/lib/uriSchemes'
 import { resolveProtocolFilePath } from './protocolPath.js'
 
 const SCHEME = 'app'
-const INTERNAL_APP_ORIGIN = `${SCHEME}://.`
 const isDirectExternalProtocol = (value) => value === 'http:' || value === 'https:'
-const ALLOWED_PERMISSIONS = new Set(['media'])
+// Camera for QR codes, and new message notifications
+const ALLOWED_PERMISSIONS = new Set(['media', 'notifications'])
 const __filename = fileURLToPath(import.meta.url)
 const __dirname = path.dirname(__filename)
 // Electron main process runs in Node.js context, so browser logger dependencies are not used here.
@@ -195,13 +195,6 @@ function isInternalUrl(url) {
   }
 }
 
-function isTrustedPermissionOrigin(origin) {
-  if (!origin) return false
-  if (origin === INTERNAL_APP_ORIGIN) return true
-  const devOrigin = getDevServerOrigin()
-  return Boolean(devOrigin && origin === devOrigin)
-}
-
 async function openSafeExternalUrl(url) {
   let parsed
   try {
@@ -262,6 +255,10 @@ function restrictNavigation(webContents) {
   webContents.on('will-navigate', handleNavigation)
   webContents.on('will-redirect', handleNavigation)
   webContents.on('will-frame-navigate', (details) => {
+    // Also fires for the main frame, and before `will-navigate`. Blocking it here would keep
+    // external links from opening in the browser, which the handler above takes care of.
+    if (details?.isMainFrame) return
+
     const targetUrl = typeof details === 'string' ? details : details?.url
     if (targetUrl && isInternalUrl(targetUrl)) return
     if (details && typeof details.preventDefault === 'function') {
@@ -278,36 +275,21 @@ function restrictNavigation(webContents) {
   })
 }
 
+/**
+ * Lets only the app's own pages use the permissions they need. Origins are parsed rather than
+ * compared as text: Electron reports the app as `app://./`, with a trailing slash.
+ */
 function configureSessionPermissions() {
-  session.defaultSession.setPermissionCheckHandler((_webContents, permission, requestingOrigin) => {
-    return ALLOWED_PERMISSIONS.has(permission) && isTrustedPermissionOrigin(requestingOrigin)
-  })
+  session.defaultSession.setPermissionCheckHandler(
+    (_webContents, permission, requestingOrigin) =>
+      ALLOWED_PERMISSIONS.has(permission) && isInternalUrl(requestingOrigin)
+  )
 
   session.defaultSession.setPermissionRequestHandler(
     (webContents, permission, callback, details) => {
-      const requestingOrigin = details?.requestingUrl
-        ? (() => {
-            try {
-              const parsed = new URL(details.requestingUrl)
-              return parsed.protocol === `${SCHEME}:`
-                ? `${parsed.protocol}//${parsed.hostname}`
-                : parsed.origin
-            } catch {
-              return ''
-            }
-          })()
-        : (() => {
-            try {
-              const parsed = new URL(webContents.getURL())
-              return parsed.protocol === `${SCHEME}:`
-                ? `${parsed.protocol}//${parsed.hostname}`
-                : parsed.origin
-            } catch {
-              return ''
-            }
-          })()
+      const requestingUrl = details?.requestingUrl || webContents.getURL()
 
-      callback(ALLOWED_PERMISSIONS.has(permission) && isTrustedPermissionOrigin(requestingOrigin))
+      callback(ALLOWED_PERMISSIONS.has(permission) && isInternalUrl(requestingUrl))
     }
   )
 }

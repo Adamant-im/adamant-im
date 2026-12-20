@@ -3,7 +3,7 @@ import * as bitcoin from 'bitcoinjs-lib'
 import { Cryptos, CryptosInfo, TransactionStatus } from '@/lib/constants'
 import { normalizeEthTransaction, normalizeErc20Transaction } from '@/lib/nodes/eth/utils'
 import { normalizeTransaction as normalizeEthIndexerTx } from '@/lib/nodes/eth-indexer/utils'
-import { AdmNode, clampNodeTimeDelta, parseValidWsPort } from '@/lib/nodes/adm/AdmNode'
+import { AdmNode, parseValidWsPort } from '@/lib/nodes/adm/AdmNode'
 import { buildSafeSocketUrl } from '@/lib/sockets'
 import { filterSyncedNodes } from '@/lib/nodes/utils/filterSyncedNodes'
 import { NODE_LABELS } from '@/lib/nodes/constants'
@@ -16,6 +16,7 @@ import DogeApi from '@/lib/bitcoin/doge-api'
 const TRANSFER_TOPIC = '0xddf252ad1be2c89b69c2b068fc378daa952ba7f163c4a11628f55a4df523b3ef'
 const SENDER = '0x1111111111111111111111111111111111111111'
 const RECIPIENT = '0x2222222222222222222222222222222222222222'
+const BLOCK_HASH = `0x${'b2'.repeat(32)}`
 const FAKE_CONTRACT = '0x9999999999999999999999999999999999999999'
 
 function padTopicAddress(addr: string) {
@@ -55,9 +56,17 @@ describe('Security hardening: wallets, ETH/ERC-20, UTXO, fee bounds & transport'
           value: '1000000000000000000',
           gas: 21000n,
           gasPrice: 20000000000n,
-          blockNumber: 100n
+          blockNumber: 100n,
+          blockHash: BLOCK_HASH
         } as any,
-        receipt: { status: 0n, blockNumber: 100n, gasUsed: 21000n, logs: [] } as any
+        receipt: {
+          transactionHash: '0xeth1',
+          blockHash: BLOCK_HASH,
+          status: 0n,
+          blockNumber: 100n,
+          gasUsed: 21000n,
+          logs: []
+        } as any
       },
       RECIPIENT,
       1700000000,
@@ -76,9 +85,12 @@ describe('Security hardening: wallets, ETH/ERC-20, UTXO, fee bounds & transport'
           to: FAKE_CONTRACT,
           input: validInput,
           gasPrice: 20000000000n,
-          blockNumber: 100n
+          blockNumber: 100n,
+          blockHash: BLOCK_HASH
         } as any,
         receipt: {
+          transactionHash: '0xerc20-spoof',
+          blockHash: BLOCK_HASH,
           status: 1n,
           blockNumber: 100n,
           gasUsed: 50000n,
@@ -109,9 +121,17 @@ describe('Security hardening: wallets, ETH/ERC-20, UTXO, fee bounds & transport'
           to: usdtContract,
           input: validInput,
           gasPrice: 20000000000n,
-          blockNumber: 100n
+          blockNumber: 100n,
+          blockHash: BLOCK_HASH
         } as any,
-        receipt: { status: 1n, blockNumber: 100n, gasUsed: 50000n, logs: [] } as any
+        receipt: {
+          transactionHash: '0xerc20-nolog',
+          blockHash: BLOCK_HASH,
+          status: 1n,
+          blockNumber: 100n,
+          gasUsed: 50000n,
+          logs: []
+        } as any
       },
       RECIPIENT,
       1700000000,
@@ -129,9 +149,12 @@ describe('Security hardening: wallets, ETH/ERC-20, UTXO, fee bounds & transport'
           to: usdtContract,
           input: validInput,
           gasPrice: 20000000000n,
-          blockNumber: 100n
+          blockNumber: 100n,
+          blockHash: BLOCK_HASH
         } as any,
         receipt: {
+          transactionHash: '0xerc20-ok',
+          blockHash: BLOCK_HASH,
           status: 1n,
           blockNumber: 100n,
           gasUsed: 50000n,
@@ -243,7 +266,7 @@ describe('Security hardening: wallets, ETH/ERC-20, UTXO, fee bounds & transport'
     expect(btcGetters.fee({ utxo, feeRate: -5 })(0.01)).toBe(0)
   })
 
-  it('validates wsClient.port strictly, builds safe socket URLs, clamps timeDelta, and protects 1-vs-1 sync ties', async () => {
+  it('validates wsClient.port strictly, builds safe socket URLs, and protects 1-vs-1 sync ties', async () => {
     expect(parseValidWsPort(36668)).toBe('36668')
     expect(parseValidWsPort('443@evil.com')).toBeNull()
     expect(parseValidWsPort('0')).toBeNull()
@@ -279,12 +302,27 @@ describe('Security hardening: wallets, ETH/ERC-20, UTXO, fee bounds & transport'
       })
     ).toBeNull()
 
-    expect(clampNodeTimeDelta(999_999)).toBe(3600)
-    expect(clampNodeTimeDelta(-999_999)).toBe(-3600)
-
     // 1-vs-1 height tie must keep both nodes in sync so 1 malicious node cannot eclipse 1 honest node
     const tieResult = filterSyncedNodes([{ height: 100 }, { height: 999_999 }], NODE_LABELS.AdmNode)
     expect(tieResult.nodes).toHaveLength(2)
+  })
+
+  it('leaves out a node stuck on an old block when there is no majority', () => {
+    const now = Math.floor(Date.now() / 1000)
+    const stuck = { height: 900_000, tipTime: now - 30 * 24 * 3600 }
+    const healthy = { height: 980_955, tipTime: now - 2400 }
+
+    const sync = (nodes: { height: number; tipTime?: number }[]) =>
+      filterSyncedNodes(nodes, NODE_LABELS.BtcNode).nodes
+
+    expect(sync([stuck, healthy])).toEqual([healthy])
+    // A made-up height does not push the honest node out
+    const liar = { height: 99_999_999, tipTime: now }
+    expect(sync([healthy, liar])).toEqual([healthy, liar])
+    // All of them look stuck: the device clock is wrong, not the nodes
+    expect(sync([stuck, { ...healthy, tipTime: now - 7 * 3600 }])).toHaveLength(2)
+    // Unknown time is not a reason to drop a node
+    expect(sync([{ height: 900_000 }, healthy])).toHaveLength(2)
   })
 
   it('enforces internal redirect allowlists and handles malformed URI query parameters safely', () => {

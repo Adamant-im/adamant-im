@@ -12,9 +12,13 @@ vi.mock('@/store', () => ({
 
 const { decodeTransaction, getVerifiedCounterpartyPublicKey } = await import('../index')
 
-const MY_KEY = 'aa'.repeat(32)
-const PARTNER_KEY = 'bb'.repeat(32)
-const HOSTILE_KEY = 'cc'.repeat(32)
+const makeKeypair = (seed) => utils.makeKeypair(Buffer.alloc(32, seed))
+const MY_KEYPAIR = makeKeypair(1)
+const PARTNER_KEYPAIR = makeKeypair(2)
+
+const MY_KEY = MY_KEYPAIR.publicKey.toString('hex')
+const PARTNER_KEY = PARTNER_KEYPAIR.publicKey.toString('hex')
+const HOSTILE_KEY = makeKeypair(3).publicKey.toString('hex')
 
 const MY_ADDRESS = utils.getAddressFromPublicKey(MY_KEY)
 const PARTNER_ADDRESS = utils.getAddressFromPublicKey(PARTNER_KEY)
@@ -29,6 +33,13 @@ const incoming = (overrides = {}) => ({
   asset: { chat: { message: 'deadbeef', own_message: 'beefdead', type: 1 } },
   ...overrides
 })
+
+function sign({ id: _id, ...transaction }, keypair) {
+  const signed = { amount: 0, timestamp: 1000, ...transaction }
+  signed.signature = utils.transactionSign(signed, keypair)
+
+  return { ...signed, id: utils.getTransactionId(signed) }
+}
 
 /**
  * `/api/transactions/get` is a single-transaction fetch, so nothing else has had a chance to
@@ -60,13 +71,41 @@ describe('direct transaction fetch key binding', () => {
   })
 
   it('does not decode a chat message carrying an unbound key', () => {
-    expect(() => decodeTransaction(incoming({ senderPublicKey: HOSTILE_KEY }), MY_ADDRESS)).toThrow(
-      /does not derive the address/
-    )
+    // The signature does not cover the recipient key, so a node can replace it
+    const outgoing = {
+      ...sign(
+        incoming({
+          senderId: MY_ADDRESS,
+          senderPublicKey: MY_KEY,
+          recipientId: PARTNER_ADDRESS
+        }),
+        MY_KEYPAIR
+      ),
+      recipientPublicKey: HOSTILE_KEY
+    }
+
+    expect(() => decodeTransaction(outgoing, MY_ADDRESS)).toThrow(/does not derive the address/)
+  })
+
+  it('refuses a transaction that is unsigned or signed by another key', () => {
+    const { signature: _signature, ...unsigned } = sign(incoming(), PARTNER_KEYPAIR)
+    const forged = sign(incoming({ senderPublicKey: HOSTILE_KEY }), makeKeypair(3))
+
+    expect(() => decodeTransaction(unsigned, MY_ADDRESS)).toThrow(/Invalid transaction signature/)
+    expect(() => decodeTransaction(forged, MY_ADDRESS)).toThrow(/Invalid transaction signature/)
   })
 
   it('leaves plain ADM transfers alone, they carry nothing to decode', () => {
-    const transfer = { id: '42', type: 0, senderId: PARTNER_ADDRESS, recipientId: MY_ADDRESS }
+    const transfer = sign(
+      {
+        type: 0,
+        amount: 100,
+        senderId: PARTNER_ADDRESS,
+        senderPublicKey: PARTNER_KEY,
+        recipientId: MY_ADDRESS
+      },
+      PARTNER_KEYPAIR
+    )
 
     expect(decodeTransaction(transfer, MY_ADDRESS)).toBe(transfer)
   })

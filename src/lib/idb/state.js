@@ -4,6 +4,7 @@ import Chats from './stores/Chats'
 import Security from './stores/Security'
 import { Cryptos } from '@/lib/constants'
 import { cloneState } from '@/lib/cloneState'
+import { migratePersistedPartners } from '@/store/modules/partners/utils/migratePersistedPartners'
 import { logger } from '@/utils/devTools/logger'
 
 /** Modules that will be stored in IDB **/
@@ -173,48 +174,63 @@ async function saveState(store) {
 }
 
 /**
- * Restore state from IDB.
- * @param store
- * @returns {Promise}
+ * Read and decrypt the saved state without touching the store.
+ * @param {string=} passwordOverride password hash to use instead of the one from the store
+ * @returns {Promise<object>} state to pass to `applyPersistedState()`
  */
-function restoreState(store, passwordOverride) {
-  const restoredState = {}
-
-  const promises = Promise.all([
+async function readPersistedState(passwordOverride) {
+  const [modules, chats, security] = await Promise.all([
     Modules.getAll(passwordOverride),
     Chats.getAll(passwordOverride),
     Security.getAll(passwordOverride)
   ])
+  const persistedState = {}
 
-  return promises.then(([modules, chats, security]) => {
-    // restore modules
-    modules.forEach(({ name, value }) => {
-      restoredState[name] = value
-    })
-
-    // restore chats
-    if (!restoredState.chat || typeof restoredState.chat !== 'object') {
-      restoredState.chat = {}
-    }
-    restoredState.chat.chats = {} // add key chats to avoid undefined
-    chats.forEach(({ name, value }) => {
-      restoredState.chat.chats[name] = value
-    })
-
-    // restore security
-    security.forEach(({ name, value }) => {
-      restoredState[name] = value
-    })
-
-    store.replaceState(
-      merge(store.state, restoredState, {
-        arrayMerge: function (destinationArray, sourceArray) {
-          return sourceArray
-        },
-        clone: true
-      })
-    )
+  // restore modules
+  modules.forEach(({ name, value }) => {
+    persistedState[name] = name === 'partners' ? migratePersistedPartners(value) : value
   })
+
+  // restore chats
+  if (!persistedState.chat || typeof persistedState.chat !== 'object') {
+    persistedState.chat = {}
+  }
+  persistedState.chat.chats = {} // add key chats to avoid undefined
+  chats.forEach(({ name, value }) => {
+    persistedState.chat.chats[name] = value
+  })
+
+  // restore security
+  security.forEach(({ name, value }) => {
+    persistedState[name] = value
+  })
+
+  return persistedState
 }
 
-export { modules, saveState, restoreState }
+/**
+ * Merge the state returned by `readPersistedState()` into the store.
+ * @param store
+ * @param {object} persistedState
+ */
+function applyPersistedState(store, persistedState) {
+  store.replaceState(
+    merge(store.state, persistedState, {
+      arrayMerge: function (destinationArray, sourceArray) {
+        return sourceArray
+      },
+      clone: true
+    })
+  )
+}
+
+/**
+ * Restore state from IDB.
+ * @param store
+ * @returns {Promise}
+ */
+async function restoreState(store) {
+  applyPersistedState(store, await readPersistedState())
+}
+
+export { modules, saveState, restoreState, readPersistedState, applyPersistedState }

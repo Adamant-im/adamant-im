@@ -1,4 +1,4 @@
-import { TransactionStatus } from '@/lib/constants'
+import { TransactionStatus, TransactionStatusType } from '@/lib/constants'
 import * as utils from '@/lib/eth-utils'
 import { Transaction } from './types/api/get-transactions/transaction'
 import { EthTransaction } from '@/lib/nodes/types/transaction'
@@ -38,6 +38,22 @@ function parseContractValueToDecimalString(rawValue: string): string {
 }
 
 /**
+ * The indexer proves only the outcome of a native transfer. A successful call of a token contract
+ * is not yet a transfer: that takes a `Transfer` event, which the indexer does not return. Such
+ * records, as well as those with an unknown outcome, stay `REGISTERED`, so the interface checks
+ * them against the receipt from a node.
+ */
+function getIndexedStatus(transaction: Transaction): TransactionStatusType {
+  if (transaction.status === false) return TransactionStatus.REJECTED
+
+  const isTokenTransfer = Boolean(transaction.contract_to || transaction.contract_value)
+
+  return transaction.status === true && !isTokenTransfer
+    ? TransactionStatus.CONFIRMED
+    : TransactionStatus.REGISTERED
+}
+
+/**
  * @param transaction
  * @param ownerAddress ETH address
  * @param decimals Converts satoshi to specified decimals
@@ -57,8 +73,7 @@ export function normalizeTransaction(
   const value = transaction.contract_value
     ? parseContractValueToDecimalString(transaction.contract_value)
     : String(transaction.value ?? '0')
-  const status =
-    transaction.status === false ? TransactionStatus.REJECTED : TransactionStatus.CONFIRMED
+  const status = getIndexedStatus(transaction)
 
   return {
     id: hash,

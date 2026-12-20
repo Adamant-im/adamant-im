@@ -1,4 +1,5 @@
 import { getRealTimestamp } from './utils/getRealTimestamp'
+import { isFileAsset } from '@/lib/files/guards'
 import { isNumeric } from '@/lib/numericHelpers'
 import { TransactionStatus as TS, Transactions } from '@/lib/constants'
 import { KnownCryptos, UnsupportedCryptos } from './constants'
@@ -6,6 +7,8 @@ import { KnownCryptos, UnsupportedCryptos } from './constants'
 const hasOwn = (obj, key) => Object.prototype.hasOwnProperty.call(obj, key)
 
 const asString = (value) => (typeof value === 'string' ? value : '')
+
+const isFileList = (files) => Array.isArray(files) && files.every(isFileAsset)
 
 /**
  * Transform message for better integration into Vue components.
@@ -99,7 +102,7 @@ export function normalizeMessage(abstract) {
         transaction.type = notSupportedYetCrypto || 'UNKNOWN_CRYPTO'
         transaction.status = TS.UNKNOWN
       }
-    } else if (isObjectReply && Array.isArray(replyMessage.files)) {
+    } else if (isObjectReply && isFileList(replyMessage.files)) {
       transaction.asset = {
         ...replyMessage,
         replyto_id: msg.replyto_id
@@ -149,7 +152,7 @@ export function normalizeMessage(abstract) {
     transaction.hash = abstract.id // adm transaction id (hash)
 
     transaction.type = abstract.amount > 0 ? 'ADM' : 'message'
-  } else if (isObjectMessage && Array.isArray(msg.files)) {
+  } else if (isObjectMessage && isFileList(msg.files)) {
     transaction.recipientPublicKey = abstract.recipientPublicKey
     transaction.senderPublicKey = abstract.senderPublicKey
     transaction.asset = msg
@@ -171,14 +174,10 @@ export function normalizeMessage(abstract) {
   ) {
     // A single node's `confirmations` count is advisory. Reserve CONFIRMED for independently
     // corroborated inclusion; keep single-node transfers provisional (REGISTERED).
-    if (abstract.hasInclusionConflict) {
-      transaction.status = TS.INVALID
-    } else {
-      transaction.status =
-        abstract.isInclusionCorroborated === true && Number(abstract.confirmations) >= 1
-          ? TS.CONFIRMED
-          : TS.REGISTERED
-    }
+    transaction.status =
+      abstract.isInclusionCorroborated === true && Number(abstract.confirmations) >= 1
+        ? TS.CONFIRMED
+        : TS.REGISTERED
   }
 
   return transaction
