@@ -51,7 +51,10 @@ export class DogeIndexerClient extends Client<DogeIndexer> {
   }
 
   async getTransaction(transactionId: string, address: string) {
-    const transaction = await this.request<Transaction>('GET', `/api/tx/${transactionId}`)
+    const transaction = await this.request<Transaction>(
+      'GET',
+      `/api/tx/${encodeURIComponent(transactionId)}`
+    )
 
     return normalizeTransaction(transaction, address)
   }
@@ -59,7 +62,7 @@ export class DogeIndexerClient extends Client<DogeIndexer> {
   async getTransactions(address: string, params: GetTransactionsParams = {}) {
     const response = await this.request<GetTransactionsResponse, GetTransactionsParams>(
       'GET',
-      `/api/addrs/${address}/txs`,
+      `/api/addrs/${encodeURIComponent(address)}/txs`,
       params
     )
     const transactions = Array.isArray(response)
@@ -70,7 +73,11 @@ export class DogeIndexerClient extends Client<DogeIndexer> {
   }
 
   async getUnspents(address: string, params: GetUnspentsParams = { noCache: 1 }) {
-    return this.request<UTXO[], GetUnspentsParams>('GET', `/api/addr/${address}/utxo`, params)
+    return this.request<UTXO[], GetUnspentsParams>(
+      'GET',
+      `/api/addr/${encodeURIComponent(address)}/utxo`,
+      params
+    )
   }
 
   /**
@@ -86,11 +93,14 @@ export class DogeIndexerClient extends Client<DogeIndexer> {
   }
 
   async getAddress(address: string) {
-    return this.request<AddressInfo>('GET', `/api/addr/${address}`)
+    return this.request<AddressInfo>('GET', `/api/addr/${encodeURIComponent(address)}`)
   }
 
   async getBalance(address: string) {
-    const balance = await this.request<Balance>('GET', `/api/addr/${address}/balance`)
+    const balance = await this.request<Balance>(
+      'GET',
+      `/api/addr/${encodeURIComponent(address)}/balance`
+    )
 
     return Number(balance)
   }

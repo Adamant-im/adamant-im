@@ -18,16 +18,28 @@ export function getAddressBarURI() {
   return aip2 || document.URL
 }
 
+const FORBIDDEN_QUERY_KEYS = new Set(['__proto__', 'constructor', 'prototype'])
+
+const safeDecodeParam = (rawValue) => {
+  const normalized = rawValue.includes('+') ? rawValue.replace(/\+/g, ' ') : rawValue
+  try {
+    return window.decodeURIComponent(normalized)
+  } catch {
+    return normalized
+  }
+}
+
 const formQueryParamsObject = (query) => {
-  return query.split('&').reduce((accum, param) => {
-    const [key, value = ''] = param.split('=')
-    return key && value
-      ? {
-          ...accum,
-          [key]: window.decodeURIComponent(value.includes('+') ? value.replace(/\+/g, ' ') : value)
-        }
-      : accum
-  }, {})
+  const accum = Object.create(null)
+  for (const param of query.split('&')) {
+    const eqIndex = param.indexOf('=')
+    if (eqIndex <= 0) continue
+    const rawKey = param.slice(0, eqIndex)
+    const rawValue = param.slice(eqIndex + 1)
+    if (!rawKey || !rawValue || FORBIDDEN_QUERY_KEYS.has(rawKey)) continue
+    accum[rawKey] = safeDecodeParam(rawValue)
+  }
+  return accum
 }
 
 /**
@@ -127,14 +139,25 @@ export function generateURI(crypto = Cryptos.ADM, address, name = '') {
   }
 }
 
+export function isTorMode() {
+  if (import.meta.env?.MODE === 'tor') {
+    return true
+  }
+
+  try {
+    return typeof window !== 'undefined' && window.location?.hostname?.endsWith('.onion')
+  } catch {
+    return false
+  }
+}
+
 /**
- * Replaces https://adamant.im URI to tor-website if host is .onion
+ * Replaces https://adamant.im URI to tor-website when running in Tor build mode or on a .onion host
  * @param {string} str String, that may contain https://adamant.im URI
  * @returns {string}
  */
 export function websiteUriToOnion(str) {
-  const hostname = window.location.origin
-  if (hostname.includes('.onion')) {
+  if (isTorMode()) {
     str = str.replace(
       'https://adamant.im',
       'http://adamantim24okpwfr4wxjgsh6vtw4odoiabhsfaqaktnfqzrjrspjuid.onion'

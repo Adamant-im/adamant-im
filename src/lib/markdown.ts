@@ -1,7 +1,11 @@
 import { Marked } from 'marked'
 import DOMPurify, { type Config as DOMPurifyConfig } from 'dompurify'
 
-import { ALLOWED_URI_SCHEME_ALTERNATION, hasAllowedUriScheme } from '@/lib/uriSchemes'
+import {
+  ALLOWED_URI_SCHEME_ALTERNATION,
+  hasAllowedUriScheme,
+  stripIgnoredUriChars
+} from '@/lib/uriSchemes'
 
 // The U+2028 character (LINE SEPARATOR) is sometimes used as a line break, but it is treated as a space in some web environments,
 // causing unexpected rendering issues. To avoid this, it's recommended to replace it with a standard line break character such as `\n`.
@@ -155,10 +159,12 @@ renderer.link = function ({ href, text }) {
   // Both the attribute and the label are escaped: an unescaped quote in `href` used to close
   // the inline `onClick` attribute and let the rest of the URL become a second,
   // attacker-chosen attribute such as `onmouseover`.
-  const isEmail = isMailtoAddress(href)
-  const isLink = !isEmail && hasAllowedUriScheme(href)
+  const normalizedHref = stripIgnoredUriChars(href)
+  const isMailtoScheme = normalizedHref.slice(0, 7).toLowerCase() === 'mailto:'
+  const isEmail = isMailtoScheme && isMailtoAddress(href)
+  const isLink = !isMailtoScheme && hasAllowedUriScheme(href)
 
-  // Unsupported protocol: render the label as plain text, as before
+  // Unsupported or malformed protocol (including invalid `mailto:`): render label as plain text
   if (!isLink && !isEmail) {
     return escapeHtml(text)
   }
@@ -166,7 +172,8 @@ renderer.link = function ({ href, text }) {
   const safeHref = escapeHtml(href)
 
   if (isEmail) {
-    return `<a href="${safeHref}">${escapeHtml(text)}</a>`
+    // Display the actual `mailto:` target rather than attacker-controlled link text to prevent label spoofing.
+    return `<a href="${safeHref}">${safeHref}</a>`
   }
 
   // The URL itself is shown as the label, which is the pre-existing behaviour

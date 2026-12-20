@@ -35,6 +35,22 @@ export type EthIndexerHistorySession = {
   getTimestampGroup(params: GetTimestampGroupParams): Promise<EthTransaction[]>
 }
 
+const HEX_ADDRESS_PATTERN = /^0x[0-9a-fA-F]{40}$/
+
+function assertValidEthHexAddress(value: string, label: string): string {
+  if (typeof value !== 'string' || !HEX_ADDRESS_PATTERN.test(value)) {
+    throw new Error(`Invalid Ethereum ${label} for indexer query`)
+  }
+  return value
+}
+
+function assertFiniteTimestamp(value: number, label: string): number {
+  if (!Number.isFinite(value)) {
+    throw new Error(`Invalid ${label} timestamp for indexer query`)
+  }
+  return Math.trunc(value)
+}
+
 /**
  * Plain code-unit comparison, on purpose: it is locale-independent, unlike
  * `localeCompare`, so the resulting order is the same on every platform
@@ -125,17 +141,20 @@ export class EthIndexerClient extends Client<EthIndexer> {
    * or native transfers where the address is the sender or the recipient
    */
   private buildAddressFilters(address: string, contract?: string): string[] {
+    const safeAddress = assertValidEthHexAddress(address, 'address')
+
     if (contract) {
+      const safeContract = assertValidEthHexAddress(contract, 'contract')
       return [
-        `txto.eq.${contract}`,
-        `or(txfrom.eq.${address},contract_to.eq.000000000000000000000000${address.replace(
+        `txto.eq.${safeContract}`,
+        `or(txfrom.eq.${safeAddress},contract_to.eq.000000000000000000000000${safeAddress.replace(
           '0x',
           ''
         )})`
       ]
     }
 
-    return ['contract_to.eq.', `or(txfrom.eq.${address},txto.eq.${address})`]
+    return ['contract_to.eq.', `or(txfrom.eq.${safeAddress},txto.eq.${safeAddress})`]
   }
 
   /**
@@ -149,13 +168,14 @@ export class EthIndexerClient extends Client<EthIndexer> {
     from?: number,
     to?: number
   ): GetTransactionsRequest {
-    const filters = [`${direction}.eq.${address}`, 'contract_to.eq.']
+    const safeAddress = assertValidEthHexAddress(address, 'address')
+    const filters = [`${direction}.eq.${safeAddress}`, 'contract_to.eq.']
 
     if (from) {
-      filters.push(`time.gte.${from}`)
+      filters.push(`time.gte.${assertFiniteTimestamp(from, 'from')}`)
     }
     if (to) {
-      filters.push(`time.lte.${to}`)
+      filters.push(`time.lte.${assertFiniteTimestamp(to, 'to')}`)
     }
 
     return {
@@ -208,10 +228,10 @@ export class EthIndexerClient extends Client<EthIndexer> {
       const filters = this.buildAddressFilters(address, contract)
 
       if (from) {
-        filters.push(`time.gte.${from}`)
+        filters.push(`time.gte.${assertFiniteTimestamp(from, 'from')}`)
       }
       if (to) {
-        filters.push(`time.lte.${to}`)
+        filters.push(`time.lte.${assertFiniteTimestamp(to, 'to')}`)
       }
 
       transactions = await send({
@@ -273,10 +293,11 @@ export class EthIndexerClient extends Client<EthIndexer> {
   private async queryTimestampGroup(send: EthtxsSender, params: GetTimestampGroupParams) {
     const { address, contract, time, limit = DEFAULT_LIMIT, offset = 0, decimals } = params
 
+    const safeTime = assertFiniteTimestamp(time, 'time')
     const filters = [
       ...this.buildAddressFilters(address, contract),
-      `time.gte.${time}`,
-      `time.lte.${time}`
+      `time.gte.${safeTime}`,
+      `time.lte.${safeTime}`
     ]
 
     const transactions = await send({

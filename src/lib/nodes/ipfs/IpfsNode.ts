@@ -161,7 +161,8 @@ export class IpfsNode extends Node<AxiosInstance> {
 
     try {
       const response = await fetch(combineURLs(this.getBaseURL(this), url), {
-        signal: controller.signal
+        signal: controller.signal,
+        redirect: 'error'
       })
 
       if (!response.ok) {

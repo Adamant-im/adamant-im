@@ -1,5 +1,6 @@
 import { AxiosProgressEvent } from 'axios'
 import { NODE_LABELS } from '@/lib/nodes/constants'
+import { parseAndValidateCid } from '@/lib/files/ipfs'
 import type { NodeInfo } from '@/types/wallets'
 import { IpfsNode, Payload, RequestConfig } from './IpfsNode'
 import { Client } from '../abstract.client'
@@ -27,7 +28,10 @@ export class IpfsClient extends Client<IpfsNode> {
    *   this in a browser.
    */
   async downloadFile(cid: string, maxBytes: number) {
-    return this.requestWithRetry((node) => node.downloadBounded(`api/file/${cid}`, maxBytes))
+    const validatedCid = parseAndValidateCid(cid).toString()
+    return this.requestWithRetry((node) =>
+      node.downloadBounded(`api/file/${encodeURIComponent(validatedCid)}`, maxBytes)
+    )
   }
 
   async upload(

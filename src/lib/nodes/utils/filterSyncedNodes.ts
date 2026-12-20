@@ -54,5 +54,14 @@ export function filterSyncedNodes<N extends Node>(
     return acc
   })
 
+  // Prevent a single malicious node reporting a fabricated high height from eclipsing
+  // honest peers when no quorum of >= 2 agreeing nodes exists (e.g. a 1-vs-1 tie).
+  if (nodes.length > 1 && winner.nodes.length <= 1) {
+    return {
+      height: winner.height,
+      nodes: [...nodes]
+    }
+  }
+
   return winner
 }

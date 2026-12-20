@@ -4,7 +4,31 @@ import { GetNodeStatusResponseDto } from '@/lib/schema/client'
 import axios, { AxiosInstance, AxiosRequestConfig } from 'axios'
 import { Node } from '@/lib/nodes/abstract.node'
 import { NODE_LABELS } from '@/lib/nodes/constants'
+import { getConnectionAwareTimeout } from '@/lib/network/connection'
 import type { NodeInfo } from '@/types/wallets'
+
+const DEFAULT_ADM_REQUEST_TIMEOUT_MS = 25_000
+export const MAX_ADM_TIME_DELTA_SKEW_SECONDS = 3600
+const STRICT_PORT_PATTERN = /^\d{1,5}$/
+
+export function parseValidWsPort(port: unknown): string | null {
+  if (port === undefined || port === null) return null
+  const normalized = String(port).trim()
+  if (!STRICT_PORT_PATTERN.test(normalized)) return null
+  const numericPort = Number(normalized)
+  if (!Number.isInteger(numericPort) || numericPort < 1 || numericPort > 65535) {
+    return null
+  }
+  return String(numericPort)
+}
+
+export function clampNodeTimeDelta(deltaSeconds: number): number {
+  if (!Number.isFinite(deltaSeconds)) return 0
+  return Math.max(
+    -MAX_ADM_TIME_DELTA_SKEW_SECONDS,
+    Math.min(MAX_ADM_TIME_DELTA_SKEW_SECONDS, deltaSeconds)
+  )
+}
 
 type FetchNodeInfoResult = {
   socketSupport: boolean
@@ -42,7 +66,10 @@ export class AdmNode extends Node<AxiosInstance> {
   }
 
   protected buildClient(): AxiosInstance {
-    return axios.create({ baseURL: this.url })
+    return axios.create({
+      baseURL: this.url,
+      timeout: getConnectionAwareTimeout(DEFAULT_ADM_REQUEST_TIMEOUT_MS)
+    })
   }
 
   /**
@@ -59,6 +86,7 @@ export class AdmNode extends Node<AxiosInstance> {
       baseURL,
       url,
       method: method.toLowerCase(),
+      timeout: getConnectionAwareTimeout(DEFAULT_ADM_REQUEST_TIMEOUT_MS),
       [method === 'get' ? 'params' : 'data']:
         typeof payload === 'function' ? payload(this) : payload
     }
@@ -66,9 +94,9 @@ export class AdmNode extends Node<AxiosInstance> {
     return this.client.request(config).then(
       (response) => {
         const body = response.data
-        // Refresh time delta on each request
-        if (body && isFinite(body.nodeTimestamp)) {
-          this.timeDelta = utils.epochTime() - body.nodeTimestamp
+        // Refresh time delta on each request, clamped to prevent forged timestamp skew
+        if (body && Number.isFinite(body.nodeTimestamp)) {
+          this.timeDelta = clampNodeTimeDelta(utils.epochTime() - body.nodeTimestamp)
         }
 
         return body
@@ -98,8 +126,9 @@ export class AdmNode extends Node<AxiosInstance> {
     if (success) {
       const readableVersion = version.version
       const height = Number(network.height)
-      const socketSupport = wsClient ? wsClient.enabled : false
-      const wsPort = wsClient ? String(wsClient.port) : ''
+      const validatedWsPort = wsClient ? parseValidWsPort(wsClient.port) : null
+      const socketSupport = Boolean(wsClient?.enabled && validatedWsPort !== null)
+      const wsPort = validatedWsPort ?? ''
 
       this.version = readableVersion
       this.height = height

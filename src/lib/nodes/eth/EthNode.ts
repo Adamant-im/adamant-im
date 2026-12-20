@@ -2,8 +2,28 @@ import Web3Eth from 'web3-eth'
 import { HttpProvider } from 'web3-providers-http'
 import { Node } from '@/lib/nodes/abstract.node'
 import { NODE_LABELS } from '@/lib/nodes/constants'
+import { NodeOfflineError } from '@/lib/nodes/utils/errors'
+import { getConnectionAwareTimeout } from '@/lib/network/connection'
 import { formatEthVersion } from '@/lib/nodes/utils/nodeVersionFormatters'
 import type { NodeInfo } from '@/types/wallets'
+
+const DEFAULT_ETH_REQUEST_TIMEOUT_MS = 25_000
+
+function withTimeout<T>(promise: Promise<T>, timeoutMs: number): Promise<T> {
+  let timeoutId: ReturnType<typeof setTimeout> | undefined
+  return Promise.race<T>([
+    promise,
+    new Promise<T>((_, reject) => {
+      timeoutId = setTimeout(() => {
+        reject(new NodeOfflineError())
+      }, timeoutMs)
+    })
+  ]).finally(() => {
+    if (timeoutId) {
+      clearTimeout(timeoutId)
+    }
+  })
+}
 
 /**
  * Encapsulates a node. Provides methods to send API-requests
@@ -34,7 +54,10 @@ export class EthNode extends Node<() => Web3Eth> {
 
   protected async checkHealth() {
     const time = Date.now()
-    const blockNumber = await this.client().getBlockNumber()
+    const blockNumber = await withTimeout(
+      this.client().getBlockNumber(),
+      getConnectionAwareTimeout(DEFAULT_ETH_REQUEST_TIMEOUT_MS)
+    )
 
     return {
       height: Number(blockNumber),
@@ -43,10 +66,18 @@ export class EthNode extends Node<() => Web3Eth> {
   }
 
   protected async fetchNodeVersion(): Promise<void> {
-    const { clientName, simplifiedVersion } = formatEthVersion(await this.client().getNodeInfo())
+    try {
+      const nodeInfo = await withTimeout(
+        this.client().getNodeInfo(),
+        getConnectionAwareTimeout(DEFAULT_ETH_REQUEST_TIMEOUT_MS)
+      )
+      const { clientName, simplifiedVersion } = formatEthVersion(nodeInfo)
 
-    this.version = simplifiedVersion
-    this.clientName = clientName
+      this.version = simplifiedVersion
+      this.clientName = clientName
+    } catch {
+      // Ignore transient/unsupported web3_clientVersion failures during background startup
+    }
   }
 
   displayVersion(): string {

@@ -13,9 +13,13 @@ type WsProtocol = 'ws:' | 'wss:'
 
 function isValidHttpUrl(url: string): boolean {
   try {
-    const protocol = new URL(url).protocol
+    const parsed = new URL(url)
 
-    return protocol === 'http:' || protocol === 'https:'
+    if (parsed.username || parsed.password) {
+      return false
+    }
+
+    return parsed.protocol === 'http:' || parsed.protocol === 'https:'
   } catch {
     return false
   }
@@ -406,8 +410,9 @@ export abstract class Node<C = unknown> {
     const version = semver.coerce(this.version)
     const minVersion = semver.coerce(this.minNodeVersion)
 
+    // Fail closed when either version cannot be parsed as semver.
     if (!version || !minVersion) {
-      return this.version >= this.minNodeVersion
+      return false
     }
 
     return semver.gte(version, minVersion)

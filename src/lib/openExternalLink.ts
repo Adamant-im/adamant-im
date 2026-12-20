@@ -1,5 +1,6 @@
 import { logger } from '@/utils/devTools/logger'
 import { ALLOWED_URI_PROTOCOLS } from '@/lib/uriSchemes'
+import { isTorMode } from '@/lib/uri'
 
 /**
  * Opens a URL outside the application.
@@ -16,18 +17,34 @@ import { ALLOWED_URI_PROTOCOLS } from '@/lib/uriSchemes'
 export function openExternalLink(url: string | undefined | null): boolean {
   if (!url) return false
 
-  let scheme: string
+  let parsed: URL
 
   try {
-    scheme = new URL(url, window.location.href).protocol
+    parsed = new URL(url, window.location.href)
   } catch {
     logger.warn('openExternalLink', `Refused to open an unparsable URL: ${url}`)
     return false
   }
 
+  const scheme = parsed.protocol
+
   if (!ALLOWED_URI_PROTOCOLS.has(scheme)) {
     logger.warn('openExternalLink', `Refused to open a URL with scheme "${scheme}"`)
     return false
+  }
+
+  if (
+    isTorMode() &&
+    (scheme === 'http:' || scheme === 'https:') &&
+    !parsed.hostname.endsWith('.onion') &&
+    typeof window.confirm === 'function'
+  ) {
+    const confirmed = window.confirm(
+      `You are in Tor mode. Opening this clearnet link (${parsed.origin}) may reveal your IP address outside Tor. Continue?`
+    )
+    if (!confirmed) {
+      return false
+    }
   }
 
   window.open(url, '_blank', 'resizable,scrollbars,status,noopener,noreferrer')

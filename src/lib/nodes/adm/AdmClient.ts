@@ -64,4 +64,107 @@ export class AdmClient extends Client<AdmNode> {
   ): Promise<CreateNewChatMessageResponseDto> {
     return this.post('/api/chats/process', () => ({ transaction }))
   }
+
+  /**
+   * Fetches a transaction from one active ADM node and, when another independent active ADM node
+   * is available, checks block inclusion against a second distinct node without blocking
+   * single-node operation.
+   */
+  async getTransactionWithCorroboration(
+    id: string,
+    returnAsset: 0 | 1 = 0
+  ): Promise<{
+    transaction: any | null
+    corroboratedTransaction: any | null
+    distinctNodesQueried: number
+  }> {
+    await this.ready
+    const query = { id, returnAsset }
+    const triedNodes = new Set<string>()
+    let primaryNode: AdmNode | undefined
+    let primaryTx: any
+
+    while (true) {
+      const node = this.getNode(triedNodes)
+
+      try {
+        let response = await node.request({
+          method: 'get',
+          url: '/api/transactions/get',
+          payload: query
+        })
+        if (!response?.success) {
+          response = await node.request({
+            method: 'get',
+            url: '/api/transactions/unconfirmed/get',
+            payload: query
+          })
+        }
+
+        primaryNode = node
+        primaryTx = response?.transaction || null
+        break
+      } catch (error) {
+        if (!this.isNodeUnavailableError(error)) {
+          throw error
+        }
+
+        triedNodes.add(node.url)
+        this.markNodeAsUnavailable(node)
+      }
+    }
+
+    if (!primaryTx || !primaryNode) {
+      return {
+        transaction: null,
+        corroboratedTransaction: null,
+        distinctNodesQueried: 1
+      }
+    }
+
+    const otherNodes = this.nodes.filter(
+      (node) => node.url !== primaryNode.url && this.isActiveNode(node)
+    )
+    if (otherNodes.length === 0) {
+      return {
+        transaction: primaryTx,
+        corroboratedTransaction: null,
+        distinctNodesQueried: 1
+      }
+    }
+
+    const secondaryNode = this.useFastest
+      ? this.getFastestNode(otherNodes)
+      : this.getRandomNode(otherNodes)
+
+    if (!secondaryNode) {
+      return {
+        transaction: primaryTx,
+        corroboratedTransaction: null,
+        distinctNodesQueried: 1
+      }
+    }
+
+    try {
+      const secondaryResponse = await secondaryNode.request({
+        method: 'get',
+        url: '/api/transactions/get',
+        payload: query
+      })
+
+      return {
+        transaction: primaryTx,
+        corroboratedTransaction: secondaryResponse?.success
+          ? secondaryResponse.transaction || null
+          : null,
+        distinctNodesQueried: 2
+      }
+    } catch {
+      return {
+        transaction: primaryTx,
+        corroboratedTransaction: null,
+        distinctNodesQueried: 1
+      }
+    }
+  }
 }

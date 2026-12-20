@@ -1,8 +1,38 @@
 import { io } from 'socket.io-client'
 import { Transactions } from '@/lib/constants'
+import { parseValidWsPort } from '@/lib/nodes/adm/AdmNode'
 import { logger } from '@/utils/devTools/logger'
 
 const CHAT_TRANSACTION_TYPES = [Transactions.SEND, Transactions.CHAT_MESSAGE]
+
+export function buildSafeSocketUrl(node) {
+  if (!node || typeof node !== 'object') return null
+  if (node.wsProtocol !== 'ws:' && node.wsProtocol !== 'wss:') return null
+  if (typeof node.hostname !== 'string' || !node.hostname) return null
+
+  try {
+    const url = new URL(`${node.wsProtocol}//${node.hostname}`)
+
+    if (node.wsPortNeeded) {
+      const validPort = parseValidWsPort(node.wsPort)
+      if (!validPort) return null
+      url.port = validPort
+    }
+
+    if (
+      url.protocol !== node.wsProtocol ||
+      url.hostname !== node.hostname ||
+      url.username ||
+      url.password
+    ) {
+      return null
+    }
+
+    return url.origin
+  } catch {
+    return null
+  }
+}
 
 /**
  * interface Events {
@@ -81,11 +111,10 @@ export class SocketClient extends EventEmitter {
    */
   get socketNode() {
     const node = this.useFastest ? this.fastestNode : this.randomNode
+    if (!node) return undefined
 
-    let socketUrl = node.wsProtocol + '//' + node.hostname
-    if (node.wsPortNeeded) {
-      socketUrl += ':' + node.wsPort
-    }
+    const socketUrl = buildSafeSocketUrl(node)
+    if (!socketUrl) return undefined
 
     node.socketAddress = socketUrl
     return node
@@ -153,6 +182,7 @@ export class SocketClient extends EventEmitter {
   subscribeToEvents() {
     if (this.connection) {
       this.connection.on('newTrans', (transaction) => {
+        if (!transaction || typeof transaction !== 'object') return
         if (CHAT_TRANSACTION_TYPES.includes(transaction.type)) this.emit('newMessage', transaction)
       })
     }
@@ -217,9 +247,11 @@ export class SocketClient extends EventEmitter {
 
     if (!this.isOnline || !this.isCurrentNodeActive) {
       const node = this.socketNode
-      this.disconnect()
-      this.connect(node)
-      this.subscribeToEvents()
+      if (node?.socketAddress) {
+        this.disconnect()
+        this.connect(node)
+        this.subscribeToEvents()
+      }
     }
     this.interval = setTimeout(() => this.reviseConnection(), this.REVISE_CONNECTION_TIMEOUT)
   }
@@ -228,13 +260,15 @@ export class SocketClient extends EventEmitter {
    * @param {Node} node
    */
   isActiveSocketNode(node) {
-    return (
+    return Boolean(
+      node &&
       node.online &&
       node.active &&
       !node.outOfSync &&
       node.socketSupport &&
       node.hasMinNodeVersion &&
-      node.hasSupportedProtocol
+      node.hasSupportedProtocol &&
+      (!node.wsPortNeeded || parseValidWsPort(node.wsPort) !== null)
     )
   }
 }

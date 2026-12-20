@@ -30,9 +30,7 @@ export class EthClient extends Client<EthNode> {
 
     try {
       const transaction = await client.getTransaction(hash)
-      const isFinalized = !!transaction.blockNumber
-
-      return isFinalized
+      return transaction.blockNumber !== undefined && transaction.blockNumber !== null
     } catch {
       return false
     }
@@ -56,14 +54,22 @@ export class EthClient extends Client<EthNode> {
 
     try {
       const transaction = await client.getTransaction(hash)
-      const isFinalized = transaction.blockNumber !== undefined
+      const isFinalized = transaction.blockNumber !== undefined && transaction.blockNumber !== null
 
-      const blockTimestamp = isFinalized
-        ? await client.getBlock(transaction.blockNumber).then((block) => block.timestamp)
-        : undefined
-      const receipt = isFinalized ? await client.getTransactionReceipt(hash) : undefined
+      const [blockTimestamp, receipt, currentBlockNumber] = isFinalized
+        ? await Promise.all([
+            client.getBlock(transaction.blockNumber).then((block) => block.timestamp),
+            client.getTransactionReceipt(hash),
+            client.getBlockNumber().catch(() => undefined)
+          ])
+        : [undefined, undefined, undefined]
 
-      return normalizeEthTransaction({ transaction, receipt }, address, blockTimestamp)
+      return normalizeEthTransaction(
+        { transaction, receipt },
+        address,
+        blockTimestamp,
+        currentBlockNumber
+      )
     } catch (err) {
       if (err instanceof Web3TransactionNotFound) {
         throw new TransactionNotFound(hash, this.type)
@@ -84,14 +90,23 @@ export class EthClient extends Client<EthNode> {
 
     try {
       const transaction = await client.getTransaction(hash)
-      const isFinalized = transaction.blockNumber !== undefined
+      const isFinalized = transaction.blockNumber !== undefined && transaction.blockNumber !== null
 
-      const blockTimestamp = isFinalized
-        ? await client.getBlock(transaction.blockNumber).then((block) => block.timestamp)
-        : undefined
-      const receipt = isFinalized ? await client.getTransactionReceipt(hash) : undefined
+      const [blockTimestamp, receipt, currentBlockNumber] = isFinalized
+        ? await Promise.all([
+            client.getBlock(transaction.blockNumber).then((block) => block.timestamp),
+            client.getTransactionReceipt(hash),
+            client.getBlockNumber().catch(() => undefined)
+          ])
+        : [undefined, undefined, undefined]
 
-      return normalizeErc20Transaction(crypto, { transaction, receipt }, address, blockTimestamp)
+      return normalizeErc20Transaction(
+        crypto,
+        { transaction, receipt },
+        address,
+        blockTimestamp,
+        currentBlockNumber
+      )
     } catch (err) {
       if (err instanceof Web3TransactionNotFound) {
         throw new TransactionNotFound(hash, this.type)
@@ -133,7 +148,7 @@ export class EthClient extends Client<EthNode> {
   async getNonce(address: string) {
     const client = this.getNodeClient()
 
-    return client.getTransactionCount(address)
+    return client.getTransactionCount(address, 'pending')
   }
 
   async getHeight() {

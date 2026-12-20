@@ -55,8 +55,11 @@ export default {
  */
 function _navigateByContact(messageText, partnerId, partnerName) {
   if (validateAddress(Cryptos.ADM, partnerId)) {
+    const existingDisplayName = store.getters['partners/displayName']?.(partnerId)
+    const safePartnerName = existingDisplayName ? '' : partnerName
+
     store
-      .dispatch('chat/createChat', { partnerId, partnerName })
+      .dispatch('chat/createChat', { partnerId, partnerName: safePartnerName })
       .then(() =>
         router.push({
           name: 'Chat',
@@ -78,7 +81,7 @@ function _navigateByContact(messageText, partnerId, partnerName) {
       params: { partnerId, showNewContact: false }
     })
     store.dispatch('snackbar/show', {
-      message: i18n.$t('chats.incorrect_address', { crypto: Cryptos.ADM })
+      message: i18n.global.t('chats.incorrect_address', { crypto: Cryptos.ADM })
     })
   }
 }

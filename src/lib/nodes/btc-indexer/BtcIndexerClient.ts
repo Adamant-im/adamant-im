@@ -60,7 +60,10 @@ export class BtcIndexerClient extends Client<BtcIndexer> {
    * @param address Owner BTC address
    */
   async getTransaction(transactionId: string, address: string) {
-    const transaction = await this.request<Transaction>('GET', `/tx/${transactionId}`)
+    const transaction = await this.request<Transaction>(
+      'GET',
+      `/tx/${encodeURIComponent(transactionId)}`
+    )
 
     const height = await this.getHeight().catch((err) => {
       logger.log('BtcIndexerClient', 'warn', 'BtcClient: Failed to get current height:', err)
@@ -86,7 +89,10 @@ export class BtcIndexerClient extends Client<BtcIndexer> {
   }
 
   private historyEndpoint(address: string, toTx?: string) {
-    return toTx ? `/address/${address}/txs/chain/${toTx}` : `/address/${address}/txs`
+    const encodedAddress = encodeURIComponent(address)
+    return toTx
+      ? `/address/${encodedAddress}/txs/chain/${encodeURIComponent(toTx)}`
+      : `/address/${encodedAddress}/txs`
   }
 
   /**
@@ -127,7 +133,10 @@ export class BtcIndexerClient extends Client<BtcIndexer> {
    * @param address BTC address
    */
   async getUnspents(address: string) {
-    return this.request<UTXO[], GetUnspentsParams>('GET', `/address/${address}/utxo`)
+    return this.request<UTXO[], GetUnspentsParams>(
+      'GET',
+      `/address/${encodeURIComponent(address)}/utxo`
+    )
   }
 
   async getFeeRate() {
@@ -141,7 +150,10 @@ export class BtcIndexerClient extends Client<BtcIndexer> {
   }
 
   async getAddress(address: string) {
-    return this.request<GetAddressResult, GetAddressParams>('GET', `/address/${address}`)
+    return this.request<GetAddressResult, GetAddressParams>(
+      'GET',
+      `/address/${encodeURIComponent(address)}`
+    )
   }
 
   async getBalance(address: string) {

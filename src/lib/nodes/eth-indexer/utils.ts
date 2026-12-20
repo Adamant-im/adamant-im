@@ -29,6 +29,14 @@ export function isStatementTimeoutError(error: unknown): boolean {
   return typeof message === 'string' && message.toLowerCase().includes('statement timeout')
 }
 
+function parseContractValueToDecimalString(rawValue: string): string {
+  const trimmed = rawValue.trim()
+  if (!trimmed) return '0'
+
+  const hex = trimmed.startsWith('0x') || trimmed.startsWith('0X') ? trimmed : `0x${trimmed}`
+  return BigInt(hex).toString(10)
+}
+
 /**
  * @param transaction
  * @param ownerAddress ETH address
@@ -47,14 +55,16 @@ export function normalizeTransaction(
 
   const direction = transaction.txfrom.toLowerCase() === ownerAddress.toLowerCase() ? 'from' : 'to'
   const value = transaction.contract_value
-    ? parseInt(transaction.contract_value, 16)
-    : transaction.value
+    ? parseContractValueToDecimalString(transaction.contract_value)
+    : String(transaction.value ?? '0')
+  const status =
+    transaction.status === false ? TransactionStatus.REJECTED : TransactionStatus.CONFIRMED
 
   return {
     id: hash,
     hash: hash,
     fee: Number(utils.calculateFee(transaction.gas, transaction.gasprice)),
-    status: TransactionStatus.CONFIRMED,
+    status,
     time: transaction.time, // block timestamp in seconds
     timestamp: transaction.time * 1000, // block timestamp in ms
     direction,

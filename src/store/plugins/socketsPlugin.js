@@ -1,5 +1,10 @@
 import socketClient from '@/lib/sockets'
-import { cacheVerifiedPublicKey, decodeChat, getPublicKey } from '@/lib/adamant-api'
+import {
+  cacheVerifiedPublicKey,
+  decodeChat,
+  getPublicKey,
+  isTransactionSignatureValidOrAbsent
+} from '@/lib/adamant-api'
 import { Transactions, TransactionStatus } from '@/lib/constants'
 import { isStringEqualCI } from '@/lib/textHelpers'
 import { logger } from '@/utils/devTools/logger'
@@ -13,6 +18,16 @@ function subscribe(store) {
     )
       return
     if (!isChatTransactionVisible(transaction)) return
+    if (
+      typeof isTransactionSignatureValidOrAbsent === 'function' &&
+      !isTransactionSignatureValidOrAbsent(transaction)
+    ) {
+      logger.warn(
+        'socketsPlugin',
+        `Dropped a socket transaction with invalid signature or ID: ${transaction.id}`
+      )
+      return
+    }
     if (transaction.type === Transactions.SEND && !(Number(transaction.amount) > 0)) return
 
     const accountAddress = store.state.address

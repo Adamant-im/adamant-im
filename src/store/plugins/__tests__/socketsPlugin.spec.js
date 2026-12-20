@@ -26,7 +26,8 @@ vi.mock('@/lib/sockets', () => ({
 vi.mock('@/lib/adamant-api', () => ({
   cacheVerifiedPublicKey: (...args) => cacheVerifiedPublicKey(...args),
   decodeChat: (...args) => decodeChat(...args),
-  getPublicKey: (...args) => getPublicKey(...args)
+  getPublicKey: (...args) => getPublicKey(...args),
+  isTransactionSignatureValidOrAbsent: vi.fn(() => true)
 }))
 
 const { default: socketsPlugin } = await import('../socketsPlugin')

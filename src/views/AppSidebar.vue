@@ -62,6 +62,7 @@ import LeftSide from '@/components/LeftSide.vue'
 import { useScreenSize } from '@/hooks/useScreenSize'
 import { sidebarLayoutKey } from '@/lib/constants'
 import { filterRouteParams } from '@/router/filterRouteParams'
+import { getSafeChatsRedirect } from '@/router/safeRedirect'
 import { useChatStateStore } from '@/stores/modal-state'
 import { storeToRefs } from 'pinia'
 
@@ -324,8 +325,9 @@ const onKeydownHandler = (e: KeyboardEvent) => {
     return
   }
 
-  if (route.query.from?.includes('chats')) {
-    router.push(route.query.from as string)
+  const safeChatsFrom = getSafeChatsRedirect(route.query.from)
+  if (safeChatsFrom) {
+    router.push(safeChatsFrom)
     return
   }
 

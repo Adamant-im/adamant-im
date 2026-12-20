@@ -62,13 +62,17 @@ describe('isMailtoAddress', () => {
     }
   })
 
-  it('still renders email links and falls back to the raw URL for non-address mailto targets', () => {
-    expect(renderMarkdown('[mail me](mailto:alice@example.com)')).toContain(
-      '<a href="mailto:alice@example.com">mail me</a>'
+  it('renders valid mailto links using the target as label and refuses invalid mailto targets', () => {
+    expect(renderMarkdown('[support@adamant.im](mailto:alice@example.com)')).toContain(
+      '<a href="mailto:alice@example.com">mailto:alice@example.com</a>'
     )
-    expect(renderMarkdown('[support@adamant.im](mailto:?subject=a@b.c)')).toContain(
-      '<a href="mailto:?subject=a@b.c" target="_blank" rel="noopener noreferrer">mailto:?subject=a@b.c</a>'
+    expect(renderMarkdown('[support@adamant.im](mailto:alice@example.com)')).not.toContain(
+      'support@adamant.im'
     )
+
+    const invalidMailto = renderMarkdown('[support@adamant.im](mailto:?subject=a@b.c)')
+    expect(invalidMailto).not.toContain('<a')
+    expect(invalidMailto).toContain('support@adamant.im')
 
     const started = performance.now()
     renderMarkdown(`[x](mailto:a@${'.'.repeat(20_000)}@b)`)

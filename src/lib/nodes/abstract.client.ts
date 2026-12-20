@@ -368,7 +368,7 @@ export abstract class Client<N extends Node> {
     }
   }
 
-  private isNodeUnavailableError(error: unknown) {
+  protected isNodeUnavailableError(error: unknown) {
     if (!error || typeof error !== 'object') {
       return false
     }
@@ -419,7 +419,7 @@ export abstract class Client<N extends Node> {
     return message.includes('failed to fetch') || message.includes('network error')
   }
 
-  private markNodeAsUnavailable(node: N) {
+  protected markNodeAsUnavailable(node: N) {
     node.online = false
     node.ping = Infinity
     node.outOfSync = false

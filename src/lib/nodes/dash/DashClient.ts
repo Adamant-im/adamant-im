@@ -10,6 +10,9 @@ import { Balance } from './types/api/balance'
 import { Transaction } from './types/api/transaction'
 import { TransactionNotFound } from '../utils/errors'
 
+const MAX_DASH_RPC_BATCH_SIZE = 50
+const MAX_DASH_HISTORY_TX_IDS = 500
+
 function isDashTransactionNotFoundError(error: unknown) {
   if (!error || typeof error !== 'object') {
     return false
@@ -58,7 +61,26 @@ export class DashClient extends Client<DashNode> {
     params: Request[],
     requestConfig?: AxiosRequestConfig
   ) {
-    return this.requestWithRetry((node) => node.invokeMany<Result, Request>(params, requestConfig))
+    if (!Array.isArray(params) || params.length === 0) {
+      return []
+    }
+
+    if (params.length <= MAX_DASH_RPC_BATCH_SIZE) {
+      return this.requestWithRetry((node) =>
+        node.invokeMany<Result, Request>(params, requestConfig)
+      )
+    }
+
+    const combined: Awaited<ReturnType<DashNode['invokeMany']>> = []
+    for (let i = 0; i < params.length; i += MAX_DASH_RPC_BATCH_SIZE) {
+      const chunk = params.slice(i, i + MAX_DASH_RPC_BATCH_SIZE)
+      const chunkResults = await this.requestWithRetry((node) =>
+        node.invokeMany<Result, Request>(chunk, requestConfig)
+      )
+      combined.push(...chunkResults)
+    }
+
+    return combined
   }
 
   async getTransaction(transactionId: string, address: string) {
@@ -107,7 +129,8 @@ export class DashClient extends Client<DashNode> {
   }
 
   async getTransactions(address: string) {
-    const txIds = await this.getTransactionsIds(address)
+    const rawTxIds = await this.getTransactionsIds(address)
+    const txIds = Array.isArray(rawTxIds) ? rawTxIds.slice(-MAX_DASH_HISTORY_TX_IDS) : []
 
     const rpcCalls = txIds.map((txId) => ({
       method: 'getrawtransaction',
