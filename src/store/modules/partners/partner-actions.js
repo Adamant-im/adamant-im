@@ -1,4 +1,5 @@
 import * as admApi from '../../../lib/adamant-api'
+import { ADAMANT_CHATS_META } from '@/lib/chat/meta/chat-meta'
 import { isErc20, Cryptos } from '../../../lib/constants'
 import { parseCryptoAddressesKVStxs } from '../../../lib/store-crypto-address'
 import { isAllNodesDisabledError, isAllNodesOfflineError } from '@/lib/nodes/utils/errors.js'
@@ -153,6 +154,12 @@ export default {
 
     const contacts = Object.keys(context.state.list).reduce((map, uid) => {
       const item = context.state.list[uid]
+      const builtInMeta = ADAMANT_CHATS_META[uid]
+
+      if (builtInMeta && isUnchangedBuiltInPartner(item, builtInMeta)) {
+        return map
+      }
+
       map[uid] = { ...item }
       return map
     }, {})
@@ -184,4 +191,18 @@ export default {
       context.dispatch('fetchContactsList')
     }, 1000)
   }
+}
+
+function isUnchangedBuiltInPartner(item, builtInMeta) {
+  if (!item || typeof item !== 'object') {
+    return false
+  }
+
+  const itemKeys = Object.keys(item)
+  const metaKeys = Object.keys(builtInMeta)
+
+  return (
+    itemKeys.length === metaKeys.length &&
+    itemKeys.every((key) => Object.is(item[key], builtInMeta[key]))
+  )
 }
