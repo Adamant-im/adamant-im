@@ -139,6 +139,7 @@ export default defineConfig([
   globalIgnores([
     '**/tests/',
     '**/__tests__/',
+    'src/lib/schema/client/**',
     'src/types/wallets/**',
     'src/components/icons/cryptos/*.vue',
     'dist/**',

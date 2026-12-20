@@ -8,9 +8,6 @@ on:
 
 env:
   GH_TOKEN: ${{ secrets.github_token }}
-  CSC_LINK: ${{ secrets.CSC_LINK }}
-  CSC_KEY_PASSWORD: ${{ secrets.CSC_KEY_PASSWORD }}
-  APPLE_NOTARIZE: 'false'
 
 jobs:
   release:
@@ -31,10 +28,21 @@ jobs:
       - name: Verify generated wallet data 🔍
         run: npm run wallets:data:check
 
+      - name: Generate API schema
+        run: npm run schema:generate
+
+      - name: Prepare Electron build
+        run: npm run electron:build:prepare
+
       - name: Build and Sign Electron App 🛠️
-        run: |
-          npm run schema:generate
-          npm run electron:build
+        env:
+          CSC_LINK: ${{ secrets.CSC_LINK }}
+          CSC_KEY_PASSWORD: ${{ secrets.CSC_KEY_PASSWORD }}
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_APP_SPECIFIC_PASSWORD: ${{ secrets.APPLE_APP_SPECIFIC_PASSWORD }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+          APPLE_NOTARIZE: 'true' # notarize and staple the app and DMGs after build
+        run: ./node_modules/.bin/electron-builder
 
       - name: Save artifacts
         uses: actions/upload-artifact@v7
