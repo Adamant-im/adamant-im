@@ -32,7 +32,7 @@ mac:
   darkModeSupport: true
   icon: './build/osx/icon.icns'
   entitlements: './build/osx/entitlements.mac.plist'
-  entitlementsInherit: './build/osx/entitlements.mac.plist'
+  entitlementsInherit: './build/osx/entitlements.mac.inherit.plist'
   hardenedRuntime: true
   gatekeeperAssess: false
   notarize: false
@@ -46,6 +46,15 @@ mac:
 afterSign: 'scripts/electron/notarize.cjs'
 afterAllArtifactBuild: 'scripts/electron/staple.cjs'
 afterPack: 'scripts/electron/sandboxFix.mjs'
+
+electronFuses:
+  runAsNode: false
+  enableCookieEncryption: true
+  enableNodeOptionsEnvironmentVariable: false
+  enableNodeCliInspectArguments: false
+  enableEmbeddedAsarIntegrityValidation: true
+  onlyLoadAppFromAsar: true
+  grantFileProtocolExtraPrivileges: false
 
 # Config for OSX dmg
 dmg:

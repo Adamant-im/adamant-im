@@ -1,6 +1,92 @@
 const MAX_PAYLOAD_SIZE_BYTES = 64_000
 const MAX_VIOLATIONS_TO_LOG = 25
+const MAX_FIELD_LENGTH = 256
+const MAX_POLICY_LENGTH = 512
 
+/**
+ * @typedef {{
+ *   headers: Record<string, string | string[] | undefined>,
+ *   method?: string,
+ *   body?: unknown
+ * } & Partial<AsyncIterable<Buffer | Uint8Array | string>>} CspReportRequest
+ */
+
+/**
+ * @typedef {Object} CspReportResponse
+ * @property {(name: string, value: string) => void} setHeader
+ * @property {(code: number) => { json: (body: unknown) => void, end: () => void }} status
+ */
+
+/**
+ * @param {unknown} value
+ * @param {number} [maxLength]
+ * @returns {string | null}
+ */
+function sanitizeScalarString(value, maxLength = MAX_FIELD_LENGTH) {
+  if (typeof value !== 'string') return null
+  const cleaned = value.replace(/[\r\n\0]+/g, ' ').trim()
+  if (!cleaned) return null
+  return cleaned.length > maxLength ? cleaned.slice(0, maxLength) : cleaned
+}
+
+/**
+ * @param {unknown} value
+ * @returns {number | null}
+ */
+function sanitizeFiniteNumber(value) {
+  const num = Number(value)
+  if (!Number.isFinite(num) || num < 0 || num > 10_000_000) return null
+  return Math.trunc(num)
+}
+
+/**
+ * Strips route paths (which can contain chat partner addresses like `/chats/U123...`),
+ * query strings, and fragments from `document-uri`, retaining only the origin.
+ *
+ * @param {unknown} value
+ * @returns {string | null}
+ */
+function redactDocumentUri(value) {
+  const raw = sanitizeScalarString(value, 1024)
+  if (!raw) return null
+  try {
+    const parsed = new URL(raw)
+    if (parsed.protocol === 'http:' || parsed.protocol === 'https:') {
+      return parsed.origin
+    }
+    return parsed.protocol
+  } catch {
+    return null
+  }
+}
+
+/**
+ * Strips query strings and fragments from URIs while preserving CSP keywords like `eval` / `inline`.
+ *
+ * @param {unknown} value
+ * @returns {string | null}
+ */
+function redactUriWithPath(value) {
+  const raw = sanitizeScalarString(value, 1024)
+  if (!raw) return null
+  if (/^[a-z0-9-]+$/i.test(raw)) {
+    return raw.slice(0, MAX_FIELD_LENGTH)
+  }
+  try {
+    const parsed = new URL(raw)
+    if (parsed.protocol === 'http:' || parsed.protocol === 'https:') {
+      return sanitizeScalarString(`${parsed.origin}${parsed.pathname}`, MAX_FIELD_LENGTH)
+    }
+    return parsed.protocol
+  } catch {
+    return sanitizeScalarString(raw.split(/[?#]/)[0], MAX_FIELD_LENGTH)
+  }
+}
+
+/**
+ * @param {unknown} host
+ * @returns {boolean}
+ */
 export function isAllowedHost(host) {
   const normalizedHost = String(host).toLowerCase()
 
@@ -12,36 +98,47 @@ export function isAllowedHost(host) {
   )
 }
 
+/**
+ * @param {unknown} entry
+ */
 function normalizeReportEntry(entry) {
   if (!entry || typeof entry !== 'object') {
     return null
   }
 
-  const candidate = entry['csp-report'] ?? entry.body ?? entry
+  const record = /** @type {Record<string, unknown>} */ (entry)
+  const candidate = record['csp-report'] ?? record.body ?? record
 
   if (!candidate || typeof candidate !== 'object') {
     return null
   }
 
+  const report = /** @type {Record<string, unknown>} */ (candidate)
   const normalized = {
-    documentUri:
-      candidate['document-uri'] ?? candidate.documentURI ?? candidate.documentUri ?? null,
-    violatedDirective:
-      candidate['violated-directive'] ??
-      candidate.violatedDirective ??
-      candidate.effectiveDirective ??
-      null,
-    blockedUri: candidate['blocked-uri'] ?? candidate.blockedURI ?? candidate.blockedUri ?? null,
-    sourceFile: candidate['source-file'] ?? candidate.sourceFile ?? null,
-    lineNumber: candidate['line-number'] ?? candidate.lineNumber ?? null,
-    columnNumber: candidate['column-number'] ?? candidate.columnNumber ?? null,
-    disposition: candidate.disposition ?? null,
-    originalPolicy: candidate['original-policy'] ?? candidate.originalPolicy ?? null
+    documentUri: redactDocumentUri(
+      report['document-uri'] ?? report.documentURI ?? report.documentUri
+    ),
+    violatedDirective: sanitizeScalarString(
+      report['violated-directive'] ?? report.violatedDirective ?? report.effectiveDirective
+    ),
+    blockedUri: redactUriWithPath(report['blocked-uri'] ?? report.blockedURI ?? report.blockedUri),
+    sourceFile: redactUriWithPath(report['source-file'] ?? report.sourceFile),
+    lineNumber: sanitizeFiniteNumber(report['line-number'] ?? report.lineNumber),
+    columnNumber: sanitizeFiniteNumber(report['column-number'] ?? report.columnNumber),
+    disposition: sanitizeScalarString(report.disposition, 32),
+    originalPolicy: sanitizeScalarString(
+      report['original-policy'] ?? report.originalPolicy,
+      MAX_POLICY_LENGTH
+    )
   }
 
   return Object.values(normalized).some((value) => value !== null) ? normalized : null
 }
 
+/**
+ * @param {unknown} body
+ * @returns {unknown[]}
+ */
 function parseBody(body) {
   if (!body) {
     return []
@@ -63,6 +160,10 @@ function parseBody(body) {
   return []
 }
 
+/**
+ * @param {CspReportRequest} request
+ * @returns {Promise<unknown>}
+ */
 async function readRequestBody(request) {
   if (request.body !== undefined) {
     return request.body
@@ -72,17 +173,18 @@ async function readRequestBody(request) {
     return undefined
   }
 
+  /** @type {Buffer[]} */
   const chunks = []
   let totalSize = 0
 
-  for await (const chunk of request) {
+  for await (const chunk of /** @type {AsyncIterable<Buffer | Uint8Array | string>} */ (
+    /** @type {unknown} */ (request)
+  )) {
     const buffer = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk)
     totalSize += buffer.byteLength
 
     if (totalSize > MAX_PAYLOAD_SIZE_BYTES) {
-      const error = new Error('Payload Too Large')
-      error.code = 'PAYLOAD_TOO_LARGE'
-      throw error
+      throw Object.assign(new Error('Payload Too Large'), { code: 'PAYLOAD_TOO_LARGE' })
     }
 
     chunks.push(buffer)
@@ -91,6 +193,10 @@ async function readRequestBody(request) {
   return Buffer.concat(chunks)
 }
 
+/**
+ * @param {unknown} body
+ * @returns {number}
+ */
 function getPayloadSize(body) {
   if (body === undefined || body === null) return 0
   if (Buffer.isBuffer(body)) return body.byteLength
@@ -99,6 +205,23 @@ function getPayloadSize(body) {
   return Buffer.byteLength(JSON.stringify(body), 'utf8')
 }
 
+/**
+ * @param {unknown} error
+ * @returns {boolean}
+ */
+function isPayloadTooLargeError(error) {
+  return (
+    error !== null &&
+    typeof error === 'object' &&
+    'code' in error &&
+    /** @type {{ code?: unknown }} */ (error).code === 'PAYLOAD_TOO_LARGE'
+  )
+}
+
+/**
+ * @param {CspReportRequest} request
+ * @param {CspReportResponse} response
+ */
 export default async function handler(request, response) {
   const hostHeader = request.headers.host ?? ''
   const host = String(hostHeader).split(':')[0]
@@ -119,7 +242,7 @@ export default async function handler(request, response) {
   try {
     body = await readRequestBody(request)
   } catch (error) {
-    if (error?.code === 'PAYLOAD_TOO_LARGE') {
+    if (isPayloadTooLargeError(error)) {
       response.status(413).json({ error: 'Payload Too Large' })
       return
     }
@@ -158,8 +281,7 @@ export default async function handler(request, response) {
 
   const payload = {
     event: 'csp-violation',
-    host: hostHeader || null,
-    userAgent: request.headers['user-agent'] ?? null,
+    host: sanitizeScalarString(host, 128),
     count: violations.length,
     violations
   }

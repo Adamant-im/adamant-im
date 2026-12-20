@@ -33,10 +33,10 @@ describe('Electron Linux sandbox fix', () => {
       packager: { executableName }
     })
 
+    const loader = await readFile(executable, 'utf8')
     expect(await readFile(`${executable}.bin`, 'utf8')).toBe('binary')
-    expect(await readFile(executable, 'utf8')).toContain(
-      'exec "$SCRIPT_DIR/adamant-im.bin" "--no-sandbox" "$@"'
-    )
+    expect(loader).toContain('exec "$SCRIPT_DIR/adamant-im.bin" "$@"')
+    expect(loader).toContain('unprivileged_userns_clone')
     expect((await stat(executable)).mode & 0o777).toBe(0o755)
   })
 })

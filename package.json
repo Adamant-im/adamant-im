@@ -35,7 +35,7 @@
     "build": "vue-tsc && vite build --config vite-pwa.config.ts",
     "build:testnet": "vue-tsc && vite build --config vite-pwa.config.ts --mode testnet",
     "build:tor": "vue-tsc && vite build --config vite-pwa.config.ts --mode tor",
-    "lint": "eslint ./src --fix --max-warnings=0",
+    "lint": "eslint ./src ./scripts ./api ./vite-config --fix --max-warnings=0",
     "prettify": "prettier --write src/",
     "typecheck": "vue-tsc --noEmit && tsc -p tsconfig.node.json --noEmit",
     "schema:generate": "node scripts/adamant-schema/generate.mjs",

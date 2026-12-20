@@ -13,6 +13,9 @@ on:
       - master
   workflow_dispatch:
 
+permissions:
+  contents: read
+
 # @see https://typicode.github.io/husky/how-to.html#ci-server-and-docker
 env:
   HUSKY: 0
@@ -24,13 +27,15 @@ jobs:
     timeout-minutes: 30
     steps:
       - name: Checkout repository 🛎️
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           submodules: true
       - name: Setup Node.js 🍀
         uses: ./.github/actions/setup-node
       - name: Install dependencies 📦
-        run: npm ci
+        run: npm ci --ignore-scripts
+      - name: Generate API schema
+        run: npm run schema:generate
       - name: Verify generated wallet data 🔍
         run: npm run wallets:data:check
       - name: Run ESLint 🛠️

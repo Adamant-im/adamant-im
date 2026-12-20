@@ -16,6 +16,9 @@ on:
       - .github/workflows/playwright-ui-smoke.yml
   workflow_dispatch:
 
+permissions:
+  contents: read
+
 env:
   HUSKY: 0
 
@@ -26,13 +29,16 @@ jobs:
     timeout-minutes: 60
     steps:
       - name: Checkout repository 🛎️
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
 
       - name: Setup Node.js 🍀
         uses: ./.github/actions/setup-node
 
       - name: Install dependencies 📦
-        run: npm ci
+        run: npm ci --ignore-scripts
+
+      - name: Generate API schema
+        run: npm run schema:generate
 
       - name: Install Playwright browser 🎭
         run: npm run test:e2e:install -- --with-deps

@@ -6,10 +6,12 @@ on:
       - dev
       - master
 
+permissions:
+  contents: read
+
 env:
-  SURGE_TOKEN: ${{ secrets.SURGE_TOKEN }}
   PREVIEW_DOMAIN: ${{ github.ref_name == 'master' && 'https://msg-adamant-testnet.surge.sh' || 'https://dev-adamant-testnet.surge.sh' }}
-  CUSTOM_DOMAIN: ${{ github.ref_name == 'master' && 'http://msg-testnet.adamant.im' || 'http://dev-testnet.adamant.im' }}
+  CUSTOM_DOMAIN: ${{ github.ref_name == 'master' && 'https://msg-testnet.adamant.im' || 'https://dev-testnet.adamant.im' }}
 
 jobs:
   build-and-deploy-to-surge:
@@ -18,7 +20,7 @@ jobs:
     environment: testnet
     steps:
       - name: Checkout repository 🛎️
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           submodules: true
 
@@ -26,7 +28,7 @@ jobs:
         uses: ./.github/actions/setup-node
 
       - name: Install dependencies ⚙️
-        run: npm ci
+        run: npm ci --ignore-scripts
 
       - name: Verify generated wallet data 🔍
         run: npm run wallets:data:check
@@ -37,12 +39,16 @@ jobs:
           npm run build:testnet
 
       - name: Archive artifacts 📁
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           path: dist
 
+      - name: Install pinned Surge CLI
+        run: npm install --global --ignore-scripts surge@0.59.0
+
       - name: Deploy to surge 🚀
+        env:
+          SURGE_TOKEN: ${{ secrets.SURGE_TOKEN }}
         run: |
-          npm install --global surge
-          surge ./dist ${{ env.PREVIEW_DOMAIN }} --token ${{ secrets.SURGE_TOKEN }}
-          surge ./dist ${{ env.CUSTOM_DOMAIN }} --token ${{ secrets.SURGE_TOKEN }}
+          surge ./dist "$PREVIEW_DOMAIN"
+          surge ./dist "$CUSTOM_DOMAIN"

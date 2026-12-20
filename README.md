@@ -58,7 +58,7 @@ Mainnet app:
 - Server-side Tor auto-build: <http://adamant6457join2rxdkr2y7iqatar7n4n72lordxeknj435i4cjhpyd.onion> from `master`
 - Server-side Tor auto-build: <http://il2fcw65jrrv4au7mtuvodzfwtc6hje6r4ooz7yoqu2jl422b44iofyd.onion> from `dev`
 - Vercel auto-build: [dev.adamant.im](https://dev.adamant.im) from the `dev` branch on Vercel US
-- Massa DeWeb build: `adm.massa` from `master`, hosted on the Massa blockchain and deployed manually with the `Massa DeWeb` workflow. Public DeWeb providers serve it at [adm.deweb.half-red.net](https://adm.deweb.half-red.net)
+- Massa DeWeb build: `adm.massa` from `master`, hosted on the Massa blockchain and deployed manually with the `Massa DeWeb` workflow. Public DeWeb providers serve it at [adm.deweb.node-master.fr](https://adm.deweb.node-master.fr)
 - GitHub Actions auto-build can also be configured by any user for their own `master` deployment
 
 Testnet app:

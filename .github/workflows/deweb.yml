@@ -4,8 +4,8 @@ on:
   # Allows you to run this workflow manually from the Actions tab
   workflow_dispatch:
 
-env:
-  GH_TOKEN: ${{ secrets.github_token }}
+permissions:
+  contents: read
 
 jobs:
   release:
@@ -14,7 +14,7 @@ jobs:
 
     steps:
       - name: Checkout repository 🛎️
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           submodules: true
 
@@ -22,7 +22,7 @@ jobs:
         uses: ./.github/actions/setup-node
 
       - name: Install dependencies ⚙️
-        run: npm ci
+        run: npm ci --ignore-scripts
 
       - name: Verify generated wallet data 🔍
         run: npm run wallets:data:check
@@ -34,20 +34,24 @@ jobs:
           npm run build
           rm -rf dist/screenshots
 
+      # Keep package installation isolated from Massa deployment secrets.
+      - name: Install Massa DeWeb CLI
+        run: |
+          # Work around upstream packaging issue: @massalabs/massa-web3 requires tslib
+          npm install --no-save --ignore-scripts @massalabs/deweb-cli@0.6.1 tslib@2.8.1
+
       - name: Upload to Massa DeWeb 🌐
         env:
           SECRET_KEY: ${{ secrets.MASSA_ACCOUNT_SECRET_KEY }}
           CONTRACT_ADDRESS: ${{ secrets.MASSA_WEBSITE_CONTRACT_ADDRESS }}
         run: |
-          # Work around upstream packaging issue: @massalabs/massa-web3 requires tslib
-          npm install --no-save @massalabs/deweb-cli@0.6.1 tslib@2.8.1
           node node_modules/@massalabs/deweb-cli/bin/index.js upload ./dist \
             --node_url https://mainnet.massa.net/api/v2 \
-            --address $CONTRACT_ADDRESS \
+            --address "$CONTRACT_ADDRESS" \
             --accept_disclaimer \
             --yes
 
       - name: Save artifacts 💾
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           path: dist

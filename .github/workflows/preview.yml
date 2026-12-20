@@ -6,10 +6,11 @@ on:
       - opened
       - synchronize
       - reopened
-      - closed
+
+permissions:
+  contents: read
 
 env:
-  SURGE_TOKEN: ${{ secrets.SURGE_TOKEN }}
   PREVIEW_DOMAIN: https://msg-adamant-pr-${{ github.event.number }}.surge.sh
 
 jobs:
@@ -18,10 +19,11 @@ jobs:
     runs-on: ubuntu-latest
     environment: testing
     permissions:
+      contents: read
       pull-requests: write
     steps:
       - name: Checkout repository 🛎️
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           submodules: true
 
@@ -29,7 +31,7 @@ jobs:
         uses: ./.github/actions/setup-node
 
       - name: Install dependencies ⚙️
-        run: npm ci
+        run: npm ci --ignore-scripts
 
       - name: Verify generated wallet data 🔍
         run: npm run wallets:data:check
@@ -40,17 +42,20 @@ jobs:
           npm run build
 
       - name: Archive artifacts 📁
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           path: dist
 
+      - name: Install pinned Surge CLI
+        run: npm install --global --ignore-scripts surge@0.59.0
+
       - name: Deploy to surge 🚀
-        run: |
-          npm install --global surge
-          surge ./dist ${{ env.PREVIEW_DOMAIN }} --token ${{ secrets.SURGE_TOKEN }}
+        env:
+          SURGE_TOKEN: ${{ secrets.SURGE_TOKEN }}
+        run: surge ./dist "$PREVIEW_DOMAIN"
 
       - name: Comment PR 💬
-        uses: thollander/actions-comment-pull-request@v3
+        uses: thollander/actions-comment-pull-request@24bffb9b452ba05a4f3f77933840a6a841d1b32b # v3
         with:
           message: |
             Deployed to ${{ env.PREVIEW_DOMAIN }} 🚀
