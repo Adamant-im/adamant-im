@@ -1,4 +1,5 @@
 import { FileData } from './types'
+import { parseAndValidateCid } from './ipfs'
 import ipfs from '@/lib/nodes/ipfs'
 
 export async function uploadFile(
@@ -8,12 +9,15 @@ export async function uploadFile(
 ) {
   const formData = new FormData()
 
+  // Use opaque multipart filenames so original local file names are not leaked to IPFS nodes.
   const blob = new Blob([file.encoded.binary], { type: 'application/octet-stream' })
-  formData.append('files', blob, file.file.name)
+  formData.append('files', blob, 'file')
 
   if (file.preview) {
-    const blob = new Blob([file.preview.encoded.binary], { type: 'application/octet-stream' })
-    formData.append('files', blob, 'preview-' + file.file.name)
+    const previewBlob = new Blob([file.preview.encoded.binary], {
+      type: 'application/octet-stream'
+    })
+    formData.append('files', previewBlob, 'preview')
   }
 
   onUploadProgress?.(0) // set initial progress to 0
@@ -27,7 +31,19 @@ export async function uploadFile(
     signal
   )
 
-  return response
+  if (!response || !Array.isArray(response.cids) || response.cids.length === 0) {
+    throw new Error('IPFS node returned an invalid CID list')
+  }
+
+  const expectedCount = file.preview ? 2 : 1
+  if (response.cids.length < expectedCount) {
+    throw new Error('IPFS node returned fewer CIDs than uploaded files')
+  }
+
+  return {
+    ...response,
+    cids: response.cids.map((cid: unknown) => parseAndValidateCid(cid).toString())
+  }
 }
 
 export function readFileAsDataURL(file: File): Promise<string> {

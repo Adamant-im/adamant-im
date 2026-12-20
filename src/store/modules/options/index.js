@@ -8,6 +8,19 @@ export function getInitialDarkTheme() {
   return window.matchMedia('(prefers-color-scheme: dark)').matches
 }
 
+export function createDefaultSendFundsData() {
+  return {
+    wasSendingFunds: false,
+    cryptoCurrency: 'ADM',
+    recipientAddress: '',
+    amountToSend: '', // amount to send from Home page
+    amountFromChat: '', // amount to send from Chat page
+    comment: '',
+    increaseFee: false,
+    increaseFeeChat: false
+  }
+}
+
 const state = () => ({
   stayLoggedIn: false, // if true, messages and passphrase will be stored encrypted. If false, localStorage will be cleared after logout
   sendMessageOnEnter: true,
@@ -19,16 +32,7 @@ const state = () => ({
   formatMessages: true,
   useFullDate: false,
   currentWallet: Cryptos.ADM, // current Wallet Tab on Account view (this is not an option)
-  sendFundsData: {
-    wasSendingFunds: false,
-    cryptoCurrency: 'ADM',
-    recipientAddress: '',
-    amountToSend: '', // amount to send from Home page
-    amountFromChat: '', // amount to send from Chat page
-    comment: '',
-    increaseFee: false,
-    increaseFeeChat: false
-  }, // save state in case of returning to Home page (if was left from SendFunds)
+  sendFundsData: createDefaultSendFundsData(), // save state in case of returning to Home page (if was left from SendFunds)
   currentNodesTab: 'adm',
   useSocketConnection: true,
   suppressWarningOnAddressesNotification: false,
@@ -76,9 +80,13 @@ const mutations = {
       [path]: top
     }
   },
+  resetSendFundsData(state) {
+    state.sendFundsData = createDefaultSendFundsData()
+  },
   resetAccountViewState(state) {
     state.accountLastRoute = '/home'
     state.accountScrollPositions = {}
+    state.sendFundsData = createDefaultSendFundsData()
   },
   setSettingsLastRoute(state, path) {
     state.settingsLastRoute = path
@@ -95,9 +103,25 @@ const mutations = {
   }
 }
 
+const actions = {
+  afterLogin: {
+    root: true,
+    handler({ commit }) {
+      commit('resetSendFundsData')
+    }
+  },
+  reset: {
+    root: true,
+    handler({ commit }) {
+      commit('resetSendFundsData')
+    }
+  }
+}
+
 export default {
   state,
   getters,
   mutations,
+  actions,
   namespaced: true
 }

@@ -101,7 +101,6 @@
 </template>
 
 <script lang="ts">
-import { FileAsset } from '@/lib/adamant-api/asset'
 import { ref, computed, defineComponent, PropType } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useStore } from 'vuex'
@@ -206,14 +205,17 @@ export default defineComponent({
     }
 
     const hasImagesOnly = computed(() => {
-      const files = props.transaction.localFiles || (props.transaction.asset.files as FileAsset[])
+      const files = props.transaction.localFiles || props.transaction.asset?.files
+      if (!Array.isArray(files) || files.length === 0) {
+        return false
+      }
 
       return files.every((file) => {
         if (isLocalFile(file)) {
           return file.file.isImage
         }
 
-        return ['jpg', 'jpeg', 'png'].includes(file.extension!)
+        return Boolean(file && ['jpg', 'jpeg', 'png'].includes(file.extension!))
       })
     })
 

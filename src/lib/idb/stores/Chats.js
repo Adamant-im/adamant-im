@@ -1,19 +1,21 @@
 import dbPromise from '@/lib/idb/db'
-import { encrypt, decrypt } from '../crypto'
-import { bytesToHex, hexToBytes } from '@/lib/hex'
+import { deriveStorageKey, encrypt, decrypt } from '../crypto'
+import { hexToBytes } from '@/lib/hex'
 
 const storeName = 'chatList'
 
 export default {
-  async getAll() {
+  async getAll(passwordOverride) {
     try {
       const db = await dbPromise
       const chats = await db.transaction(storeName).objectStore(storeName).getAll()
 
-      return chats.map(({ name, value }) => {
+      return chats.map(({ name, chatId, value }) => {
         return {
-          name: decrypt(hexToBytes(name)),
-          value: decrypt(value)
+          name: chatId
+            ? decrypt(chatId, passwordOverride)
+            : decrypt(hexToBytes(name), passwordOverride),
+          value: decrypt(value, passwordOverride)
         }
       })
     } catch {
@@ -27,7 +29,8 @@ export default {
       const tx = db.transaction(storeName, 'readwrite')
 
       tx.objectStore(storeName).put({
-        name: bytesToHex(encrypt(name)),
+        name: deriveStorageKey(storeName, name),
+        chatId: encrypt(name),
         value: encrypt(value)
       })
 
@@ -46,7 +49,8 @@ export default {
 
       chats.forEach(({ name, value }) => {
         tx.objectStore(storeName).put({
-          name: bytesToHex(encrypt(name)),
+          name: deriveStorageKey(storeName, name),
+          chatId: encrypt(name),
           value: encrypt(value)
         })
       })

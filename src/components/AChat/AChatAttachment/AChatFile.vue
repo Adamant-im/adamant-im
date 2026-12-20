@@ -73,6 +73,7 @@ import { computed } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { NormalizedChatMessageTransaction } from '@/lib/chat/helpers'
 import { LocalFile, isLocalFile, formatBytes, extractFileExtension } from '@/lib/files'
+import { sanitizeAttachmentFileName } from '@/lib/files/nativeAttachmentPath'
 import { FileAsset } from '@/lib/adamant-api/asset'
 import { MAX_FILE_EXTENSION_DISPLAY_LENGTH } from '@/lib/constants'
 import IconFile from '@/components/icons/common/IconFile.vue'
@@ -118,16 +119,16 @@ const isImage = computed(() => {
   return ['jpg', 'jpeg', 'png'].includes(props.file.extension!)
 })
 
-const fileName = computed(() =>
-  isLocalFile(props.file) ? props.file.file.name : props.file.name || 'UNNAMED'
-)
+const fileName = computed(() => {
+  const rawName = isLocalFile(props.file) ? props.file.file.name : props.file.name || 'UNNAMED'
+  return sanitizeAttachmentFileName(rawName, 'UNNAMED')
+})
 
 const fileExtension = computed(() => {
-  if (isLocalFile(props.file)) {
-    return extractFileExtension(props.file.file.name)
-  } else {
-    return props.file.extension
-  }
+  const rawExtension = isLocalFile(props.file)
+    ? extractFileExtension(props.file.file.name)
+    : props.file.extension
+  return rawExtension ? sanitizeAttachmentFileName(rawExtension, '') : undefined
 })
 
 const fileExtensionDisplay = computed(() => {

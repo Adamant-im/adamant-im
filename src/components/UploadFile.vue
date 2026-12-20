@@ -11,6 +11,7 @@
 
 <script lang="ts">
 import { defineComponent, PropType } from 'vue'
+import { useI18n } from 'vue-i18n'
 import { useStore } from 'vuex'
 import { logger } from '@/utils/devTools/logger'
 import {
@@ -18,24 +19,29 @@ import {
   cropImage,
   readFileAsBuffer,
   readFileAsDataURL,
+  stripImageMetadata,
   type FileData
 } from '@/lib/files'
+import { UPLOAD_MAX_FILE_COUNT, UPLOAD_MAX_FILE_SIZE } from '@/lib/constants'
+import { useAttachments } from '@/stores/attachments'
 
 import { encodeFile } from '@/lib/adamant-api'
 
 function getImageResolution(file: File): Promise<{ width?: number; height?: number }> {
   return new Promise((resolve) => {
     const img = new Image()
+    const objectUrl = URL.createObjectURL(file)
     img.onload = () => {
       resolve({ width: img.width, height: img.height })
+      URL.revokeObjectURL(objectUrl)
     }
     img.onerror = (err) => {
       logger.log('UploadFile', 'warn', 'Error loading image:', err)
       resolve({})
-      URL.revokeObjectURL(img.src)
+      URL.revokeObjectURL(objectUrl)
     }
 
-    img.src = URL.createObjectURL(file)
+    img.src = objectUrl
   })
 }
 
@@ -57,6 +63,8 @@ export default defineComponent({
       input: `${className}__input`
     }
     const store = useStore()
+    const { t } = useI18n()
+    const attachments = useAttachments(props.partnerId)()
 
     const uploadFile = async (event: Event) => {
       const input = event.target as HTMLInputElement
@@ -67,10 +75,38 @@ export default defineComponent({
         return
       }
 
-      for (const file of Array.from(selectedFiles)) {
+      const rawSelection = Array.from(selectedFiles)
+      const remainingSlots = Math.max(0, UPLOAD_MAX_FILE_COUNT - attachments.list.length)
+      const maxFileCountExceeded = rawSelection.length > remainingSlots
+      const filesWithinCount = rawSelection.slice(0, remainingSlots)
+      const maxFileSizeExceeded = filesWithinCount.some((file) => file.size >= UPLOAD_MAX_FILE_SIZE)
+      const allowedFiles = filesWithinCount.filter((file) => file.size < UPLOAD_MAX_FILE_SIZE)
+
+      if (maxFileCountExceeded) {
+        void store.dispatch('snackbar/show', {
+          message: t('chats.max_files', { count: UPLOAD_MAX_FILE_COUNT })
+        })
+      } else if (maxFileSizeExceeded) {
+        void store.dispatch('snackbar/show', {
+          message: t('chats.max_file_size', { count: UPLOAD_MAX_FILE_SIZE })
+        })
+      }
+
+      for (const rawFile of allowedFiles) {
+        const file = rawFile.type.startsWith('image/') ? await stripImageMetadata(rawFile) : rawFile
+
+        if (file.size >= UPLOAD_MAX_FILE_SIZE) {
+          void store.dispatch('snackbar/show', {
+            message: t('chats.max_file_size', { count: UPLOAD_MAX_FILE_SIZE })
+          })
+          continue
+        }
+
         const dataURL = await readFileAsDataURL(file)
         const arrayBuffer = await readFileAsBuffer(file)
-        const { width, height } = await getImageResolution(file)
+        const { width, height } = file.type.startsWith('image/')
+          ? await getImageResolution(file)
+          : {}
         const encodedFile = await encodeFile(arrayBuffer, { to: props.partnerId })
         const cid = await computeCID(encodedFile.binary)
 
@@ -100,7 +136,7 @@ export default defineComponent({
           const previewArrayBuffer = await readFileAsBuffer(previewFile)
           const { width: previewWidth, height: previewHeight } =
             await getImageResolution(previewFile)
-          const previewEncodedFile = await encodeFile(arrayBuffer, { to: props.partnerId })
+          const previewEncodedFile = await encodeFile(previewArrayBuffer, { to: props.partnerId })
           const previewCid = await computeCID(previewEncodedFile.binary)
 
           // Cache the attachment

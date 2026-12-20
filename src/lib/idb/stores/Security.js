@@ -4,7 +4,7 @@ import { encrypt, decrypt } from '../crypto'
 const storeName = 'security'
 
 export default {
-  async getAll() {
+  async getAll(passwordOverride) {
     try {
       const db = await dbPromise
       const rows = await db.transaction(storeName).objectStore(storeName).getAll()
@@ -12,7 +12,7 @@ export default {
       return rows.map(({ name, value }) => {
         return {
           name,
-          value: decrypt(value)
+          value: decrypt(value, passwordOverride)
         }
       })
     } catch {

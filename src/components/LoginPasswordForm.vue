@@ -132,27 +132,33 @@ const submit = () => {
       emit('login')
     })
     .catch((err) => {
+      const canEnterOffline = Boolean(err?.idbUnlocked)
+
       if (err?.message === 'Invalid password') {
         emit('error', t('login_via_password.incorrect_password'))
-      } else if (consideredOffline.value) {
+      } else if (canEnterOffline && consideredOffline.value) {
         emit('error', t('connection.offline'))
         emit('login')
 
         router.push({ name: 'Chats' })
       } else if (isAxiosError(err)) {
         emit('error', t('login.invalid_passphrase'))
-      } else if (isAllNodesOfflineError(err)) {
+      } else if (canEnterOffline && isAllNodesOfflineError(err)) {
         if (admNodesDisabled.value) {
           emit('error', t('errors.all_nodes_offline', { crypto: err.nodeLabel.toUpperCase() }))
         }
         emit('login')
 
         router.push({ name: 'Chats' })
-      } else if (isAllNodesDisabledError(err)) {
+      } else if (canEnterOffline && isAllNodesDisabledError(err)) {
         emit('error', t('errors.all_nodes_disabled', { crypto: err.nodeLabel.toUpperCase() }))
         emit('login')
 
         router.push({ name: 'Chats' })
+      } else if (isAllNodesOfflineError(err)) {
+        emit('error', t('errors.all_nodes_offline', { crypto: err.nodeLabel.toUpperCase() }))
+      } else if (isAllNodesDisabledError(err)) {
+        emit('error', t('errors.all_nodes_disabled', { crypto: err.nodeLabel.toUpperCase() }))
       } else {
         emit('error', t('errors.something_went_wrong'))
       }

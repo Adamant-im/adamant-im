@@ -1,13 +1,18 @@
 import { createStore } from 'vuex'
 import { Base64 } from 'js-base64'
+import { Capacitor } from '@capacitor/core'
+import { Directory, Filesystem } from '@capacitor/filesystem'
+import { NATIVE_ATTACHMENT_DIRECTORY } from '@/lib/files/nativeAttachmentPath'
 
 import {
+  lock,
   unlock,
   loginOrRegister,
   loginViaPassword,
   sendSpecialMessage,
   getCurrentAccount
 } from '@/lib/adamant-api'
+import utils from '@/lib/adamant'
 import { CryptosInfo, Fees, FetchStatus } from '@/lib/constants'
 import { encryptPassword } from '@/lib/idb/crypto'
 import {
@@ -15,7 +20,12 @@ import {
   createPasswordKdfDescriptor,
   savePasswordKdfDescriptor
 } from '@/lib/idb/passwordKdf'
-import { flushCryptoAddresses, validateStoredCryptoAddresses } from '@/lib/store-crypto-address'
+import {
+  flushCryptoAddresses,
+  resetKVSAddresses,
+  validateStoredCryptoAddresses
+} from '@/lib/store-crypto-address'
+import { isStringEqualCI } from '@/lib/textHelpers'
 import { registerCryptoModules } from './utils/registerCryptoModules'
 import { registerVuexPlugins } from './utils/registerVuexPlugins'
 import sessionStoragePlugin from './plugins/sessionStorage'
@@ -123,8 +133,11 @@ const store = {
       state.IDBReady = value
     },
     reset(state) {
+      lock()
+      resetKVSAddresses()
       state.address = ''
       state.balance = 0
+      state.unconfirmedBalance = 0
       state.passphrase = ''
       state.password = ''
       state.IDBReady = false
@@ -146,8 +159,28 @@ const store = {
       // First, clear previous account data, if it exists. Calls resetState(state, getInitialState()) also
       dispatch('reset')
 
+      let expectedAddress = null
+      try {
+        expectedAddress = utils.getAddressFromPublicKey(
+          utils.makeKeypair(utils.createPassphraseHash(passphrase)).publicKey
+        )
+      } catch {
+        // Invalid mnemonics are rejected by loginOrRegister() as a rejected promise.
+      }
+
       return loginOrRegister(passphrase).then((account) => {
-        commit('setAddress', account.address)
+        if (
+          expectedAddress &&
+          account?.address &&
+          !isStringEqualCI(account.address, expectedAddress)
+        ) {
+          lock()
+          throw new Error(
+            `Account address mismatch: expected ${expectedAddress}, received ${account.address}`
+          )
+        }
+
+        commit('setAddress', expectedAddress || account.address)
         commit('setBalance', account.balance)
         commit('setUnconfirmedBalance', account.unconfirmedBalance)
         commit('setPassphrase', passphrase)
@@ -158,6 +191,29 @@ const store = {
     },
     loginViaPassword({ commit, dispatch }, password) {
       return loginViaPassword(password, this).then((account) => {
+        let expectedAddress = null
+        try {
+          expectedAddress = utils.getAddressFromPublicKey(
+            utils.makeKeypair(utils.createPassphraseHash(account.passphrase)).publicKey
+          )
+        } catch {
+          // Handled by unlock() inside loginViaPassword().
+        }
+
+        if (
+          expectedAddress &&
+          account?.address &&
+          !isStringEqualCI(account.address, expectedAddress)
+        ) {
+          lock()
+          throw new Error(
+            `Account address mismatch: expected ${expectedAddress}, received ${account.address}`
+          )
+        }
+
+        if (expectedAddress) {
+          commit('setAddress', expectedAddress)
+        }
         commit('setIDBReady', true)
 
         // retrieve wallet data
@@ -165,12 +221,26 @@ const store = {
       })
     },
     logout({ dispatch, commit }) {
+      dispatch('stopInterval')
       dispatch('reset')
       commit('options/resetAccountViewState', null, { root: true })
       commit('options/resetSettingsViewState', null, { root: true })
       dispatch('wallets/initWalletsSymbols')
       dispatch('draftMessage/resetState', null, { root: true })
       PendingTxStore.clear()
+
+      if (Capacitor.isNativePlatform()) {
+        void Filesystem.rmdir({
+          path: NATIVE_ATTACHMENT_DIRECTORY,
+          directory: Directory.Cache,
+          recursive: true
+        }).catch(() => {})
+        void Filesystem.rmdir({
+          path: NATIVE_ATTACHMENT_DIRECTORY,
+          directory: Directory.Data,
+          recursive: true
+        }).catch(() => {})
+      }
     },
     unlock({ state, dispatch }) {
       // user updated an app, F5 or something

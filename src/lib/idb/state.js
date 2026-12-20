@@ -44,6 +44,10 @@ function cloneModuleState(moduleName, value) {
 export function toPersistedModule(name, value) {
   const module = { ...value }
 
+  // Never persist signing keys or web3 account objects inside IndexedDB module snapshots.
+  delete module.privateKey
+  delete module.web3Account
+
   if (Cryptos[name.toUpperCase()]) {
     module.transactions = {}
 
@@ -173,10 +177,14 @@ async function saveState(store) {
  * @param store
  * @returns {Promise}
  */
-function restoreState(store) {
+function restoreState(store, passwordOverride) {
   const restoredState = {}
 
-  const promises = Promise.all([Modules.getAll(), Chats.getAll(), Security.getAll()])
+  const promises = Promise.all([
+    Modules.getAll(passwordOverride),
+    Chats.getAll(passwordOverride),
+    Security.getAll(passwordOverride)
+  ])
 
   return promises.then(([modules, chats, security]) => {
     // restore modules
@@ -185,6 +193,9 @@ function restoreState(store) {
     })
 
     // restore chats
+    if (!restoredState.chat || typeof restoredState.chat !== 'object') {
+      restoredState.chat = {}
+    }
     restoredState.chat.chats = {} // add key chats to avoid undefined
     chats.forEach(({ name, value }) => {
       restoredState.chat.chats[name] = value

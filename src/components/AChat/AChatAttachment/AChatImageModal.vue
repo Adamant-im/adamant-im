@@ -70,7 +70,12 @@ import AChatImageModalItem from './AChatImageModalItem.vue'
 import AChatModalFile from './AChatModalFile.vue'
 import { NormalizedChatMessageTransaction } from '@/lib/chat/helpers'
 import { FileAsset } from '@/lib/adamant-api/asset'
-import { getNativeAttachmentPath } from '@/lib/files/nativeAttachmentPath'
+import {
+  getNativeAttachmentPath,
+  getSafeNativeMimeType,
+  isBlockedNativeAttachmentExtension,
+  sanitizeAttachmentFileName
+} from '@/lib/files/nativeAttachmentPath'
 import { mdiArrowCollapseDown, mdiChevronLeft, mdiChevronRight, mdiClose } from '@mdi/js'
 import { logger } from '@/utils/devTools/logger'
 
@@ -92,7 +97,7 @@ async function downloadFileNatively(blobUrl: string, filename: string): Promise<
       Filesystem.writeFile({
         path: getNativeAttachmentPath(filename),
         data: base64Data!,
-        directory: Directory.Data,
+        directory: Directory.Cache,
         recursive: true
       })
         .then(resolve)
@@ -104,16 +109,26 @@ async function downloadFileNatively(blobUrl: string, filename: string): Promise<
 }
 
 async function downloadFileByUrl(url: string, filename = 'unnamed') {
+  const safeFilename = sanitizeAttachmentFileName(filename, 'unnamed')
+
   if (Capacitor.isNativePlatform()) {
-    const fileResult = await downloadFileNatively(url, filename)
-    await FileOpener.open({ filePath: fileResult.uri })
+    if (isBlockedNativeAttachmentExtension(safeFilename)) {
+      throw new Error(`Opening executable or active attachment "${safeFilename}" is blocked`)
+    }
+
+    const fileResult = await downloadFileNatively(url, safeFilename)
+    await FileOpener.open({
+      filePath: fileResult.uri,
+      contentType: getSafeNativeMimeType(safeFilename),
+      openWithDefault: false
+    })
 
     return
   }
 
   const anchor = document.createElement('a')
   anchor.href = url
-  anchor.download = filename
+  anchor.download = safeFilename
 
   document.body.appendChild(anchor)
   anchor.click()

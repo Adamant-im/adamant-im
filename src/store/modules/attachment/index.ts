@@ -4,14 +4,21 @@ import { AttachmentsState } from '@/store/modules/attachment/types'
 import { AttachmentApi } from '@/lib/attachment-api'
 import { logger } from '@/utils/devTools/logger'
 
+const createSafeDict = <T>(): Record<string, T> => Object.create(null) as Record<string, T>
+
+const hasOwn = <T>(record: Record<string, T>, key: string): boolean =>
+  Object.prototype.hasOwnProperty.call(record, key)
+
 const state = (): AttachmentsState => ({
-  attachments: {},
-  uploadProgress: {}
+  attachments: createSafeDict<string>(),
+  uploadProgress: createSafeDict<number>()
 })
 
 const mutations: MutationTree<AttachmentsState> = {
   setAttachment(state, { cid, url }) {
-    state.attachments = { ...state.attachments, [cid]: url }
+    const next = Object.assign(createSafeDict<string>(), state.attachments)
+    next[cid] = url
+    state.attachments = next
   },
 
   setUploadProgress(state, { cid, progress }: { cid: string; progress: number }) {
@@ -23,16 +30,17 @@ const mutations: MutationTree<AttachmentsState> = {
   },
 
   reset(state) {
-    state.attachments = {}
+    state.attachments = createSafeDict<string>()
+    state.uploadProgress = createSafeDict<number>()
   }
 }
 
 const getters: GetterTree<AttachmentsState, RootState> = {
   getImageUrl: (state) => (cid: string) => {
-    return state.attachments[cid]
+    return hasOwn(state.attachments, cid) ? state.attachments[cid] : undefined
   },
   getUploadProgress: (state) => (cid: string) => {
-    return state.uploadProgress[cid] ?? 100
+    return hasOwn(state.uploadProgress, cid) ? state.uploadProgress[cid] : 100
   },
   isUploadInProgress(state) {
     for (const progress of Object.values(state.uploadProgress)) {
@@ -48,6 +56,7 @@ const actions: ActionTree<AttachmentsState, RootState> = {
   afterLogin: {
     root: true,
     handler(context, passphrase) {
+      attachmentApi?.destroy()
       attachmentApi = new AttachmentApi(passphrase)
     }
   },
@@ -71,7 +80,7 @@ const actions: ActionTree<AttachmentsState, RootState> = {
       size
     }: { cid: string; publicKey: string; nonce: string; size?: number }
   ) {
-    if (state.attachments[cid]) {
+    if (hasOwn(state.attachments, cid)) {
       return state.attachments[cid]
     } else {
       try {
@@ -96,6 +105,8 @@ const actions: ActionTree<AttachmentsState, RootState> = {
   reset: {
     root: true,
     handler({ state, commit }) {
+      attachmentApi?.destroy()
+      attachmentApi = null
       for (const fileUrl of Object.values(state.attachments)) {
         URL.revokeObjectURL(fileUrl)
       }
