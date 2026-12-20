@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest'
-import { isAdamantChat, isVirtualChat } from '@/lib/chat/meta/utils'
+import { ADELINA_AI_CHAT_ID, BOUNTY_BOT_CHAT_ID, WELCOME_CHAT_ID } from '@/lib/chat/meta/chat-meta'
+import { isAdamantChat, isStaticChat, isVirtualChat } from '@/lib/chat/meta/utils'
 
 describe('isAdamantChat', () => {
   it('should return `true` when it is Bounty Wallet', () => {
@@ -16,6 +17,15 @@ describe('isAdamantChat', () => {
 
   it('should return `false` when is not an ADAMANT chat', () => {
     expect(isAdamantChat('U123456')).toBe(false)
+  })
+})
+
+describe('isStaticChat', () => {
+  it('returns false for hidden ADAMANT chats without deleting their metadata', () => {
+    expect(isAdamantChat(ADELINA_AI_CHAT_ID)).toBe(true)
+    expect(isStaticChat(ADELINA_AI_CHAT_ID)).toBe(false)
+    expect(isStaticChat(BOUNTY_BOT_CHAT_ID)).toBe(false)
+    expect(isStaticChat(WELCOME_CHAT_ID)).toBe(true)
   })
 })
 
