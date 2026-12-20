@@ -3,14 +3,32 @@ import { isNumeric } from '@/lib/numericHelpers'
 import { TransactionStatus as TS, Transactions } from '@/lib/constants'
 import { KnownCryptos, UnsupportedCryptos } from './constants'
 
+const hasOwn = (obj, key) => Object.prototype.hasOwnProperty.call(obj, key)
+
+const asString = (value) => (typeof value === 'string' ? value : '')
+
 /**
  * Transform message for better integration into Vue components.
  * @param {Object} abstract Message object returned by the server.
  * @returns {Message} See `components/AChat/types.ts`
  */
 export function normalizeMessage(abstract) {
+  if (!abstract || typeof abstract !== 'object') {
+    throw new TypeError('Invalid transaction object')
+  }
+
   // Direct transfers cannot contain rich chat payloads, including replies and reactions.
-  if (abstract.type === Transactions.SEND) abstract = { ...abstract, message: '' }
+  if (abstract.type === Transactions.SEND) {
+    abstract = { ...abstract, message: '' }
+  } else if (
+    abstract.type === Transactions.CHAT_MESSAGE &&
+    abstract.asset?.chat &&
+    abstract.message === undefined
+  ) {
+    // Undecoded type 8 transaction: never fabricate or carry over unauthenticated text.
+    abstract = { ...abstract, message: '' }
+  }
+
   const transaction = {}
 
   // common properties for all transaction types
@@ -32,20 +50,29 @@ export function normalizeMessage(abstract) {
   transaction.height = abstract.height
   transaction.asset = {}
 
+  const msg = abstract.message
+  const isObjectMessage = Boolean(msg && typeof msg === 'object' && !Array.isArray(msg))
+
   if (
-    abstract.message &&
-    abstract.message.reactto_id &&
-    typeof abstract.message.react_message === 'string'
+    isObjectMessage &&
+    typeof msg.reactto_id === 'string' &&
+    msg.reactto_id.length > 0 &&
+    typeof msg.react_message === 'string'
   ) {
-    transaction.asset = abstract.message
+    transaction.asset = msg
     transaction.hash = abstract.id
     transaction.type = 'reaction'
-  } else if (abstract.message && abstract.message.replyto_id && abstract.message.reply_message) {
+  } else if (isObjectMessage && msg.replyto_id && msg.reply_message) {
+    const replyMessage = msg.reply_message
+    const isObjectReply = Boolean(
+      replyMessage && typeof replyMessage === 'object' && !Array.isArray(replyMessage)
+    )
+
     // AIP-16: Reply message
-    if (typeof abstract.message.reply_message === 'string') {
+    if (typeof replyMessage === 'string') {
       // reply with a message
-      transaction.asset = abstract.message
-      transaction.message = abstract.message.reply_message || ''
+      transaction.asset = msg
+      transaction.message = replyMessage || ''
       transaction.hash = abstract.id
 
       if (abstract.amount > 0) {
@@ -53,33 +80,33 @@ export function normalizeMessage(abstract) {
       } else {
         transaction.type = 'message'
       }
-    } else if (abstract.message.reply_message.type) {
+    } else if (isObjectReply && typeof replyMessage.type === 'string' && replyMessage.type) {
       // reply with a crypto transfer
-      transaction.asset = abstract.message
-      transaction.message = abstract.message.reply_message.comments || ''
-      transaction.amount = isNumeric(abstract.message.reply_message.amount)
-        ? +abstract.message.reply_message.amount
-        : 0
+      transaction.asset = msg
+      transaction.message = asString(replyMessage.comments)
+      transaction.amount = isNumeric(replyMessage.amount) ? +replyMessage.amount : 0
       transaction.status = TS.PENDING
-      transaction.hash = abstract.message.reply_message.hash || ''
+      transaction.hash = asString(replyMessage.hash)
 
-      const cryptoType = abstract.message.reply_message.type.toLowerCase()
-      const knownCrypto = KnownCryptos[cryptoType]
-      const notSupportedYetCrypto = UnsupportedCryptos[cryptoType]
+      const cryptoType = replyMessage.type.toLowerCase()
+      const knownCrypto = hasOwn(KnownCryptos, cryptoType) ? KnownCryptos[cryptoType] : undefined
+      const notSupportedYetCrypto = hasOwn(UnsupportedCryptos, cryptoType)
+        ? UnsupportedCryptos[cryptoType]
+        : undefined
       if (knownCrypto) {
         transaction.type = knownCrypto
       } else {
         transaction.type = notSupportedYetCrypto || 'UNKNOWN_CRYPTO'
         transaction.status = TS.UNKNOWN
       }
-    } else if (abstract.message.reply_message.files) {
+    } else if (isObjectReply && Array.isArray(replyMessage.files)) {
       transaction.asset = {
-        ...abstract.message.reply_message,
-        replyto_id: abstract.message.replyto_id
+        ...replyMessage,
+        replyto_id: msg.replyto_id
       }
       transaction.recipientPublicKey = abstract.recipientPublicKey
       transaction.senderPublicKey = abstract.senderPublicKey
-      transaction.message = abstract.message.reply_message.comment || ''
+      transaction.message = asString(replyMessage.comment)
       transaction.hash = abstract.id
       transaction.type = 'attachment'
     } else {
@@ -91,17 +118,19 @@ export function normalizeMessage(abstract) {
     }
 
     transaction.isReply = true
-  } else if (abstract.message && abstract.message.type) {
+  } else if (isObjectMessage && typeof msg.type === 'string' && msg.type) {
     // cryptos
-    transaction.asset = abstract.message
-    transaction.message = abstract.message.comments || ''
-    transaction.amount = isNumeric(abstract.message.amount) ? +abstract.message.amount : 0
+    transaction.asset = msg
+    transaction.message = asString(msg.comments)
+    transaction.amount = isNumeric(msg.amount) ? +msg.amount : 0
     transaction.status = TS.PENDING
-    transaction.hash = abstract.message.hash || ''
+    transaction.hash = asString(msg.hash)
 
-    const cryptoType = abstract.message.type.toLowerCase()
-    const knownCrypto = KnownCryptos[cryptoType]
-    const notSupportedYetCrypto = UnsupportedCryptos[cryptoType]
+    const cryptoType = msg.type.toLowerCase()
+    const knownCrypto = hasOwn(KnownCryptos, cryptoType) ? KnownCryptos[cryptoType] : undefined
+    const notSupportedYetCrypto = hasOwn(UnsupportedCryptos, cryptoType)
+      ? UnsupportedCryptos[cryptoType]
+      : undefined
     if (knownCrypto) {
       transaction.type = knownCrypto
     } else {
@@ -109,23 +138,23 @@ export function normalizeMessage(abstract) {
       transaction.status = TS.UNKNOWN
     }
   } else if (
-    typeof abstract.message === 'string' ||
+    typeof msg === 'string' ||
     abstract.type === Transactions.SEND ||
     abstract.amount > 0
   ) {
     // ADM transaction or Message
     // A direct transfer has no on-chain chat comment. Ignore any `message` field supplied by a
     // non-canonical projection instead of presenting it as part of the transfer.
-    transaction.message = abstract.type === Transactions.SEND ? '' : abstract.message || ''
+    transaction.message = abstract.type === Transactions.SEND ? '' : asString(msg)
     transaction.hash = abstract.id // adm transaction id (hash)
 
     transaction.type = abstract.amount > 0 ? 'ADM' : 'message'
-  } else if (abstract.message?.files) {
+  } else if (isObjectMessage && Array.isArray(msg.files)) {
     transaction.recipientPublicKey = abstract.recipientPublicKey
     transaction.senderPublicKey = abstract.senderPublicKey
-    transaction.asset = abstract.message
+    transaction.asset = msg
     transaction.hash = abstract.id
-    transaction.message = abstract.message.comment || ''
+    transaction.message = asString(msg.comment)
     transaction.type = 'attachment'
   } else {
     // Unsupported transaction type. May require updating the PWA version.
@@ -140,7 +169,16 @@ export function normalizeMessage(abstract) {
     Number(abstract.amount) > 0 &&
     [Transactions.SEND, Transactions.CHAT_MESSAGE].includes(Number(abstract.type))
   ) {
-    transaction.status = Number(abstract.confirmations) >= 1 ? TS.CONFIRMED : TS.REGISTERED
+    // A single node's `confirmations` count is advisory. Reserve CONFIRMED for independently
+    // corroborated inclusion; keep single-node transfers provisional (REGISTERED).
+    if (abstract.hasInclusionConflict) {
+      transaction.status = TS.INVALID
+    } else {
+      transaction.status =
+        abstract.isInclusionCorroborated === true && Number(abstract.confirmations) >= 1
+          ? TS.CONFIRMED
+          : TS.REGISTERED
+    }
   }
 
   return transaction

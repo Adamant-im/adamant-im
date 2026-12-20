@@ -70,6 +70,8 @@ export function signTransaction(
   timeDelta: number
 ): RegisterAnyTransaction
 
+export function lock(): void
+
 export function unlock(passphrase: string): string
 
 export type CurrentAccount = Omit<AccountDto, 'balance' | 'unconfirmedBalance'> & {
@@ -116,7 +118,12 @@ export function storeValue(
   encode?: boolean
 ): Promise<SetKVSResponseDto>
 
-export function getStored(key: string, ownerAddress: string, records?: number): Promise<unknown>
+export function getStored(
+  key: string,
+  ownerAddress?: string,
+  records?: number,
+  options?: { requireEncrypted?: boolean }
+): Promise<unknown>
 
 export function sendTokens(to: string, amount: number): Promise<TransferTokenResponseDto>
 export function getDelegates(limit: number, offset: number): Promise<GetDelegatesResponseDto>
@@ -157,6 +164,8 @@ export function getChats(
 export type DecodedChatMessageTransaction = ChatMessageTransaction & {
   message: string | object
   i18n: boolean
+  isInclusionCorroborated?: boolean
+  hasInclusionConflict?: boolean
 }
 
 export function decodeChat(
@@ -174,6 +183,10 @@ export function getVerifiedCounterpartyPublicKey(
   transaction: AnyTransaction | QueuedTransaction,
   address: string
 ): string
+
+export function isPublicKeyBoundToAddress(address: string, publicKey: string): boolean
+
+export function isTransactionSignatureValidOrAbsent(transaction: unknown): boolean
 
 export function cacheVerifiedPublicKey(address: string, publicKey: string): boolean
 

@@ -217,8 +217,11 @@ adamant.getAddressFromPublicKey = function (publicKey) {
  * @param {transaction} trs
  * @return {hash} sha256 crypto hash
  */
-adamant.getHash = function (trs) {
-  return Buffer.from(sha256(toNaclBytes(this.getBytes(trs))))
+const MAX_UINT64 = 18446744073709551615n
+const UNSIGNED_DIGITS_PATTERN = /^[0-9]+$/
+
+adamant.getHash = function (trs, skipSignature = false, skipSecondSignature = true) {
+  return Buffer.from(sha256(toNaclBytes(this.getBytes(trs, skipSignature, skipSecondSignature))))
 }
 
 /**
@@ -232,9 +235,7 @@ adamant.getHash = function (trs) {
  * @throws {error} If buffer fails.
  */
 
-adamant.getBytes = function (transaction) {
-  const skipSignature = false
-  const skipSecondSignature = true
+adamant.getBytes = function (transaction, skipSignature = false, skipSecondSignature = true) {
   let assetSize = 0
   let assetBytes = null
 
@@ -282,12 +283,16 @@ adamant.getBytes = function (transaction) {
   }
 
   if (transaction.recipientId) {
-    let recipient = transaction.recipientId.slice(1)
+    const recipient = String(transaction.recipientId).slice(1)
 
-    recipient = new BigNumber(recipient).toBuffer({ size: 8 })
+    if (!UNSIGNED_DIGITS_PATTERN.test(recipient) || BigInt(recipient) > MAX_UINT64) {
+      throw new Error(`Invalid ADM recipientId: ${transaction.recipientId}`)
+    }
+
+    const recipientBytes = new BigNumber(recipient).toBuffer({ size: 8 })
 
     for (let i = 0; i < 8; i++) {
-      bb.writeByte(recipient[i] || 0)
+      bb.writeByte(recipientBytes[i] || 0)
     }
   } else {
     for (let i = 0; i < 8; i++) {
@@ -329,8 +334,53 @@ adamant.getBytes = function (transaction) {
 }
 
 adamant.transactionSign = function (trs, keypair) {
-  const hash = this.getHash(trs)
+  const hash = this.getHash(trs, true, true)
   return this.sign(hash, keypair).toString('hex')
+}
+
+/**
+ * Verifies a signed ADM transaction offline: sender public key <-> senderId binding,
+ * Ed25519 signature over unsigned transaction bytes, and recomputed transaction ID.
+ * @param {object} transaction
+ * @returns {boolean}
+ */
+adamant.verifyTransaction = function (transaction) {
+  if (!transaction || typeof transaction !== 'object') return false
+  if (typeof transaction.signature !== 'string' || transaction.signature.length !== 128) {
+    return false
+  }
+  if (
+    typeof transaction.senderPublicKey !== 'string' ||
+    transaction.senderPublicKey.length !== 64
+  ) {
+    return false
+  }
+  if (transaction.id === undefined || transaction.id === null || String(transaction.id) === '') {
+    return false
+  }
+
+  try {
+    const derivedSenderId = this.getAddressFromPublicKey(transaction.senderPublicKey)
+    if (
+      transaction.senderId &&
+      derivedSenderId.toUpperCase() !== String(transaction.senderId).toUpperCase()
+    ) {
+      return false
+    }
+
+    const unsignedHash = this.getHash(transaction, true, true)
+    const isValidSignature = this.verify(
+      unsignedHash,
+      normalizeCryptoBytes(transaction.signature, 'Signature'),
+      normalizeCryptoBytes(transaction.senderPublicKey, 'Sender public key')
+    )
+
+    if (!isValidSignature) return false
+
+    return this.getTransactionId(transaction) === String(transaction.id)
+  } catch {
+    return false
+  }
 }
 adamant.chatGetBytes = function (trs) {
   let buf
@@ -467,12 +517,20 @@ adamant.encodeMessage = function (msg, recipientPublicKey, privateKey) {
  * @param {string|Uint8Array} senderPublicKey sender public key
  * @param {string|Uint8Array} privateKey our private key
  * @param {string|Uint8Array} nonce nonce
- * @returns {string}
+ * @param {{ nullOnFailure?: boolean }} [options]
+ * @returns {string|null}
  */
-adamant.decodeMessage = function (msg, senderPublicKey, privateKey, nonce) {
+adamant.decodeMessage = function (
+  msg,
+  senderPublicKey,
+  privateKey,
+  nonce,
+  { nullOnFailure = false } = {}
+) {
+  const failureValue = nullOnFailure ? null : ''
   const DHPublicKey = toBoxPublicKey(normalizeCryptoBytes(senderPublicKey, 'Sender public key'))
 
-  if (!DHPublicKey) return ''
+  if (!DHPublicKey) return failureValue
 
   const DHSecretKey = ed2curve.convertSecretKey(normalizeCryptoBytes(privateKey, 'Private key'))
 
@@ -483,7 +541,20 @@ adamant.decodeMessage = function (msg, senderPublicKey, privateKey, nonce) {
     toNaclBytes(DHSecretKey)
   )
 
-  return decrypted ? textDecoder.decode(decrypted) : ''
+  return decrypted !== null ? textDecoder.decode(decrypted) : failureValue
+}
+
+/**
+ * Decodes the incoming message, returning `null` on authentication failure instead of `''`
+ * so callers can distinguish failed authentication from a valid empty comment.
+ * @param {string|Uint8Array} msg encoded message
+ * @param {string|Uint8Array} senderPublicKey sender public key
+ * @param {string|Uint8Array} privateKey our private key
+ * @param {string|Uint8Array} nonce nonce
+ * @returns {string|null}
+ */
+adamant.decodeMessageStrict = function (msg, senderPublicKey, privateKey, nonce) {
+  return this.decodeMessage(msg, senderPublicKey, privateKey, nonce, { nullOnFailure: true })
 }
 
 /**
@@ -621,7 +692,18 @@ adamant.decodeBinary = function (source, senderPublicKey, privateKey, nonce) {
  * @returns {number}
  */
 adamant.prepareAmount = function (admAmount) {
-  return Math.round(Number(admAmount) * 100000000)
+  const amount = new BigNumber(admAmount)
+  if (!amount.isFinite() || amount.isNegative()) {
+    throw new RangeError(`Invalid ADM amount: ${admAmount}`)
+  }
+
+  const raw = amount.times(100000000).integerValue(BigNumber.ROUND_HALF_UP)
+  const numeric = Number(raw.toFixed(0))
+  if (!Number.isSafeInteger(numeric)) {
+    throw new RangeError(`ADM amount exceeds safe integer range: ${admAmount}`)
+  }
+
+  return numeric
 }
 
 adamant.toAdm = function (rawAmount) {

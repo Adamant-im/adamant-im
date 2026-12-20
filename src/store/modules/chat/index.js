@@ -496,6 +496,28 @@ const mutations = {
       return
     }
 
+    // Shouldn't duplicate third-party crypto transactions (case-insensitive and across all chats)
+    if (
+      message.type &&
+      message.type !== 'message' &&
+      message.type !== 'reaction' &&
+      message.type !== 'attachment' &&
+      message.type !== Cryptos.ADM &&
+      typeof message.hash === 'string' &&
+      message.hash.trim().length > 0
+    ) {
+      const normalizedHash = message.hash.trim().toLowerCase()
+      const isDuplicateTransfer = Object.values(state.chats).some((existingChat) =>
+        existingChat.messages.some(
+          (localTransaction) =>
+            localTransaction.type === message.type &&
+            typeof localTransaction.hash === 'string' &&
+            localTransaction.hash.trim().toLowerCase() === normalizedHash
+        )
+      )
+      if (isDuplicateTransfer) return
+    }
+
     // Create chat if not exists
     if (!state.chats[partnerId]) {
       state.chats[partnerId] = createChat()
@@ -510,19 +532,6 @@ const mutations = {
       localMessage.height = message.height
       localMessage.confirmations = message.confirmations
       return
-    }
-
-    // Shouldn't duplicate third-party crypto transactions
-    if (
-      message.type &&
-      message.type !== 'message' &&
-      message.type !== 'reaction' &&
-      message.type !== Cryptos.ADM
-    ) {
-      const localTransaction = chat.messages.find(
-        (localTransaction) => localTransaction.hash === message.hash
-      )
-      if (localTransaction) return
     }
 
     // use unshift when loading chat history
@@ -598,15 +607,23 @@ const mutations = {
 
   updateCryptoTransferMessage(
     state,
-    { partnerId, hash, status, confirmations, instantlock, instantlock_internal, instantsend }
+    { partnerId, id, hash, status, confirmations, instantlock, instantlock_internal, instantsend }
   ) {
     const chat = state.chats[partnerId]
 
-    if (!chat || !hash) {
+    if (!chat || (!id && !hash)) {
       return
     }
 
-    const message = chat.messages.find((message) => message.hash === hash || message.id === hash)
+    const message =
+      (id ? chat.messages.find((item) => item.id === id) : undefined) ||
+      (hash
+        ? chat.messages.find(
+            (item) =>
+              (typeof item.hash === 'string' && isStringEqualCI(item.hash, hash)) ||
+              item.id === hash
+          )
+        : undefined)
 
     if (!message) {
       return
@@ -680,6 +697,12 @@ const mutations = {
   },
 
   reset(state) {
+    Object.values(state.pendingMessages || {}).forEach((entry) => {
+      if (entry?.timeout) {
+        clearTimeout(entry.timeout)
+      }
+    })
+    state.pendingMessages = {}
     state.chats = {}
     state.lastMessageHeight = 0
     state.isFulfilled = false
@@ -691,6 +714,27 @@ const mutations = {
   }
 }
 
+function safeNormalizeMessages(messages) {
+  if (!Array.isArray(messages)) return []
+
+  const normalized = []
+
+  for (const rawMessage of messages) {
+    if (!isChatTransactionVisible(rawMessage)) continue
+
+    try {
+      normalized.push(normalizeMessage(rawMessage))
+    } catch (error) {
+      logger.log('chat', 'warn', 'Skipped malformed chat transaction during normalization', {
+        id: rawMessage?.id,
+        error: error?.name || 'Error'
+      })
+    }
+  }
+
+  return normalized
+}
+
 /**
  * Normalize and commit messages from one chat retrieval path.
  *
@@ -700,7 +744,7 @@ const mutations = {
  * @param {boolean} options.markAsUnread Whether incoming messages arrived after initial loading
  */
 function commitMessages({ commit, rootState, dispatch }, messages, { markAsUnread = false } = {}) {
-  const normalizedMessages = messages.filter(isChatTransactionVisible).map(normalizeMessage)
+  const normalizedMessages = safeNormalizeMessages(messages)
   dispatch('botCommands/reInitCommands', normalizedMessages, { root: true })
   normalizedMessages.forEach((message) => {
     const { recipientId, senderId } = message
@@ -832,7 +876,7 @@ const actions = {
   },
 
   unshiftMessages({ commit, rootState, dispatch }, messages) {
-    const normalizedMessages = messages.filter(isChatTransactionVisible).map(normalizeMessage)
+    const normalizedMessages = safeNormalizeMessages(messages)
     dispatch('botCommands/reInitCommands', normalizedMessages, { root: true })
     normalizedMessages.forEach((message) => {
       commit('pushMessage', {
@@ -884,7 +928,7 @@ const actions = {
    *
    * @todo Do I need to save the partner public key in state?
    */
-  createChat({ commit }, { partnerId, partnerName = '' }) {
+  createChat({ commit, rootGetters }, { partnerId, partnerName = '' }) {
     if (!validateAddress('ADM', partnerId)) {
       return Promise.reject(new Error('Invalid user address'))
     }
@@ -900,8 +944,9 @@ const actions = {
         return key
       })
       .then((key) => {
-        // set partner name if provided
-        if (partnerName) {
+        // Do not silently overwrite an existing partner display name from deep-link labels
+        const existingName = rootGetters?.['partners/displayName']?.(partnerId)
+        if (partnerName && !existingName) {
           commit(
             'partners/displayName',
             {

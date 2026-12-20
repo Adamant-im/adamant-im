@@ -33,7 +33,8 @@ vi.mock('@/lib/constants', () => ({
   },
   TransactionStatus: {
     CONFIRMED: 'CONFIRMED',
-    REGISTERED: 'REGISTERED'
+    REGISTERED: 'REGISTERED',
+    INVALID: 'INVALID'
   }
 }))
 
@@ -94,16 +95,17 @@ describe('useAdmTransactionQuery', () => {
     })
   })
 
-  it('derives live ADM statuses when node responses omit the status field', async () => {
-    const confirmedTransaction = {
+  it('derives live ADM statuses using independent inclusion corroboration', async () => {
+    const corroboratedTransaction = {
       id: 'confirmed-adm-tx',
       height: 42,
       confirmations: 3,
+      isInclusionCorroborated: true,
       amount: 200_000_000,
       fee: 50_000_000
     }
-    vi.mocked(admApi.getTransaction).mockResolvedValueOnce(confirmedTransaction as any)
-    vi.mocked(admApi.decodeTransaction).mockReturnValueOnce(confirmedTransaction as any)
+    vi.mocked(admApi.getTransaction).mockResolvedValueOnce(corroboratedTransaction as any)
+    vi.mocked(admApi.decodeTransaction).mockReturnValueOnce(corroboratedTransaction as any)
 
     useAdmTransactionQuery('confirmed-adm-tx')
     const confirmedQuery = useQueryMock.mock.calls[0]?.[0]
@@ -116,21 +118,45 @@ describe('useAdmTransactionQuery', () => {
 
     vi.clearAllMocks()
 
-    const registeredTransaction = {
-      id: 'registered-adm-tx',
+    const singleNodeTransaction = {
+      id: 'single-node-adm-tx',
       height: 42,
-      confirmations: 0,
+      confirmations: 3,
+      isInclusionCorroborated: false,
       amount: 100_000_000,
       fee: 50_000_000
     }
-    vi.mocked(admApi.getTransaction).mockResolvedValueOnce(registeredTransaction as any)
-    vi.mocked(admApi.decodeTransaction).mockReturnValueOnce(registeredTransaction as any)
+    vi.mocked(admApi.getTransaction).mockResolvedValueOnce(singleNodeTransaction as any)
+    vi.mocked(admApi.decodeTransaction).mockReturnValueOnce(singleNodeTransaction as any)
 
-    useAdmTransactionQuery('registered-adm-tx')
-    const registeredQuery = useQueryMock.mock.calls[0]?.[0]
+    useAdmTransactionQuery('single-node-adm-tx')
+    const singleNodeQuery = useQueryMock.mock.calls[0]?.[0]
 
-    await expect(registeredQuery.queryFn()).resolves.toMatchObject({
+    await expect(singleNodeQuery.queryFn()).resolves.toMatchObject({
       status: TransactionStatus.REGISTERED,
+      amount: 1,
+      fee: 0.5
+    })
+
+    vi.clearAllMocks()
+
+    const conflictingTransaction = {
+      id: 'conflicting-adm-tx',
+      height: 42,
+      confirmations: 3,
+      isInclusionCorroborated: false,
+      hasInclusionConflict: true,
+      amount: 100_000_000,
+      fee: 50_000_000
+    }
+    vi.mocked(admApi.getTransaction).mockResolvedValueOnce(conflictingTransaction as any)
+    vi.mocked(admApi.decodeTransaction).mockReturnValueOnce(conflictingTransaction as any)
+
+    useAdmTransactionQuery('conflicting-adm-tx')
+    const conflictingQuery = useQueryMock.mock.calls[0]?.[0]
+
+    await expect(conflictingQuery.queryFn()).resolves.toMatchObject({
+      status: TransactionStatus.INVALID,
       amount: 1,
       fee: 0.5
     })

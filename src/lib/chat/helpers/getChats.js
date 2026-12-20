@@ -1,5 +1,7 @@
 import * as admApi from '@/lib/adamant-api'
 
+export const MAX_GET_CHATS_PAGES = 50
+
 /**
  * Retrieve the chat messages for the current account.
  * @param {number} startHeight
@@ -10,11 +12,17 @@ import * as admApi from '@/lib/adamant-api'
 export function getChats(startHeight = 0, startOffset = 0, recursive = true) {
   let allTransactions = []
   let lastMessageHeight = 0
+  const seenIds = new Set()
 
-  function loadMessages(height = 0, offset = 0) {
+  function loadMessages(height = 0, offset = 0, page = 0) {
+    if (page >= MAX_GET_CHATS_PAGES) {
+      return Promise.resolve({ transactions: allTransactions, nodeTimestamp: undefined })
+    }
+
     return admApi.getChats(height, offset, 'asc').then((result) => {
       const { transactions, nodeTimestamp } = result
-      const length = transactions.length
+      const safeTransactions = Array.isArray(transactions) ? transactions : []
+      const length = safeTransactions.length
       const fetchedCount = result.fetchedCount ?? length
 
       // if no more messages
@@ -22,21 +30,33 @@ export function getChats(startHeight = 0, startOffset = 0, recursive = true) {
         return { transactions: allTransactions, nodeTimestamp }
       }
 
-      allTransactions = [...allTransactions, ...transactions]
+      const freshTransactions = safeTransactions.filter((tx) => {
+        if (!tx?.id) return true
+        if (seenIds.has(tx.id)) return false
+        seenIds.add(tx.id)
+        return true
+      })
+
+      // Stop if a malicious node repeats already-seen transactions without advancing
+      if (length > 0 && freshTransactions.length === 0) {
+        return { transactions: allTransactions, nodeTimestamp }
+      }
+
+      allTransactions = [...allTransactions, ...freshTransactions]
 
       // Advance past hidden protocol messages as well, otherwise polling asks for them again.
-      lastMessageHeight = result.lastProcessedHeight ?? transactions[length - 1]?.height ?? 0
+      lastMessageHeight = result.lastProcessedHeight ?? safeTransactions[length - 1]?.height ?? 0
 
       // recursive
-      if (recursive) {
-        return loadMessages(height, offset + fetchedCount)
+      if (recursive && page + 1 < MAX_GET_CHATS_PAGES) {
+        return loadMessages(height, offset + fetchedCount, page + 1)
       } else {
         return { transactions: allTransactions, nodeTimestamp }
       }
     })
   }
 
-  return loadMessages(startHeight, startOffset).then(({ transactions, nodeTimestamp }) => ({
+  return loadMessages(startHeight, startOffset, 0).then(({ transactions, nodeTimestamp }) => ({
     messages: transactions,
     lastMessageHeight: lastMessageHeight,
     nodeTimestamp

@@ -39,8 +39,9 @@ export default {
         ...tx,
         direction: isStringEqualCI(tx.recipientId, address) ? 'to' : 'from',
         partner: isStringEqualCI(tx.recipientId, address) ? tx.senderId : tx.recipientId,
-        status:
-          tx.confirmations >= 1
+        status: tx.hasInclusionConflict
+          ? 'INVALID'
+          : tx.isInclusionCorroborated === true && tx.confirmations >= 1
             ? 'CONFIRMED'
             : tx.status && tx.status !== 'CONFIRMED'
               ? tx.status

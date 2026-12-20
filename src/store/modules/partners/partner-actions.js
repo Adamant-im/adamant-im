@@ -78,8 +78,8 @@ export default {
     const key = `${crypto}:address`.toLowerCase()
     return admApi.getStored(key, payload.partner, MAXIMUM_ADDRESSES).then(
       (txs) => {
-        if (txs.length > 0) {
-          const addresses = parseCryptoAddressesKVStxs(txs)
+        if (Array.isArray(txs) && txs.length > 0) {
+          const addresses = parseCryptoAddressesKVStxs(txs, crypto)
           if (addresses) {
             // Some address(es) is stored
             context.commit('address', { ...payload, crypto, address: addresses.mainAddress })
@@ -135,7 +135,7 @@ export default {
     if (Date.now() - lastUpdate < UPDATE_TIMEOUT) return
 
     return admApi
-      .getStored(CONTACT_LIST_KEY)
+      .getStored(CONTACT_LIST_KEY, undefined, 1, { requireEncrypted: true })
       .then((cl) => context.commit('contactList', cl))
       .catch((err) => logger.log('partner-actions', 'warn', 'Failed to fetch contact list', err))
   },

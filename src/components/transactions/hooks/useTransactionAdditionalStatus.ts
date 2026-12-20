@@ -9,6 +9,7 @@ import {
 
 type TransactionWithAdditionalStatus = {
   status?: string
+  timestamp?: number
   instantlock?: boolean
   instantlock_internal?: boolean
   instantsend?: boolean
@@ -25,12 +26,14 @@ export function useTransactionAdditionalStatus(
       return TransactionAdditionalStatus.NONE
     }
 
+    const hasCorroboratedInstantLock =
+      Boolean(currentTransaction.timestamp) &&
+      Boolean(currentTransaction.instantlock || currentTransaction.instantlock_internal)
+
     if (
       unref(crypto) === Cryptos.DASH &&
       currentTransaction.status === TransactionStatus.REGISTERED &&
-      (currentTransaction.instantsend ||
-        currentTransaction.instantlock ||
-        currentTransaction.instantlock_internal)
+      (currentTransaction.instantsend || hasCorroboratedInstantLock)
     ) {
       return TransactionAdditionalStatus.INSTANT_SEND
     }

@@ -1330,7 +1330,8 @@ describe('Store: chat.js', () => {
           isInitialChatListEmpty: false,
           noActiveNodesDialog: undefined,
           newChats: {},
-          chatsActualUntil: 0
+          chatsActualUntil: 0,
+          pendingMessages: {}
         })
       })
     })
@@ -1792,7 +1793,7 @@ describe('Store: chat.js', () => {
                 id: 'direct-adm-id',
                 hash: 'direct-adm-id',
                 type: 'ADM',
-                status: TS.CONFIRMED,
+                status: TS.REGISTERED,
                 senderId: 'U222222',
                 recipientId: 'U123456',
                 message: ''

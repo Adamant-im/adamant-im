@@ -61,6 +61,37 @@ function signTransaction(transaction, timeDelta) {
   return transaction
 }
 
+const MAX_CHATROOM_RECURSIVE_PAGES = 20
+
+/**
+ * Clears and zeroes in-memory account key material so nothing can sign or decrypt after logout
+ * or a failed login attempt.
+ */
+export function lock() {
+  if (myKeypair?.privateKey && ArrayBuffer.isView(myKeypair.privateKey)) {
+    new Uint8Array(
+      myKeypair.privateKey.buffer,
+      myKeypair.privateKey.byteOffset,
+      myKeypair.privateKey.byteLength
+    ).fill(0)
+  }
+
+  if (myKeypair?.publicKey && ArrayBuffer.isView(myKeypair.publicKey)) {
+    new Uint8Array(
+      myKeypair.publicKey.buffer,
+      myKeypair.publicKey.byteOffset,
+      myKeypair.publicKey.byteLength
+    ).fill(0)
+  }
+
+  myKeypair = {}
+  myAddress = null
+
+  Object.keys(pendingAddresses).forEach((key) => {
+    delete pendingAddresses[key]
+  })
+}
+
 export function unlock(passphrase) {
   const hash = utils.createPassphraseHash(passphrase)
   myKeypair = utils.makeKeypair(hash)
@@ -70,22 +101,50 @@ export function unlock(passphrase) {
 
 /**
  * Retrieves current account details, creating it if necessary.
+ * Rejects any node-returned address that does not match the locally derived ADM address.
  * @returns {Promise<any>}
  */
 export function getCurrentAccount() {
+  if (!isReady()) {
+    return Promise.reject(new Error('ADM API client is locked'))
+  }
+
+  const expectedAddress = myAddress
   const publicKey = myKeypair.publicKey.toString('hex')
+
+  const verifyAccountAddress = (account) => {
+    if (!account || typeof account !== 'object') {
+      throw new Error('Invalid account response from node')
+    }
+
+    if (
+      typeof account.address === 'string' &&
+      account.address.length > 0 &&
+      !isStringEqualCI(account.address, expectedAddress)
+    ) {
+      throw new Error(
+        `Node returned account address ${account.address}, expected locally derived ${expectedAddress}`
+      )
+    }
+
+    return {
+      ...account,
+      address: expectedAddress
+    }
+  }
 
   return client
     .get('/api/accounts', { publicKey })
     .then((response) => {
       if (response.success) {
-        return response.account
+        return verifyAccountAddress(response.account)
       } else if (response.error === 'Account not found') {
         // Create account if it does not yet exist
         return client.post('/api/accounts/new', { publicKey }).then((response) => {
           if (response.error) throw new Error(response.error)
-          response.account.isNew = true
-          return response.account
+          const verifiedAccount = verifyAccountAddress(response.account)
+          verifiedAccount.isNew = true
+          return verifiedAccount
         })
       }
 
@@ -100,11 +159,11 @@ export function getCurrentAccount() {
 }
 
 /**
- * Returns `true` if API client is unlocked and ready to process requests. *
+ * Returns `true` if API client is unlocked and ready to process requests.
  * @returns {Boolean}
  */
 export function isReady() {
-  return Boolean(myAddress && myKeypair)
+  return Boolean(myAddress && myKeypair?.publicKey && myKeypair?.privateKey)
 }
 
 /**
@@ -304,35 +363,83 @@ export function storeValue(key, value, encode = false) {
   })
 }
 
-function tryDecodeStoredValue(value) {
+function tryDecodeStoredValue(value, { requireEncrypted = false } = {}) {
+  if (value === null || value === undefined) {
+    return null
+  }
+
+  if (typeof value !== 'string') {
+    if (requireEncrypted) {
+      throw new Error('Expected encrypted KVS value')
+    }
+    return value
+  }
+
   let json
   try {
     json = JSON.parse(value)
   } catch {
+    if (requireEncrypted) {
+      throw new Error('Expected encrypted KVS JSON envelope')
+    }
     // Not a JSON => not an encoded value
     return value
   }
 
-  if (json.nonce) {
+  if (
+    json &&
+    typeof json === 'object' &&
+    typeof json.nonce === 'string' &&
+    typeof json.message === 'string'
+  ) {
     try {
       return utils.decodeValue(json.message, myKeypair.privateKey, json.nonce)
     } catch (e) {
-      logger.log('index.js', 'warn', 'Failed to parse encoded value', e)
+      // Never log JSON.parse error text, which can echo snippets of decrypted KVS data.
+      logger.log('index.js', 'warn', 'Failed to parse encoded value', e?.name || 'Error')
       throw e
     }
+  }
+
+  if (requireEncrypted) {
+    throw new Error('Rejected unencrypted KVS payload')
   }
 
   return json
 }
 
+function isVerifiedKvsTransaction(tx, ownerAddress, key) {
+  if (!tx || typeof tx !== 'object') return false
+  if (tx.type !== Transactions.STATE) return false
+  if (!tx.senderId || !isStringEqualCI(tx.senderId, ownerAddress)) return false
+  if (!tx.asset?.state || tx.asset.state.key !== key) return false
+  if (!isPublicKeyBoundToAddress(ownerAddress, tx.senderPublicKey)) return false
+
+  return utils.verifyTransaction(tx)
+}
+
 /**
- * Retrieves the stored value from the Adamant KVS or array of KVS transactions
+ * Verifies a transaction's Ed25519 signature and recomputed ID when signature fields are present.
+ * Returns `false` if a signature is present and invalid; returns `true` when verified or when
+ * the endpoint projection omits `signature` (e.g. `/api/chatrooms/{address}`).
+ */
+export function isTransactionSignatureValidOrAbsent(transaction) {
+  if (!transaction || typeof transaction !== 'object') return false
+  if (transaction.signature === undefined || transaction.signature === null) return true
+
+  return utils.verifyTransaction(transaction)
+}
+
+/**
+ * Retrieves the stored value from the Adamant KVS or array of KVS transactions.
+ * Every KVS transaction is authenticated locally via Ed25519 signature, tx ID, sender, and key.
  * @param {string} key key in the KVS
  * @param {string=} ownerAddress ADM address of the value owner
- * @param {number} records if > 1, returns array of KVS transactions
+ * @param {number} records if > 1, returns array of verified KVS transactions
+ * @param {{ requireEncrypted?: boolean }} [options]
  * @returns {Promise<any>}
  */
-export function getStored(key, ownerAddress, records = 1) {
+export function getStored(key, ownerAddress, records = 1, { requireEncrypted = false } = {}) {
   if (!ownerAddress) {
     ownerAddress = myAddress
   }
@@ -346,14 +453,17 @@ export function getStored(key, ownerAddress, records = 1) {
 
   return client.get('/api/states/get', params).then((response) => {
     if (response.success && Array.isArray(response.transactions)) {
+      const verifiedTransactions = response.transactions
+        .filter((tx) => isVerifiedKvsTransaction(tx, ownerAddress, key))
+        .sort((a, b) => (Number(b.timestamp) || 0) - (Number(a.timestamp) || 0))
+
       if (records > 1) {
-        // Return all records
-        // It may be an empty array; f. e., in case of no crypto addresses stored for a currency
-        return response.transactions
+        // Return only cryptographically verified KVS transactions
+        return verifiedTransactions
       } else {
-        const tx = response.transactions[0]
+        const tx = verifiedTransactions[0]
         const storedValue = tx && tx.asset && tx.asset.state && tx.asset.state.value
-        return tryDecodeStoredValue(storedValue)
+        return tryDecodeStoredValue(storedValue, { requireEncrypted })
       }
     }
 
@@ -451,7 +561,7 @@ export function storeCryptoAddress(crypto, address) {
       }
       // It may be empty array: no addresses stored yet for this crypto
       if (stored) {
-        stored = parseCryptoAddressesKVStxs(stored)
+        stored = parseCryptoAddressesKVStxs(stored, crypto)
       }
       return stored && stored.mainAddress
         ? true
@@ -497,16 +607,78 @@ export function getTransactions(options = {}) {
     query.orderBy = options.orderBy
   }
 
-  return client.get('/api/transactions', query)
+  return client.get('/api/transactions', query).then((response) => {
+    if (response && Array.isArray(response.transactions)) {
+      return {
+        ...response,
+        transactions: response.transactions.filter((tx) => isTransactionSignatureValidOrAbsent(tx))
+      }
+    }
+
+    return response
+  })
+}
+
+function doTransactionsAgreeOnCanonicalFields(primary, secondary) {
+  if (!primary || !secondary) return false
+
+  return (
+    String(primary.id) === String(secondary.id) &&
+    Number(primary.type) === Number(secondary.type) &&
+    Number(primary.amount) === Number(secondary.amount) &&
+    Number(primary.timestamp) === Number(secondary.timestamp) &&
+    isStringEqualCI(primary.senderId || '', secondary.senderId || '') &&
+    isStringEqualCI(primary.recipientId || '', secondary.recipientId || '')
+  )
 }
 
 /**
  * Returns transaction with the specified ID.
+ * Rejects any signed transaction whose Ed25519 signature or recomputed ID is invalid,
+ * and annotates independent multi-node inclusion corroboration when another node is reachable.
  * @param {string} id transaction ID
  * @param {number} returnAsset 1 - Populate `asset` property; 0 - Leave `asset` empty
- * @returns {Promise<{id: string, height: number, amount: number}>}
+ * @returns {Promise<{id: string, height: number, amount: number, isInclusionCorroborated?: boolean, hasInclusionConflict?: boolean} | null>}
  */
 export function getTransaction(id, returnAsset = 0) {
+  if (typeof client.getTransactionWithCorroboration === 'function') {
+    return client
+      .getTransactionWithCorroboration(id, returnAsset)
+      .then(({ transaction: tx, corroboratedTransaction: secondTx }) => {
+        if (!tx) return null
+        if (!isTransactionSignatureValidOrAbsent(tx)) {
+          logger.error('adamant-api', 'Rejected transaction with invalid signature or ID', {
+            id: tx.id
+          })
+          return null
+        }
+
+        const primaryConfirmed = Number(tx.confirmations) >= 1 && Number(tx.height) > 0
+        let isInclusionCorroborated = false
+        let hasInclusionConflict = false
+
+        if (secondTx) {
+          if (!isTransactionSignatureValidOrAbsent(secondTx)) {
+            hasInclusionConflict = true
+          } else if (!doTransactionsAgreeOnCanonicalFields(tx, secondTx)) {
+            hasInclusionConflict = true
+          } else if (
+            primaryConfirmed &&
+            Number(secondTx.confirmations) >= 1 &&
+            Number(secondTx.height) > 0
+          ) {
+            isInclusionCorroborated = true
+          }
+        }
+
+        return {
+          ...tx,
+          isInclusionCorroborated,
+          hasInclusionConflict
+        }
+      })
+  }
+
   const query = { id, returnAsset }
   return client
     .get('/api/transactions/get', query)
@@ -514,7 +686,22 @@ export function getTransaction(id, returnAsset = 0) {
       if (response.success) return response
       return client.get('/api/transactions/unconfirmed/get', query)
     })
-    .then((response) => response.transaction || null)
+    .then((response) => {
+      const tx = response.transaction || null
+      if (!tx) return null
+      if (!isTransactionSignatureValidOrAbsent(tx)) {
+        logger.error('adamant-api', 'Rejected transaction with invalid signature or ID', {
+          id: tx.id
+        })
+        return null
+      }
+
+      return {
+        ...tx,
+        isInclusionCorroborated: false,
+        hasInclusionConflict: false
+      }
+    })
 }
 
 /**
@@ -545,6 +732,13 @@ export function getChats(from = 0, offset = 0, orderBy = 'desc') {
     const lastProcessedHeight = transactions[transactions.length - 1]?.height || 0
 
     const promises = transactions.filter(isChatTransactionVisible).map((transaction) => {
+      if (!isTransactionSignatureValidOrAbsent(transaction)) {
+        logger.error('adamant-api', 'Dropped transaction with invalid signature or ID', {
+          id: transaction.id
+        })
+        return Promise.resolve(null)
+      }
+
       if (transaction.type === Transactions.SEND) {
         return Promise.resolve(transaction)
       }
@@ -575,9 +769,13 @@ export function getChats(from = 0, offset = 0, orderBy = 'desc') {
           )
           return null
         })
-        .catch((err) =>
-          logger.log('index.js', 'warn', 'Failed to parse chat message', { transaction, err })
-        )
+        .catch((err) => {
+          logger.log('index.js', 'warn', 'Failed to parse chat message', {
+            id: transaction?.id,
+            err: err?.name || 'Error'
+          })
+          return null
+        })
     })
 
     return Promise.all(promises).then((decoded) => ({
@@ -598,44 +796,57 @@ export function getChats(from = 0, offset = 0, orderBy = 'desc') {
  * @returns {{senderId: string, asset: object, message: any, isI18n: boolean}}
  */
 export function decodeChat(transaction, key) {
-  const chat = transaction.asset.chat
+  // Never trust any node-supplied top-level `message` or `i18n` fields on a type 8 transaction.
+  // Only authenticated NaCl plaintext may populate the decoded message.
+  const decoded = { ...transaction }
+  delete decoded.message
+  delete decoded.i18n
+
+  const chat = decoded.asset?.chat
+  if (!chat || typeof chat !== 'object') {
+    throw new Error(`Missing chat asset for transaction ${decoded.id}`)
+  }
 
   // The user may not have a public key, so the message cannot be decoded.
   // Display a special message instead.
   if (!key) {
-    transaction.message = 'chats.unable_to_retrieve_no_public_key'
-    transaction.i18n = true
+    decoded.message = 'chats.unable_to_retrieve_no_public_key'
+    decoded.i18n = true
     logger.log(
       'index.js',
       'warn',
       "Error while retrieving a message (no partner's public key) for Tx",
-      transaction
+      decoded.id
     )
 
-    return transaction
+    return decoded
   }
 
-  const message = utils.decodeMessage(chat.message, key, myKeypair.privateKey, chat.own_message)
+  const message = utils.decodeMessage(chat.message, key, myKeypair.privateKey, chat.own_message, {
+    nullOnFailure: true
+  })
 
-  if (!message) return transaction
+  if (message === null) {
+    throw new Error(`Failed to authenticate chat message for transaction ${decoded.id}`)
+  }
 
   if (chat.type === MessageType.RICH_CONTENT_MESSAGE) {
     // So-called rich-text messages of type 2 are actually JSON objects
-    transaction.message = JSON.parse(message)
+    decoded.message = JSON.parse(message)
   } else {
     // Text message may actually be an internationalizable auto-generated message (we used to have those
     // at the beginning)
-    const i18nMsg = getI18nMessage(message, transaction.senderId)
+    const i18nMsg = getI18nMessage(message, decoded.senderId)
     if (i18nMsg) {
       // Yeap, that's a i18n one
-      transaction.message = i18nMsg
-      transaction.i18n = true
+      decoded.message = i18nMsg
+      decoded.i18n = true
     } else {
-      transaction.message = message
+      decoded.message = message
     }
   }
 
-  return transaction
+  return decoded
 }
 
 /**
@@ -674,6 +885,10 @@ export function getVerifiedCounterpartyPublicKey(transaction, address) {
  * @param address ADM address of the current user account
  */
 export function decodeTransaction(transaction, address) {
+  if (!isTransactionSignatureValidOrAbsent(transaction)) {
+    throw new Error(`Invalid transaction signature or ID for tx ${transaction?.id}`)
+  }
+
   if (transaction.type === 0) {
     // ADM transfer transaction doesn't have `asset` property, nothing to decode
     return transaction
@@ -716,10 +931,14 @@ export function loginOrRegister(passphrase) {
   try {
     unlock(passphrase)
   } catch (e) {
+    lock()
     return Promise.reject(e)
   }
 
-  return getCurrentAccount()
+  return getCurrentAccount().catch((err) => {
+    lock()
+    throw err
+  })
 }
 
 /**
@@ -737,23 +956,44 @@ export function loginViaPassword(password, store) {
 
   return encryptPassword(password, descriptor)
     .then((encryptedPassword) => {
-      store.commit('setPassword', encryptedPassword)
-
-      return restoreState(store)
+      // Decrypt and restore IDB state before committing the password hash to the store.
+      return restoreState(store, encryptedPassword).then(() => encryptedPassword)
     })
-    .then(() => {
-      const passphrase = Base64.decode(store.state.passphrase)
+    .then((encryptedPassword) => {
+      const passphrase = Base64.decode(store.state.passphrase || '')
 
       try {
         unlock(passphrase)
       } catch (e) {
+        lock()
         return Promise.reject(e)
       }
 
-      return getCurrentAccount().then((account) => ({
-        ...account,
-        passphrase
-      }))
+      store.commit('setPassword', encryptedPassword)
+
+      return getCurrentAccount()
+        .then((account) => ({
+          ...account,
+          passphrase
+        }))
+        .catch((err) => {
+          const isOfflineOrUnavailable =
+            err?.name === 'AllNodesOfflineError' ||
+            err?.name === 'AllNodesDisabledError' ||
+            err?.name === 'NodeOfflineError' ||
+            (typeof navigator !== 'undefined' && navigator.onLine === false)
+
+          if (isOfflineOrUnavailable && isReady()) {
+            if (err && typeof err === 'object') {
+              err.idbUnlocked = true
+            }
+            throw err
+          }
+
+          lock()
+          store.commit('resetPassword')
+          throw err
+        })
     })
 }
 
@@ -772,7 +1012,7 @@ export async function getChatRooms(address, params) {
     offset: 0
   }
 
-  const { count, chats } = await client.get(`/api/chatrooms/${address}`, {
+  const { count, chats } = await client.get(`/api/chatrooms/${encodeURIComponent(address)}`, {
     ...defaultParams,
     ...params
   })
@@ -783,16 +1023,23 @@ export async function getChatRooms(address, params) {
       return []
     }
 
-    const partner =
-      chat.lastTransaction.senderId === address
-        ? {
-            publicKey: chat.lastTransaction.recipientPublicKey,
-            address: chat.lastTransaction.recipientId
-          }
-        : {
-            publicKey: chat.lastTransaction.senderPublicKey,
-            address: chat.lastTransaction.senderId
-          }
+    if (!isTransactionSignatureValidOrAbsent(chat.lastTransaction)) {
+      logger.error('adamant-api', 'Dropped chatroom message with invalid signature or ID', {
+        id: chat.lastTransaction?.id
+      })
+      return []
+    }
+
+    const isOutgoing = isStringEqualCI(chat.lastTransaction.senderId, address)
+    const partner = isOutgoing
+      ? {
+          publicKey: chat.lastTransaction.recipientPublicKey,
+          address: chat.lastTransaction.recipientId
+        }
+      : {
+          publicKey: chat.lastTransaction.senderPublicKey,
+          address: chat.lastTransaction.senderId
+        }
 
     // Bulk chatroom responses are the main source of public keys in the app, so the binding
     // check belongs here as much as in `getPublicKey`.
@@ -809,7 +1056,10 @@ export async function getChatRooms(address, params) {
 
       return [decodeChat(chat.lastTransaction, partner.publicKey)]
     } catch (err) {
-      logger.log('index.js', 'warn', 'Failed to parse chat message', { chat, err })
+      logger.log('index.js', 'warn', 'Failed to parse chat message', {
+        id: chat.lastTransaction?.id,
+        err: err?.name || 'Error'
+      })
       return []
     }
   })
@@ -852,16 +1102,21 @@ export async function getChatRoomMessages(address1, address2, paramsArg, recursi
   let allDecodedMessages = []
   let lastOffset = params.offset
   const limit = params.limit
+  const seenIds = new Set()
+  let pagesLoaded = 0
 
   const loadMessages = async (offset) => {
-    const { participants, messages } = await client.get(`/api/chatrooms/${address1}/${address2}`, {
-      ...params,
-      offset,
-      limit
-    })
-    lastOffset += messages.length
+    const { participants, messages } = await client.get(
+      `/api/chatrooms/${encodeURIComponent(address1)}/${encodeURIComponent(address2)}`,
+      {
+        ...params,
+        offset,
+        limit
+      }
+    )
+    pagesLoaded++
 
-    if (messages.length === 0) {
+    if (!Array.isArray(messages) || messages.length === 0) {
       return {
         participants,
         messages: allDecodedMessages,
@@ -869,14 +1124,37 @@ export async function getChatRoomMessages(address1, address2, paramsArg, recursi
       }
     }
 
+    lastOffset += messages.length
+    let addedUniqueIds = 0
+
     const decodedMessages = messages.flatMap((message) => {
+      if (!message || typeof message !== 'object') {
+        return []
+      }
+
+      if (message.id !== undefined) {
+        const idKey = String(message.id)
+        if (seenIds.has(idKey)) {
+          return []
+        }
+        seenIds.add(idKey)
+        addedUniqueIds++
+      }
+
       if (!isChatTransactionVisible(message)) {
         return []
       }
 
-      const counterpartyId = message.senderId === address1 ? message.recipientId : message.senderId
-      const publicKey =
-        message.senderId === address1 ? message.recipientPublicKey : message.senderPublicKey
+      if (!isTransactionSignatureValidOrAbsent(message)) {
+        logger.error('adamant-api', 'Dropped chatroom message with invalid signature or ID', {
+          id: message.id
+        })
+        return []
+      }
+
+      const isOutgoing = isStringEqualCI(message.senderId, address1)
+      const counterpartyId = isOutgoing ? message.recipientId : message.senderId
+      const publicKey = isOutgoing ? message.recipientPublicKey : message.senderPublicKey
 
       if (publicKey && !isPublicKeyBoundToAddress(counterpartyId, publicKey)) {
         logger.error(
@@ -898,15 +1176,18 @@ export async function getChatRoomMessages(address1, address2, paramsArg, recursi
 
         return [decodeChat(message, publicKey)]
       } catch (err) {
-        logger.log('index.js', 'warn', 'Failed to parse chat message', { message, err })
+        logger.log('index.js', 'warn', 'Failed to parse chat message', {
+          id: message?.id,
+          err: err?.name || 'Error'
+        })
         return []
       }
     })
     allDecodedMessages = [...allDecodedMessages, ...decodedMessages]
 
-    if (recursive) {
+    if (recursive && pagesLoaded < MAX_CHATROOM_RECURSIVE_PAGES && addedUniqueIds > 0) {
       const countMessages = allDecodedMessages.reduce((acc, curr) => {
-        if (typeof curr.message === 'object' && curr.message.reactto_id) {
+        if (curr.message && typeof curr.message === 'object' && curr.message.reactto_id) {
           return acc
         }
 

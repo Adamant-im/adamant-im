@@ -3,7 +3,11 @@
     <v-list :class="classes.list" density="compact">
       <v-list-item :class="classes.listItem">
         <v-list-item-title :class="classes.address">
-          <a :href="getExplorerDelegateUrl(delegate.address)" target="_blank" rel="noopener">
+          <a
+            :href="getExplorerDelegateUrl(delegate.address)"
+            target="_blank"
+            rel="noopener noreferrer"
+          >
             {{ delegate.address }}
           </a>
         </v-list-item-title>

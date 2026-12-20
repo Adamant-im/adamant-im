@@ -28,5 +28,17 @@ export const actions: ActionTree<BotCommandsState, RootState> = {
         }
       }
     }
+  },
+  afterLogin: {
+    root: true,
+    handler({ commit }) {
+      commit('reset')
+    }
+  },
+  reset: {
+    root: true,
+    handler({ commit }) {
+      commit('reset')
+    }
   }
 }

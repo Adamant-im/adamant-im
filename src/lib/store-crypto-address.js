@@ -3,6 +3,7 @@ import store from '@/store'
 import { Cryptos, isErc20 } from './constants'
 import { vueBus } from '@/lib/vueBus'
 import { uniqueCaseInsensitiveArray, isStringEqualCI } from '@/lib/textHelpers'
+import validateAddress from './validateAddress'
 
 let queue = {}
 let stored = []
@@ -34,16 +35,23 @@ export function flushCryptoAddresses() {
 }
 
 /**
- * Parses KVS transactions for crypto addresses
+ * Parses KVS transactions for crypto addresses.
+ * Rejects entries whose value is not a valid address for `crypto` when specified.
+ * @param {Array} txs verified KVS transactions
+ * @param {string} [crypto] target crypto symbol
  * @returns object for stored addresses
  */
-export function parseCryptoAddressesKVStxs(txs) {
+export function parseCryptoAddressesKVStxs(txs, crypto) {
   if (!Array.isArray(txs) || txs.length === 0) return null
 
   const storedAddresses = uniqueCaseInsensitiveArray(
     txs
       .map((tx) => tx?.asset?.state?.value)
-      .filter((value) => typeof value === 'string' && value.length > 0)
+      .filter((value) => {
+        if (typeof value !== 'string' || value.length === 0) return false
+        if (crypto && !validateAddress(crypto, value)) return false
+        return true
+      })
   )
 
   if (storedAddresses.length === 0) return null
@@ -80,7 +88,7 @@ export function validateStoredCryptoAddresses() {
         admApi.getStored(key, store.state.address, 20).then((txs) => {
           // It may be empty array: no addresses stored yet for this crypto
           if (txs) {
-            let validateInfo = parseCryptoAddressesKVStxs(txs)
+            let validateInfo = parseCryptoAddressesKVStxs(txs, crypto)
 
             if (validateInfo) {
               // Some address(es) is stored

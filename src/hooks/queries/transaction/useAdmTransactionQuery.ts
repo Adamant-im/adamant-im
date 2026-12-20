@@ -14,8 +14,11 @@ const fetchTransaction = async (transactionId: string, currentUserAdmAddress: st
   if (!rawTransaction.id) throw new Error('Invalid transaction response: missing ID')
 
   const transaction = decodeTransaction(rawTransaction, currentUserAdmAddress)
-  const status =
-    transaction.confirmations >= 1 ? TransactionStatus.CONFIRMED : TransactionStatus.REGISTERED
+  const status = transaction.hasInclusionConflict
+    ? TransactionStatus.INVALID
+    : transaction.isInclusionCorroborated === true && transaction.confirmations >= 1
+      ? TransactionStatus.CONFIRMED
+      : TransactionStatus.REGISTERED
 
   return {
     ...transaction,
