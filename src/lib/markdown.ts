@@ -13,20 +13,41 @@ export const LINE_BREAK_SYMBOL = '↵'
 const LINE_BREAK_VISUAL = `${LINE_BREAK_SYMBOL} `
 
 /**
- * Whether `href` is a `mailto:` address with a dotted domain: one `@`, a non-empty local part,
- * no whitespace, and no empty domain label. Plain string checks run in linear time. The old
- * `/^(mailto):[^@]+@[^@]+\.[^@]+$/i` let both domain quantifiers take dots, which backtracked
- * quadratically on dot-heavy targets (#1053).
+ * Whether `href` is a `mailto:` address with a dotted domain: one `@` in the recipient part,
+ * a non-empty local part, no whitespace or ASCII control characters, and no empty domain label.
+ * A second `@` anywhere (including query/fragment) is still rejected so extra recipients or
+ * hidden headers fall back to displaying the raw URL. Plain string checks run in linear time
+ * and constant extra space. The old `/^(mailto):[^@]+@[^@]+\.[^@]+$/i` let both domain
+ * quantifiers take dots, which backtracked quadratically on dot-heavy targets (#1053).
  */
 export function isMailtoAddress(href: string): boolean {
   if (href.slice(0, 7).toLowerCase() !== 'mailto:') return false
 
-  const address = href.slice(7)
-  const at = address.indexOf('@')
-  if (at <= 0 || address.includes('@', at + 1) || /\s/.test(address)) return false
+  const rest = href.slice(7)
+  if (/\s/.test(rest)) return false
 
-  const labels = address.slice(at + 1).split('.')
-  return labels.length > 1 && labels.every((label) => label.length > 0)
+  for (let i = 0; i < rest.length; i++) {
+    const code = rest.charCodeAt(i)
+    if (code <= 0x1f || code === 0x7f) return false
+  }
+
+  const at = rest.indexOf('@')
+  if (at <= 0 || rest.includes('@', at + 1)) return false
+
+  const queryIndex = rest.indexOf('?')
+  const fragmentIndex = rest.indexOf('#')
+  let addressEnd = rest.length
+  if (queryIndex !== -1 && queryIndex < addressEnd) addressEnd = queryIndex
+  if (fragmentIndex !== -1 && fragmentIndex < addressEnd) addressEnd = fragmentIndex
+  if (at >= addressEnd) return false
+
+  const domain = rest.slice(at + 1, addressEnd)
+  return (
+    domain.includes('.') &&
+    !domain.startsWith('.') &&
+    !domain.endsWith('.') &&
+    !domain.includes('..')
+  )
 }
 
 /**

@@ -15,7 +15,9 @@ describe('isMailtoAddress', () => {
     for (const href of [
       'mailto:alice@example.com',
       'MAILTO:alice.smith+tag@mail.example.co.uk',
-      'mailto:alice@example.com?subject=Hi%20there&body=x'
+      'mailto:alice@example.com?subject=Hi%20there&body=x',
+      'mailto:alice@example.com?subject=Hi.',
+      'mailto:alice@example.com#section.1'
     ]) {
       expect(isMailtoAddress(href), href).toBe(true)
     }
@@ -24,12 +26,21 @@ describe('isMailtoAddress', () => {
   it('rejects targets that are not a mailto address with a dotted domain', () => {
     for (const href of [
       'mailto:alice@localhost',
+      'mailto:alice@localhost?subject=a.b',
+      'mailto:alice@localhost#a.b',
       'mailto:@example.com',
       'mailto:alice@@example.com',
+      'mailto:?subject=a@b.c',
+      'mailto:#a@b.c',
+      'mailto:alice?subject=a@b.c',
+      'mailto:alice@example.com?bcc=evil@attacker.com',
       'mailto:alice@example..com',
       'mailto:alice@.example.com',
       'mailto:alice@example.com.',
       'mailto:al ice@example.com',
+      'mailto:alice\u0000@example.com',
+      'mailto:alice@example.com\u0000',
+      'mailto:alice@example.com\u007f',
       'https://example.com',
       'alice@example.com'
     ]) {
@@ -42,7 +53,8 @@ describe('isMailtoAddress', () => {
     for (const href of [
       `mailto:a@${'.'.repeat(100_000)}@b`,
       `mailto:a@b${'.b'.repeat(50_000)}@`,
-      `mailto:a@${'.'.repeat(100_000)}`
+      `mailto:a@${'.'.repeat(100_000)}`,
+      `mailto:a@${'b.'.repeat(50_000)}c`
     ]) {
       const started = performance.now()
       isMailtoAddress(href)
@@ -50,9 +62,12 @@ describe('isMailtoAddress', () => {
     }
   })
 
-  it('still renders email links and a crafted target without stalling', () => {
+  it('still renders email links and falls back to the raw URL for non-address mailto targets', () => {
     expect(renderMarkdown('[mail me](mailto:alice@example.com)')).toContain(
       '<a href="mailto:alice@example.com">mail me</a>'
+    )
+    expect(renderMarkdown('[support@adamant.im](mailto:?subject=a@b.c)')).toContain(
+      '<a href="mailto:?subject=a@b.c" target="_blank" rel="noopener noreferrer">mailto:?subject=a@b.c</a>'
     )
 
     const started = performance.now()
