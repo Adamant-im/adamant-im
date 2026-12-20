@@ -13,11 +13,32 @@ let lastStatusUpdate = 0
 const STATUS_INTERVAL = 25000
 /** Interval for updating balances */
 let interval
+/** Timer for status polling cleanup */
+const statusTimers = new Map()
 
-const initTransaction = async (api, context, ethAddress, amount, nonce, increaseFee) => {
+const MAX_ERC20_GAS_PRICE_WEI = 5_000_000_000_000n // 5,000 Gwei
+const MAX_ERC20_GAS_LIMIT = 1_000_000n
+
+const initTransaction = async (
+  api,
+  context,
+  ethAddress,
+  amount,
+  nonce,
+  increaseFee,
+  { lockedGasPrice, lockedGasLimit } = {}
+) => {
   const contract = new EthContract(Erc20, context.state.contractAddress)
 
-  const gasPrice = BigInt(context.getters.finalGasPrice(increaseFee))
+  const gasPrice =
+    lockedGasPrice !== undefined && lockedGasPrice !== null
+      ? BigInt(lockedGasPrice)
+      : BigInt(context.getters.finalGasPrice(increaseFee))
+
+  if (gasPrice <= 0n || gasPrice > MAX_ERC20_GAS_PRICE_WEI) {
+    throw new RangeError(`ERC-20 gasPrice out of safe bounds: ${gasPrice.toString()}`)
+  }
+
   const amountWei = ethUtils.toWhole(amount, context.state.decimals)
 
   const transaction = {
@@ -27,6 +48,15 @@ const initTransaction = async (api, context, ethAddress, amount, nonce, increase
     gasPrice,
     nonce,
     data: contract.methods.transfer(ethAddress, amountWei).encodeABI()
+  }
+
+  if (lockedGasLimit !== undefined && lockedGasLimit !== null) {
+    const parsedGasLimit = BigInt(lockedGasLimit)
+    if (parsedGasLimit <= 0n || parsedGasLimit > MAX_ERC20_GAS_LIMIT) {
+      throw new RangeError(`ERC-20 gasLimit out of safe bounds: ${parsedGasLimit.toString()}`)
+    }
+    transaction.gasLimit = parsedGasLimit
+    return transaction
   }
 
   const tokenInfo = CryptosInfo[context.state.crypto]
@@ -42,8 +72,13 @@ const initTransaction = async (api, context, ethAddress, amount, nonce, increase
       estimatedGasLimit,
       reliabilityGasLimitPercent
     )
-    transaction.gasLimit = BigInt(reliableGasLimit.integerValue().toString())
-  } catch {
+    const computedGasLimit = BigInt(reliableGasLimit.integerValue().toString())
+    if (computedGasLimit <= 0n || computedGasLimit > MAX_ERC20_GAS_LIMIT) {
+      throw new RangeError(`Estimated ERC-20 gasLimit out of safe bounds: ${computedGasLimit}`)
+    }
+    transaction.gasLimit = computedGasLimit
+  } catch (err) {
+    if (err instanceof RangeError) throw err
     transaction.gasLimit = BigInt(tokenInfo.defaultGasLimit ?? ethInfo.defaultGasLimit)
   }
 
@@ -109,6 +144,10 @@ const createSpecificActions = (api) => ({
     root: true,
     handler() {
       clearTimeout(interval)
+      for (const timer of statusTimers.values()) {
+        clearTimeout(timer)
+      }
+      statusTimers.clear()
     }
   },
 
@@ -143,12 +182,16 @@ const createSpecificActions = (api) => ({
         )
         .then(() => {
           const delay = Math.max(0, STATUS_INTERVAL - Date.now() + lastStatusUpdate)
-          setTimeout(() => {
-            if (context.state.address) {
-              lastStatusUpdate = Date.now()
-              context.dispatch('updateStatus')
-            }
-          }, delay)
+          clearTimeout(statusTimers.get(coin))
+          statusTimers.set(
+            coin,
+            setTimeout(() => {
+              if (context.state.address) {
+                lastStatusUpdate = Date.now()
+                context.dispatch('updateStatus')
+              }
+            }, delay)
+          )
         })
     } catch (err) {
       logger.log('erc20-actions', 'warn', err)

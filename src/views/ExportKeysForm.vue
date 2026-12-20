@@ -5,8 +5,10 @@
         <v-text-field
           v-model="key.key"
           :readonly="true"
+          autocomplete="off"
+          spellcheck="false"
           class="a-input"
-          type="text"
+          :type="revealedKeys[key.crypto] ? 'text' : 'password'"
           variant="underlined"
           color="primary"
         >
@@ -16,6 +18,20 @@
             </span>
           </template>
           <template #append-inner>
+            <v-btn
+              :class="`${className}__field-action`"
+              @click="toggleKeyVisibility(key.crypto)"
+              icon
+              type="button"
+              :ripple="false"
+              :size="AUTH_FORM_TOGGLE_BUTTON_SIZE"
+              variant="plain"
+            >
+              <v-icon
+                :icon="revealedKeys[key.crypto] ? mdiEye : mdiEyeOff"
+                :size="AUTH_FORM_TOGGLE_ICON_SIZE"
+              />
+            </v-btn>
             <v-btn
               icon
               type="button"
@@ -32,6 +48,11 @@
             </v-btn>
           </template>
         </v-text-field>
+      </div>
+
+      <div :class="`${className}__shared-key-warning`">
+        Bitcoin, Dogecoin, and Dash wallets share a single underlying SHA-256(passphrase) private
+        key. Exposing any one of these keys compromises funds across all three networks.
       </div>
 
       <div :class="`${className}__copy-all-row`">
@@ -53,6 +74,8 @@
 
     <v-text-field
       v-model.trim="passphrase"
+      autocomplete="off"
+      spellcheck="false"
       class="a-input"
       variant="underlined"
       color="primary"
@@ -130,7 +153,7 @@ import { getAccount as getBtcAccount } from '@/lib/bitcoin/btc-base-api'
 import { Cryptos, CryptosInfo } from '@/lib/constants'
 import QrcodeCapture from '@/components/QrcodeCapture.vue'
 import QrcodeScannerDialog from '@/components/QrcodeScannerDialog.vue'
-import { ref, defineComponent } from 'vue'
+import { onBeforeUnmount, ref, defineComponent } from 'vue'
 import { useStore } from 'vuex'
 import { useI18n } from 'vue-i18n'
 import { mdiContentCopy, mdiDotsVertical, mdiEye, mdiEyeOff } from '@mdi/js'
@@ -165,13 +188,14 @@ export default defineComponent({
     const store = useStore()
     const { t } = useI18n()
     const keys = ref([])
+    const revealedKeys = ref({})
     const className = 'export-keys-form'
 
     const onDetectQrcode = (passphrase) => {
       onScanQrcode(passphrase)
     }
     const onDetectQrcodeError = (error) => {
-      this.cryptoAddress = ''
+      passphrase.value = ''
       store.dispatch('snackbar/show', {
         message: t('transfer.invalid_qr_code')
       })
@@ -183,6 +207,7 @@ export default defineComponent({
     }
     const revealKeys = () => {
       keys.value = []
+      revealedKeys.value = {}
 
       if (!validateMnemonic(passphrase.value, wordlist)) {
         store.dispatch('snackbar/show', {
@@ -223,11 +248,25 @@ export default defineComponent({
     const togglePassphraseVisibility = () => {
       showPassphrase.value = !showPassphrase.value
     }
+    const toggleKeyVisibility = (crypto) => {
+      revealedKeys.value = {
+        ...revealedKeys.value,
+        [crypto]: !revealedKeys.value[crypto]
+      }
+    }
+
+    onBeforeUnmount(() => {
+      passphrase.value = ''
+      keys.value = []
+      revealedKeys.value = {}
+      showPassphrase.value = false
+    })
 
     return {
       passphrase,
       showQrcodeScanner,
       keys,
+      revealedKeys,
       className,
       t,
       mdiContentCopy,
@@ -245,7 +284,8 @@ export default defineComponent({
       copyKey,
       copyAll,
       showPassphrase,
-      togglePassphraseVisibility
+      togglePassphraseVisibility,
+      toggleKeyVisibility
     }
   }
 })
@@ -284,6 +324,9 @@ export default defineComponent({
     @include textContent.a-content-explanatory-copy();
     margin-top: var(--a-export-keys-section-spacing);
     margin-bottom: var(--a-export-keys-section-spacing);
+  }
+  &__shared-key-warning {
+    @include textContent.a-content-explanatory-copy();
   }
   &__btn-copy {
     margin: 0;

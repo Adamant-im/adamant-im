@@ -14,7 +14,11 @@ import api from '@/lib/nodes/eth'
 import EthContract from 'web3-eth-contract'
 import { isErc20 } from '@/lib/constants'
 import Erc20 from '../erc20/erc20.abi.json'
+import { Base64 } from 'js-base64'
 import { logger } from '@/utils/devTools/logger'
+import { clearEthAccountSecrets, getEthPrivateKey } from './eth-key-vault'
+
+const ETH_SHARED_NONCE_LOCK_KEY = 'ETH'
 
 /** Interval between attempts to fetch the registered tx details */
 const CHUNK_SIZE = 25
@@ -330,6 +334,7 @@ export default function createActions(config) {
     reset: {
       root: true,
       handler(context) {
+        clearEthAccountSecrets(context.state.address)
         // Unpin the history session node so subsequent logins or wallet resets
         // start with a clean session rather than remaining pinned to an old node
         ethIndexer.resetHistorySession()
@@ -341,10 +346,11 @@ export default function createActions(config) {
     rehydrate: {
       root: true,
       handler(context) {
-        const passphrase = context.rootGetters.getPassPhrase
+        const encodedPassphrase = context.rootGetters.getPassPhrase
         const address = context.state.address
 
-        if (!address && passphrase) {
+        if (!address && encodedPassphrase) {
+          const passphrase = Base64.decode(encodedPassphrase)
           const account = utils.getAccountFromPassphrase(passphrase, api)
           context.commit('account', account)
           onInit(context)
@@ -354,7 +360,19 @@ export default function createActions(config) {
       }
     },
 
-    async sendTokens(context, { amount, admAddress, address, comments, increaseFee, replyToId }) {
+    async sendTokens(
+      context,
+      {
+        amount,
+        admAddress,
+        address,
+        comments,
+        increaseFee,
+        replyToId,
+        lockedGasPrice,
+        lockedGasLimit
+      }
+    ) {
       address = address.trim()
       const crypto = context.state.crypto
 
@@ -364,27 +382,40 @@ export default function createActions(config) {
       }
       await api.assertAnyNodeOnline()
 
-      // 2. Invalidate previous pending transaction if finalized
-      await invalidatePendingTransaction(context.state.crypto, (hashLocal) =>
+      // 2. Invalidate previous pending transactions (shared ETH nonce lock + per-token key)
+      await invalidatePendingTransaction(ETH_SHARED_NONCE_LOCK_KEY, (hashLocal) =>
         api.isTransactionFinalized(hashLocal)
       )
+      if (crypto !== ETH_SHARED_NONCE_LOCK_KEY) {
+        await invalidatePendingTransaction(crypto, (hashLocal) =>
+          api.isTransactionFinalized(hashLocal)
+        )
+      }
 
-      // 3. Ensure there is no pending transaction
+      // 3. Ensure there is no pending transaction on the shared ETH account nonce sequence
       const nonce = await api.getNonce(context.state.address)
-      await assertNoPendingTransaction(context.state.crypto, nonce)
+      await assertNoPendingTransaction(ETH_SHARED_NONCE_LOCK_KEY, nonce)
+      if (crypto !== ETH_SHARED_NONCE_LOCK_KEY) {
+        await assertNoPendingTransaction(crypto, nonce)
+      }
 
-      // 4. Sign transaction offline
+      // 4. Sign transaction offline using confirmed/locked fee parameters when supplied
       const unsignedTransaction = await initTransaction(
         api,
         context,
         address,
         amount,
         nonce,
-        increaseFee
+        increaseFee,
+        { lockedGasPrice, lockedGasLimit }
       )
+      const privateKey = getEthPrivateKey(context.state.address) || context.state.privateKey
+      if (!privateKey) {
+        throw new Error('Ethereum signing key is unavailable')
+      }
       const signedTransaction = await signTransaction(
         TransactionFactory.fromTxData(unsignedTransaction),
-        context.state.privateKey
+        privateKey
       )
 
       // 5. Send crypto transfer message to ADM blockchain (if ADM address provided)
@@ -406,7 +437,7 @@ export default function createActions(config) {
         }
       }
 
-      // 6. Save pending transaction
+      // 6. Save pending transaction under both the coin key and the shared ETH nonce lock
       const pendingTransaction = createPendingTransaction({
         hash: signedTransaction.transactionHash,
         senderId: context.state.address,
@@ -415,7 +446,10 @@ export default function createActions(config) {
         fee: utils.calculateFee(unsignedTransaction.gasLimit, unsignedTransaction.gasPrice),
         nonce: Number(unsignedTransaction.nonce) // convert BigInt to Number
       })
-      await PendingTxStore.save(context.state.crypto, pendingTransaction)
+      await PendingTxStore.save(crypto, pendingTransaction)
+      if (crypto !== ETH_SHARED_NONCE_LOCK_KEY) {
+        await PendingTxStore.save(ETH_SHARED_NONCE_LOCK_KEY, pendingTransaction)
+      }
       context.commit('transactions', [pendingTransaction])
 
       // 7. Send signed transaction to ETH blockchain

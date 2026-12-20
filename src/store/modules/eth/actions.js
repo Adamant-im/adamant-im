@@ -21,8 +21,30 @@ function storeEthAddress(context) {
   storeCryptoAddress(context.state.crypto, context.state.address)
 }
 
-const initTransaction = async (api, context, ethAddress, amount, nonce, increaseFee) => {
-  const gasPrice = BigInt(context.getters.finalGasPrice(increaseFee))
+/** Status update timer handle for cleanup on logout/stopInterval */
+let statusTimer
+
+/** Absolute defensive ceilings against malicious node fee manipulation */
+const MAX_ETH_GAS_PRICE_WEI = 5_000_000_000_000n // 5,000 Gwei
+const MAX_ETH_GAS_LIMIT = 1_000_000n
+
+const initTransaction = async (
+  api,
+  context,
+  ethAddress,
+  amount,
+  nonce,
+  increaseFee,
+  { lockedGasPrice, lockedGasLimit } = {}
+) => {
+  const gasPrice =
+    lockedGasPrice !== undefined && lockedGasPrice !== null
+      ? BigInt(lockedGasPrice)
+      : BigInt(context.getters.finalGasPrice(increaseFee))
+
+  if (gasPrice <= 0n || gasPrice > MAX_ETH_GAS_PRICE_WEI) {
+    throw new RangeError(`ETH gasPrice out of safe bounds: ${gasPrice.toString()}`)
+  }
 
   const transaction = {
     from: context.state.address,
@@ -30,6 +52,15 @@ const initTransaction = async (api, context, ethAddress, amount, nonce, increase
     value: BigInt(utils.toWei(amount)),
     gasPrice,
     nonce
+  }
+
+  if (lockedGasLimit !== undefined && lockedGasLimit !== null) {
+    const parsedGasLimit = BigInt(lockedGasLimit)
+    if (parsedGasLimit <= 0n || parsedGasLimit > MAX_ETH_GAS_LIMIT) {
+      throw new RangeError(`ETH gasLimit out of safe bounds: ${parsedGasLimit.toString()}`)
+    }
+    transaction.gasLimit = parsedGasLimit
+    return transaction
   }
 
   const ethInfo = CryptosInfo['ETH']
@@ -42,8 +73,13 @@ const initTransaction = async (api, context, ethAddress, amount, nonce, increase
       estimatedGasLimit,
       reliabilityGasLimitPercent
     )
-    transaction.gasLimit = BigInt(reliableGasLimit.integerValue().toString())
-  } catch {
+    const computedGasLimit = BigInt(reliableGasLimit.integerValue().toString())
+    if (computedGasLimit <= 0n || computedGasLimit > MAX_ETH_GAS_LIMIT) {
+      throw new RangeError(`Estimated ETH gasLimit out of safe bounds: ${computedGasLimit}`)
+    }
+    transaction.gasLimit = computedGasLimit
+  } catch (err) {
+    if (err instanceof RangeError) throw err
     transaction.gasLimit = BigInt(ethInfo.defaultGasLimit)
   }
 
@@ -108,6 +144,8 @@ const createSpecificActions = (api) => ({
     root: true,
     handler() {
       clearTimeout(interval)
+      clearTimeout(statusTimer)
+      statusTimer = undefined
     }
   },
 
@@ -137,9 +175,12 @@ const createSpecificActions = (api) => ({
     void api
       .useClient((client) => client().getGasPrice())
       .then((price) => {
-        context.commit('gasPrice', {
-          gasPrice: price.toString()
-        })
+        const parsed = BigInt(price)
+        if (parsed > 0n && parsed <= MAX_ETH_GAS_PRICE_WEI) {
+          context.commit('gasPrice', {
+            gasPrice: parsed.toString()
+          })
+        }
       })
       .catch((err) => logger.log(`actions`, 'warn', err))
 
@@ -152,7 +193,8 @@ const createSpecificActions = (api) => ({
       .catch((err) => logger.log('actions', 'warn', err))
 
     const delay = Math.max(0, STATUS_INTERVAL - Date.now() + lastStatusUpdate)
-    setTimeout(() => {
+    clearTimeout(statusTimer)
+    statusTimer = setTimeout(() => {
       if (context.state.address) {
         lastStatusUpdate = Date.now()
         context.dispatch('updateStatus')

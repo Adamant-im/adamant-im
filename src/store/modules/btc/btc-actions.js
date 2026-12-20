@@ -3,6 +3,7 @@ import baseActions from '../btc-base/btc-base-actions'
 import BtcApi from '../../../lib/bitcoin/bitcoin-api'
 import { btcIndexer } from '../../../lib/nodes'
 import { logger } from '@/utils/devTools/logger'
+import { MAX_BTC_FEE_RATE_SAT_PER_VBYTE } from './btc-getters'
 
 const TX_CHUNK_SIZE = 25
 
@@ -56,7 +57,12 @@ const customActions = (getApi) => ({
     // The estimated fee rate is also needed
     btcIndexer
       .getFeeRate()
-      .then((rate) => context.commit('feeRate', rate['2']))
+      .then((rate) => {
+        const feeRate = Number(rate?.['2'])
+        if (Number.isFinite(feeRate) && feeRate > 0) {
+          context.commit('feeRate', Math.min(feeRate, MAX_BTC_FEE_RATE_SAT_PER_VBYTE))
+        }
+      })
       .catch((err) => logger.log('btc-actions', 'warn', err))
 
     // Last block height

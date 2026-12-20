@@ -371,6 +371,8 @@ export default {
     showWarningOnPartnerAddressDialog: false,
     warningOnPartnerInfo: {},
     estimatedGasLimit: null,
+    estimateGasLimitSeq: 0,
+    confirmedFeeSnapshot: null,
 
     // Account exists check
     account: {
@@ -545,15 +547,25 @@ export default {
           ? 'transfer.confirm_message_with_name'
           : 'transfer.confirm_message'
 
+      const feeValue = this.confirmedFeeSnapshot?.fee ?? this.transferFee
+
       // The locale strings carry markup, so every interpolated value has to be escaped:
       // `recipientName` is a contact name that can originate from the network.
-      return this.$t(msgType, {
+      const baseMessage = this.$t(msgType, {
         amount: escapeHtml(BigNumber(this.amount).toFixed()),
         crypto: escapeHtml(this.currency),
         name: escapeHtml(this.recipientName ?? ''),
         address: escapeHtml(this.cryptoAddress ?? ''),
-        fee: escapeHtml(String(this.transferFee ?? ''))
+        fee: escapeHtml(String(feeValue ?? ''))
       })
+
+      if (this.confirmedFeeSnapshot?.highGasWarningGwei) {
+        return `${baseMessage}<br><br><b>Warning:</b> gas price is elevated (${escapeHtml(
+          this.confirmedFeeSnapshot.highGasWarningGwei
+        )} Gwei).`
+      }
+
+      return baseMessage
     },
     validationRules() {
       return {
@@ -587,6 +599,10 @@ export default {
           () =>
             isErc20(this.currency)
               ? this.ethBalance >= this.transferFee || this.$t('transfer.error_not_enough_eth_fee')
+              : true,
+          () =>
+            this.currency === Cryptos.BTC
+              ? Number(this.transferFee) > 0 || this.$t('transfer.error_unknown')
               : true
         ]
       }
@@ -723,6 +739,47 @@ export default {
       const abstract = validateForm.call(this)
 
       if (abstract === true) {
+        const snapshot = {
+          fee: this.transferFee,
+          lockedGasPrice: undefined,
+          lockedGasLimit: undefined,
+          highGasWarningGwei: null
+        }
+
+        if (isEthBased(this.currency)) {
+          const finalGasPriceGetter =
+            this.$store.getters[`${this.currency.toLowerCase()}/finalGasPrice`]
+          if (typeof finalGasPriceGetter === 'function') {
+            const lockedGasPrice = String(finalGasPriceGetter(this.increaseFee))
+            snapshot.lockedGasPrice = lockedGasPrice
+
+            const warningThresholdGwei =
+              CryptosInfo[this.currency]?.warningGasPriceGwei ??
+              CryptosInfo[Cryptos.ETH]?.warningGasPriceGwei
+            if (warningThresholdGwei) {
+              const currentGwei = new BigNumber(lockedGasPrice).div(1e9)
+              if (currentGwei.isGreaterThan(warningThresholdGwei)) {
+                snapshot.highGasWarningGwei = currentGwei.decimalPlaces(2).toFixed()
+              }
+            }
+          }
+
+          const tokenInfo = CryptosInfo[this.currency]
+          const ethInfo = CryptosInfo[Cryptos.ETH]
+          const defaultGasLimit = tokenInfo.defaultGasLimit ?? ethInfo.defaultGasLimit
+          const reliabilityPercent =
+            tokenInfo.reliabilityGasLimitPercent ?? ethInfo.reliabilityGasLimitPercent ?? 0
+          if (this.estimatedGasLimit) {
+            snapshot.lockedGasLimit = new BigNumber(this.estimatedGasLimit)
+              .times(1 + reliabilityPercent / 100)
+              .integerValue()
+              .toFixed(0)
+          } else if (defaultGasLimit) {
+            snapshot.lockedGasLimit = String(defaultGasLimit)
+          }
+        }
+
+        this.confirmedFeeSnapshot = snapshot
         this.dialog = true
       } else {
         this.$store.dispatch('snackbar/show', {
@@ -788,14 +845,21 @@ export default {
      */
     onScanQrcode(uri) {
       const recipient = parseURI(uri)
-      const { params, address } = recipient
+      const { params, address, crypto } = recipient
+      if (crypto && crypto !== this.currency) {
+        this.$emit('error', this.$t('transfer.error_incorrect_address', { crypto: this.currency }))
+        return
+      }
       const isValidAddress = validateAddress(this.currency, address)
       if (isValidAddress) {
         this.cryptoAddress = address
         if (params.amount && !this.amountString) {
-          const amount = formatNumber(this.exponent)(params.amount)
-          if (Number(amount) <= this.maxToTransfer) {
-            this.amountString = amount
+          const parsedAmount = Number(params.amount)
+          if (Number.isFinite(parsedAmount) && parsedAmount > 0) {
+            const amount = formatNumber(this.exponent)(params.amount)
+            if (Number(amount) > 0 && Number(amount) <= this.maxToTransfer) {
+              this.amountString = amount
+            }
           }
         }
       } else {
@@ -860,6 +924,7 @@ export default {
           this.disabledButton = false
           this.showSpinner = false
           this.dialog = false
+          this.confirmedFeeSnapshot = null
         })
     },
     async sendFunds() {
@@ -897,13 +962,20 @@ export default {
         }
         return promise.then((result) => result.transactionId)
       } else {
+        const fee = this.confirmedFeeSnapshot?.fee ?? this.transferFee
+        if (this.currency === Cryptos.BTC && !(Number(fee) > 0)) {
+          throw new Error(this.$t('transfer.error_unknown'))
+        }
+
         return this.$store.dispatch(this.currency.toLowerCase() + '/sendTokens', {
           amount: this.amount,
           admAddress: this.address,
           address: this.cryptoAddress,
           comments: this.comment,
-          fee: this.transferFee,
+          fee,
           increaseFee: this.increaseFee,
+          lockedGasPrice: this.confirmedFeeSnapshot?.lockedGasPrice,
+          lockedGasLimit: this.confirmedFeeSnapshot?.lockedGasLimit,
           textData: this.textData,
           replyToId: this.replyToId,
           dryRun: this.dryRun
@@ -999,6 +1071,8 @@ export default {
         return
       }
 
+      const requestSeq = ++this.estimateGasLimitSeq
+
       if (
         this.amount === 0 ||
         !this.cryptoAddress ||
@@ -1017,10 +1091,14 @@ export default {
           }
         )
 
-        this.estimatedGasLimit = gasLimit
+        if (requestSeq === this.estimateGasLimitSeq) {
+          this.estimatedGasLimit = gasLimit
+        }
       } catch (error) {
         logger.log('SendFundsForm', 'warn', `${this.currency} EstimateGas failed:`, error)
-        this.estimatedGasLimit = null
+        if (requestSeq === this.estimateGasLimitSeq) {
+          this.estimatedGasLimit = null
+        }
       }
     }
   }

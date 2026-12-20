@@ -13,7 +13,6 @@ import shouldUpdate from '@/store/utils/coinUpdatesGuard'
 import { logger } from '@/utils/devTools/logger'
 
 const DEFAULT_CUSTOM_ACTIONS = () => ({})
-let interval
 
 /**
  * @typedef {Object} Options
@@ -42,6 +41,7 @@ function createActions(options) {
 
   /** @type {BtcBaseApi} */
   let api = null
+  let interval = null
 
   return {
     afterLogin: {
@@ -64,6 +64,15 @@ function createActions(options) {
     reset: {
       root: true,
       handler(context) {
+        clearTimeout(interval)
+        interval = null
+        if (api?._keyPair?.privateKey instanceof Uint8Array) {
+          try {
+            api._keyPair.privateKey.fill(0)
+          } catch {
+            // ignore non-writable buffers
+          }
+        }
         api = null
         // Unpin the history session node so subsequent logins or wallet resets
         // start with a clean session rather than remaining pinned to an old node
@@ -147,6 +156,7 @@ function createActions(options) {
       root: true,
       handler() {
         clearTimeout(interval)
+        interval = null
       }
     },
 
@@ -171,6 +181,11 @@ function createActions(options) {
     async sendTokens(context, { amount, admAddress, address, comments, fee, replyToId }) {
       if (!api) return
       address = address.trim()
+
+      const numericFee = Number(fee)
+      if (!Number.isFinite(numericFee) || numericFee <= 0) {
+        throw new Error('Transaction fee must be positive')
+      }
 
       const crypto = context.state.crypto
       const nodeName = crypto.toLowerCase()

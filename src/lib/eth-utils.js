@@ -70,45 +70,39 @@ export function calculateFee(gasUsed, gasPrice) {
  * @returns {string} value in sats
  */
 export function toWhole(amount, decimals) {
-  let [whole, fraction] = Number(amount).toFixed(decimals).replace(/0+$/, '').split('.')
-  if (!whole) whole = '0'
-  if (!fraction) fraction = '0'
-
-  while (decimals - fraction.length > 0) {
-    fraction += '0'
+  const numericDecimals = Number(decimals)
+  if (!Number.isInteger(numericDecimals) || numericDecimals < 0) {
+    throw new RangeError(`Invalid token decimals: ${decimals}`)
   }
 
-  const num = new BigNumber(String(whole), 10)
-    .times(new BigNumber('10', 10).pow(new BigNumber(String(decimals), 10)))
-    .plus(new BigNumber(String(fraction), 10))
-    .toString(10)
+  const parsedAmount = new BigNumber(String(amount))
+  if (!parsedAmount.isFinite() || parsedAmount.isNegative()) {
+    throw new RangeError(`Invalid token amount: ${amount}`)
+  }
 
-  return num
+  return parsedAmount
+    .times(new BigNumber(10).pow(numericDecimals))
+    .integerValue(BigNumber.ROUND_DOWN)
+    .toFixed(0)
 }
 
 /**
  * Transforms amount in token-sats to token.
  * Used for ERC20 tokens. I. e., 100035 res-sats = 1.00035 RES.
- * @param {string|number} amount value in sats
+ * @param {string|number|bigint} amount value in sats
  * @param {string|number} decimals decimal places for token's contract
  * @param {string} separator decimal separator sign
  * @returns {string} value in token
  */
 export function toFraction(amount, decimals, separator = '.') {
-  amount = `${amount}`
-  const len = amount.length
-
-  const whole =
-    len <= decimals ? '0' : amount.substr(0, amount.length - decimals).replace(/^0+/, '') || '0'
-
-  let fraction = len <= decimals ? amount : amount.substr(amount.length - decimals)
-  while (fraction.length < decimals) {
-    fraction = '0' + fraction
+  const numericDecimals = Number(decimals)
+  const parsedAmount = new BigNumber(String(amount))
+  if (!parsedAmount.isFinite()) {
+    return '0'
   }
 
-  fraction = fraction.replace(/0+$/, '')
-
-  return whole + (fraction ? separator + fraction : '')
+  const formatted = parsedAmount.div(new BigNumber(10).pow(numericDecimals)).toFixed()
+  return separator === '.' ? formatted : formatted.replace('.', separator)
 }
 
 /**

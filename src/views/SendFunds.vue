@@ -22,6 +22,7 @@ import SendFundsForm from '@/components/SendFundsForm.vue'
 import { AllCryptos, CryptoSymbol } from '@/lib/constants/cryptos'
 import { vibrate } from '@/lib/vibrate'
 import { useAccountViewState } from '@/hooks/useAccountViewState'
+import { getSafeInternalRedirect } from '@/router/safeRedirect'
 import NavigationWrapper from '@/components/NavigationWrapper.vue'
 import { computed, onBeforeMount, ref } from 'vue'
 import { onBeforeRouteLeave, useRoute, useRouter } from 'vue-router'
@@ -109,7 +110,7 @@ const validateAmountToSend = () => {
 }
 
 const onSend = (transactionId: string, crypto: CryptoSymbol) => {
-  const userComeFrom = route.query.from as string
+  const userComeFrom = getSafeInternalRedirect(route.query.from)
 
   vibrate.doubleVeryShort()
 

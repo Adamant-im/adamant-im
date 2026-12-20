@@ -3,13 +3,22 @@ import { BigNumber } from '@/lib/bignumber'
 import { CryptosInfo } from '@/lib/constants'
 
 const MULTIPLIER = 1e8
+export const MAX_BTC_FEE_RATE_SAT_PER_VBYTE = 10_000
 
 export default {
   ...baseGetters,
 
   fee: (state) => (amount, address, textData, isNewAccount, increaseFee) => {
-    if (!state.utxo || !state.utxo.length || !state.feeRate) return 0
+    if (
+      !state.utxo ||
+      !state.utxo.length ||
+      !Number.isFinite(Number(state.feeRate)) ||
+      Number(state.feeRate) <= 0
+    ) {
+      return 0
+    }
 
+    const boundedFeeRate = Math.min(Number(state.feeRate), MAX_BTC_FEE_RATE_SAT_PER_VBYTE)
     const target = BigNumber(amount).times(MULTIPLIER).toNumber()
 
     const calculation = state.utxo.reduce(
@@ -20,7 +29,7 @@ export default {
 
           // Estimated tx size is: ins * 180 + outs * 34 + 10 (https://news.bitcoin.com/how-to-calculate-bitcoin-transaction-fees-when-youre-in-a-hurry/)
           // We assume that there're always 2 outputs: transfer target and the remains
-          res.fee = (res.count * 181 + 78) * state.feeRate
+          res.fee = (res.count * 181 + 78) * boundedFeeRate
         }
         return res
       },
