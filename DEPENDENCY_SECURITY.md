@@ -43,13 +43,21 @@ entry at that point.
 
 ## Remaining advisory
 
-On 2026-11-14, the runtime audit reported two low-severity findings and the full audit reported five.
-All findings trace to the same [deepmerge advisory](https://github.com/advisories/GHSA-gcqx-w48m-w2h4).
-The runtime uses `deepmerge` for IndexedDB restoration and via `vuex-persist` for Web Storage.
-The development path is `vite-plugin-pwa -> workbox-build -> @rollup/plugin-node-resolve -> deepmerge`.
-Upstream has no patched release. The npm suggestion to downgrade to 4.1.2 would remove safeguards
-added in later releases. Revisit this advisory when upstream publishes a fix or the affected callers
-can migrate with state-restore and service-worker regression coverage.
+On 2026-12-20, the runtime audit (`--omit=dev`) reported zero findings, and the full audit
+reported zero critical or high findings with 10 moderate findings. All 10 findings trace to
+[GHSA-c6wh-w8c3-cv3g](https://github.com/advisories/GHSA-c6wh-w8c3-cv3g) in legacy `glob` 7.2.3,
+which is only present in development packaging dependencies:
+
+- `electron-builder -> app-builder-lib -> @electron/asar` (3.4.1)
+- `electron-builder -> app-builder-lib -> electron-builder-squirrel-windows -> electron-winstaller -> temp -> rimraf` (2.6.3)
+
+Both consumers call the callback-based `glob` 7 API, so forcing `glob` 14 via an override would
+break them. Revisit these paths when `electron-builder` upgrades `@electron/asar` and drops the
+legacy `temp -> rimraf` chain.
+
+The previously tracked `deepmerge` advisory
+([GHSA-gcqx-w48m-w2h4](https://github.com/advisories/GHSA-gcqx-w48m-w2h4)) was withdrawn upstream on
+2026-11-16.
 
 ## Security overrides
 
@@ -61,16 +69,33 @@ can migrate with state-restore and service-worker regression coverage.
   details and is reported as a required parameter. Invalid inputs are still rejected. The renderer
   disables Zod JIT, and the strict CSP build removes the eval probe and both compiler entry points.
   Review both overrides and the build transform on upgrades.
-- Electron packaging, EditorConfig and ESLint tooling use patched `minimatch` 11 for
-  [GHSA-g3hv-75wg-m249](https://github.com/advisories/GHSA-g3hv-75wg-m249).
-  `js-beautify`, `workbox-build` and OpenAPI Generator CLI use patched `glob` 14 for
-  [GHSA-3g3m-2fjr-6pw4](https://github.com/advisories/GHSA-3g3m-2fjr-6pw4).
-  Remove each override when its parent adopts a patched range
+- Electron packaging, EditorConfig, and ESLint tooling use patched `minimatch` 11 (`^11.0.8`) for
+  [GHSA-g3hv-75wg-m249](https://github.com/advisories/GHSA-g3hv-75wg-m249),
+  [GHSA-cf2h-pxjq-68xw](https://github.com/advisories/GHSA-cf2h-pxjq-68xw),
+  [GHSA-c859-jr93-m5j4](https://github.com/advisories/GHSA-c859-jr93-m5j4), and
+  [GHSA-hqmv-qgp3-jx75](https://github.com/advisories/GHSA-hqmv-qgp3-jx75).
+  `js-beautify`, `workbox-build`, and OpenAPI Generator CLI use patched `glob` 14 (`^14.0.6`) for
+  [GHSA-3g3m-2fjr-6pw4](https://github.com/advisories/GHSA-3g3m-2fjr-6pw4),
+  [GHSA-qxr8-q827-836c](https://github.com/advisories/GHSA-qxr8-q827-836c), and
+  [GHSA-c6wh-w8c3-cv3g](https://github.com/advisories/GHSA-c6wh-w8c3-cv3g).
+  Remove each override when its parent adopts a patched range.
+- `tar` is overridden to `^8.0.2` together with `@electron/rebuild -> node-gyp@^13.2.0` to address
+  the high-severity `tar <= 8.0.1` advisories. `@capacitor/cli` and `app-builder-lib` only use
+  file-based `tar.extract`/`tar.create` calls compatible with `tar` 8, whereas `node-gyp` 12 used
+  streaming `tar.extract` and required upgrading to `node-gyp` 13. Remove both overrides when
+  `@capacitor/cli` (9+) and `electron-builder` adopt `tar` 8 directly.
+- `semver@>=6.0.0 <=6.3.1` is overridden to `^6.3.2` (for Babel tooling) and `app-builder-lib`'s
+  `semver` is overridden to `^7.8.6` to address
+  [GHSA-rfgr-cjwv-66j6](https://github.com/advisories/GHSA-rfgr-cjwv-66j6). Remove each override
+  when its parent adopts a patched range.
 - `get-uri` uses patched `basic-ftp` 6.2.6 for
   [GHSA-5pm8-86m8-9m6r](https://github.com/advisories/GHSA-5pm8-86m8-9m6r) and
   [GHSA-r4jh-29pc-gfqr](https://github.com/advisories/GHSA-r4jh-29pc-gfqr).
   The development-only path is `@openapitools/openapi-generator-cli -> proxy-agent -> pac-proxy-agent -> get-uri`.
-  The client methods used by `get-uri` are compatible. Remove the override when `get-uri` adopts a patched range
+  The client methods used by `get-uri` are compatible. Remove the override when `get-uri` adopts a patched range.
+
+Previously redundant overrides for `validator` (absent from the dependency tree) and
+`whatwg-url@17.1.1` (superseded by `>=17.1.2` parent ranges) were removed.
 
 Dependabot monitors npm and GitHub Actions weekly. CodeQL and dependency review publish findings
 through GitHub code scanning, while ESLint's security rules catch unsafe JavaScript patterns before
