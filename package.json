@@ -69,7 +69,7 @@
   "dependencies": {
     "@capacitor-community/file-opener": "^8.0.1",
     "@capacitor/android": "^8.7.1",
-    "@capacitor/core": "^8.7.1",
+    "@capacitor/core": "^9.2.0",
     "@capacitor/filesystem": "^8.1.6",
     "@emoji-mart/data": "^1.2.1",
     "@mdi/js": "^7.4.47",
