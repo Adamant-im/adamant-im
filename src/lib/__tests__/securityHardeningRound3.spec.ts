@@ -17,7 +17,8 @@ import {
   resetCanvasTrustCache,
   stripImageMetadata,
   stripJpegMetadataBytes,
-  stripPngMetadataBytes
+  stripPngMetadataBytes,
+  stripWebpMetadataBytes
 } from '@/lib/files/crop'
 import { normalizeMessage } from '@/lib/chat/helpers/normalizeMessage'
 import adamant from '@/lib/adamant'
@@ -593,6 +594,203 @@ describe('PR #1064 Round 3 regressions', () => {
           new File([new Uint8Array([1, 2, 3])], 'photo.heic', { type: 'image/heic' })
         )
       ).rejects.toBeInstanceOf(ImageMetadataError)
+    })
+
+    it('accepts Brave Shields +/-1 bit canvas jitter while keeping RFP blank/noisy canvas rejected', () => {
+      const jitteredPixels = new Uint8ClampedArray([
+        16,
+        135,
+        210,
+        255, // expected [17, 134, 211, 255] (+/-1 per channel)
+        241,
+        50,
+        93,
+        255, // expected [240, 51, 92, 255]
+        32,
+        200,
+        76,
+        255, // expected [33, 199, 77, 255]
+        121,
+        63,
+        189,
+        255 // expected [120, 64, 188, 255]
+      ])
+      vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue({
+        fillStyle: '',
+        fillRect: vi.fn(),
+        getImageData: vi.fn(() => ({ data: jitteredPixels }))
+      } as any)
+
+      expect(isCanvasPixelExportTrusted()).toBe(true)
+    })
+
+    it('preserves Display P3 ICC_PROFILE & Adobe APP14 in JPEG and ICCP in WebP while stripping APP0 JFIF/JFXX thumbnails', () => {
+      const jfifThumb = new TextEncoder().encode('JFIF_THUMBNAIL_PIXELS')
+      const jfifPayload = new Uint8Array(14 + jfifThumb.length)
+      jfifPayload.set(
+        [0x4a, 0x46, 0x49, 0x46, 0x00, 0x01, 0x02, 0x01, 0x00, 0x48, 0x00, 0x48, 0x02, 0x02],
+        0
+      )
+      jfifPayload.set(jfifThumb, 14)
+
+      const jfxxPayload = new TextEncoder().encode('JFXX\0\x10JFXX_EMBEDDED_THUMBNAIL')
+      const iccPayload = new TextEncoder().encode('ICC_PROFILE\0\x01\x01Display P3')
+      const mpfPayload = new TextEncoder().encode('MPF\0MPF_EMBEDDED_PREVIEW')
+      const adobePayload = new Uint8Array([
+        0x41, 0x64, 0x6f, 0x62, 0x65, 0x00, 0x64, 0x00, 0x00, 0x00, 0x00, 0x02
+      ])
+
+      const seg = (marker: number, payload: Uint8Array) => {
+        const len = payload.length + 2
+        const out = new Uint8Array(4 + payload.length)
+        out.set([0xff, marker, (len >> 8) & 0xff, len & 0xff], 0)
+        out.set(payload, 4)
+        return out
+      }
+
+      const parts = [
+        new Uint8Array([0xff, 0xd8]),
+        seg(0xe0, jfifPayload),
+        seg(0xe0, jfxxPayload),
+        seg(0xe2, iccPayload),
+        seg(0xe2, mpfPayload),
+        seg(0xee, adobePayload),
+        new Uint8Array([0xff, 0xda, 0x00, 0x04, 0x01, 0x02, 0xaa, 0xbb]),
+        new Uint8Array([0xff, 0xd9])
+      ]
+      const jpeg = new Uint8Array(parts.reduce((s, p) => s + p.length, 0))
+      let p = 0
+      for (const part of parts) {
+        jpeg.set(part, p)
+        p += part.length
+      }
+
+      const stripped = stripJpegMetadataBytes(jpeg)
+      const text = new TextDecoder('latin1').decode(stripped)
+
+      // Color profiles kept
+      expect(text).toContain('ICC_PROFILE\0\x01\x01Display P3')
+      expect(text).toContain('Adobe')
+      // Embedded thumbnails and MPF dropped
+      expect(text).not.toContain('JFIF_THUMBNAIL_PIXELS')
+      expect(text).not.toContain('JFXX_EMBEDDED_THUMBNAIL')
+      expect(text).not.toContain('MPF_EMBEDDED_PREVIEW')
+
+      // JFIF APP0 header kept with exact 16-byte length and thumbnail dimensions 0x0
+      expect(stripped[2]).toBe(0xff)
+      expect(stripped[3]).toBe(0xe0)
+      expect((stripped[4] << 8) | stripped[5]).toBe(16)
+      expect(stripped[18]).toBe(0) // Xthumbnail
+      expect(stripped[19]).toBe(0) // Ythumbnail
+
+      // WebP with ICCP + EXIF: ICCP chunk and VP8X ICCP flag (0x20) preserved; EXIF chunk & flag cleared
+      const makeWebpChunk = (type: string, data: Uint8Array) => {
+        const pad = data.length % 2
+        const out = new Uint8Array(8 + data.length + pad)
+        for (let i = 0; i < 4; i++) out[i] = type.charCodeAt(i)
+        new DataView(out.buffer).setUint32(4, data.length, true)
+        out.set(data, 8)
+        return out
+      }
+      const vp8xData = new Uint8Array(10)
+      vp8xData[0] = 0x2c // ICCP (0x20) + EXIF (0x08) + XMP (0x04)
+      const webpChunks = [
+        makeWebpChunk('VP8X', vp8xData),
+        makeWebpChunk('ICCP', new TextEncoder().encode('DISPLAY_P3_ICC')),
+        makeWebpChunk('EXIF', new TextEncoder().encode('SECRET_GPS')),
+        makeWebpChunk('VP8 ', new Uint8Array([1, 2, 3, 4]))
+      ]
+      const webpBodyLen = 4 + webpChunks.reduce((s, c) => s + c.length, 0)
+      const webp = new Uint8Array(8 + webpBodyLen)
+      webp.set(new TextEncoder().encode('RIFF'), 0)
+      new DataView(webp.buffer).setUint32(4, webpBodyLen, true)
+      webp.set(new TextEncoder().encode('WEBP'), 8)
+      let wp = 12
+      for (const chunk of webpChunks) {
+        webp.set(chunk, wp)
+        wp += chunk.length
+      }
+
+      const strippedWebp = stripWebpMetadataBytes(webp)
+      const webpText = new TextDecoder('latin1').decode(strippedWebp)
+      expect(webpText).toContain('DISPLAY_P3_ICC')
+      expect(webpText).not.toContain('SECRET_GPS')
+      expect(strippedWebp[20] & 0x20).toBe(0x20)
+      expect(strippedWebp[20] & 0x0c).toBe(0)
+    })
+
+    it('detects misnamed PNG and WebP files by magic bytes and falls back to trusted canvas for truncated JPEGs', async () => {
+      // 1. PNG file misnamed as `.jpg` with `type: 'image/jpeg'`
+      const pngBytes = buildMinimalPngWithTextChunk()
+      const misnamedPng = await stripImageMetadata(
+        new File([pngBytes as BlobPart], 'saved.jpg', { type: 'image/jpeg' })
+      )
+      expect(misnamedPng.type).toBe('image/png')
+      expect(new TextDecoder('latin1').decode(await misnamedPng.arrayBuffer())).not.toContain(
+        'SECRET_USER'
+      )
+
+      // 2. WebP file misnamed as `.jpg` and `.png`
+      const makeWebp = () => {
+        const vp8 = new Uint8Array([0x56, 0x50, 0x38, 0x20, 4, 0, 0, 0, 1, 2, 3, 4])
+        const exifData = new TextEncoder().encode('EXIF_SECRET')
+        const exifPad = exifData.length % 2
+        const exif = new Uint8Array(8 + exifData.length + exifPad)
+        exif.set(new TextEncoder().encode('EXIF'), 0)
+        new DataView(exif.buffer).setUint32(4, exifData.length, true)
+        exif.set(exifData, 8)
+        const out = new Uint8Array(12 + vp8.length + exif.length)
+        out.set(new TextEncoder().encode('RIFF'), 0)
+        new DataView(out.buffer).setUint32(4, 4 + vp8.length + exif.length, true)
+        out.set(new TextEncoder().encode('WEBP'), 8)
+        out.set(vp8, 12)
+        out.set(exif, 12 + vp8.length)
+        return out
+      }
+      for (const [name, declaredType] of [
+        ['from-web.jpg', 'image/jpeg'],
+        ['from-web.png', 'image/png']
+      ]) {
+        const cleaned = await stripImageMetadata(
+          new File([makeWebp() as BlobPart], name, { type: declaredType })
+        )
+        expect(cleaned.type).toBe('image/webp')
+        expect(new TextDecoder('latin1').decode(await cleaned.arrayBuffer())).not.toContain(
+          'EXIF_SECRET'
+        )
+      }
+
+      // 3. Truncated JPEG (missing EOI) falls back to trusted canvas re-encoding cleanly
+      const validJpeg = buildJpegWithExifOrientation(1, false)
+      const eoiIndex = validJpeg.lastIndexOf(0xd9)
+      const truncatedJpeg = validJpeg.subarray(0, eoiIndex - 1)
+
+      const exactProbePixels = new Uint8ClampedArray([
+        17, 134, 211, 255, 240, 51, 92, 255, 33, 199, 77, 255, 120, 64, 188, 255
+      ])
+      vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue({
+        fillStyle: '',
+        fillRect: vi.fn(),
+        drawImage: vi.fn(),
+        getImageData: vi.fn(() => ({ data: exactProbePixels }))
+      } as any)
+      vi.spyOn(HTMLCanvasElement.prototype, 'toBlob').mockImplementation((cb, type) => {
+        cb(new Blob(['CLEAN_REENCODED_JPEG'], { type: type || 'image/jpeg' }))
+      })
+      vi.spyOn(URL, 'createObjectURL').mockReturnValue('blob:truncated-jpeg')
+      vi.spyOn(URL, 'revokeObjectURL').mockImplementation(() => {})
+      vi.spyOn(globalThis, 'Image').mockImplementation(function (this: any) {
+        this.naturalWidth = 100
+        this.naturalHeight = 80
+        queueMicrotask(() => this.onload?.())
+        return this
+      } as any)
+
+      const cleanedTruncated = await stripImageMetadata(
+        new File([truncatedJpeg as BlobPart], 'truncated.jpg', { type: 'image/jpeg' })
+      )
+      expect(cleanedTruncated.type).toBe('image/jpeg')
+      expect(await cleanedTruncated.text()).toBe('CLEAN_REENCODED_JPEG')
     })
   })
 })

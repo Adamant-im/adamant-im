@@ -63,6 +63,11 @@ export const RatesNames: Record<FiatCurrencySymbol, string> = {
 }
 
 export const UPLOAD_MAX_FILE_COUNT = 5
+/**
+ * Maximum number of attachments accepted when rendering a received message.
+ * Cross-client compatibility: the iOS client allows up to 10 files per message.
+ */
+export const RECEIVED_MAX_FILE_COUNT = 10
 export const UPLOAD_MAX_FILE_SIZE = 250 * 1024 * 1024 // 250MB
 /** NaCl box MAC (16 bytes) plus a safety margin, added on top of a declared plaintext size */
 export const NACL_BOX_OVERHEAD = 32
@@ -125,12 +130,7 @@ export const UserPasswordArticleLink =
   'https://medium.com/adamant-im/more-convenience-login-to-the-web-messenger-with-user-password-9d48a736dfd8'
 
 export type TransactionStatusType =
-  | 'CONFIRMED'
-  | 'PENDING'
-  | 'REGISTERED'
-  | 'REJECTED'
-  | 'INVALID'
-  | 'UNKNOWN'
+  'CONFIRMED' | 'PENDING' | 'REGISTERED' | 'REJECTED' | 'INVALID' | 'UNKNOWN'
 
 export type TransactionAdditionalStatusType = false | 'instant_send' | 'adm_registered'
 

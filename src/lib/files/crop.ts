@@ -36,7 +36,9 @@ const PNG_SIGNATURE = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 
 const GIF_ANIMATION_EXTENSIONS = new Set(['NETSCAPE2.0', 'ANIMEXTS1.0'])
 /**
  * Strict allowlist of visual/structural PNG chunks.
- * Drops eXIf, tEXt, iTXt, zTXt, tIME, caBX, dSIG, iCCP, pHYs, and any unknown private/ancillary chunks.
+ * Preserves color profiles (`iCCP`, `sRGB`, `gAMA`, `cHRM`) so wide-gamut images keep accurate
+ * colors, while dropping `eXIf`, `tEXt`, `iTXt`, `zTXt`, `tIME`, `caBX`, `dSIG`, `pHYs`, and any
+ * unknown private/ancillary chunks.
  */
 const PNG_ALLOWED_CHUNKS = new Set([
   'IHDR',
@@ -47,6 +49,7 @@ const PNG_ALLOWED_CHUNKS = new Set([
   'gAMA',
   'cHRM',
   'sRGB',
+  'iCCP',
   'sBIT',
   'bKGD',
   'hIST',
@@ -57,13 +60,57 @@ const PNG_ALLOWED_CHUNKS = new Set([
 ])
 /**
  * Strict allowlist of visual/structural WebP chunks.
- * Drops EXIF, XMP, ICCP, JUMB/C2PA Content Credentials, and any unknown metadata chunks.
+ * Preserves `ICCP` color profiles while dropping `EXIF`, `XMP `, `JUMB`/C2PA, and unknown metadata.
  */
-const WEBP_ALLOWED_CHUNKS = new Set(['VP8 ', 'VP8L', 'VP8X', 'ANIM', 'ANMF', 'ALPH'])
+const WEBP_ALLOWED_CHUNKS = new Set(['VP8 ', 'VP8L', 'VP8X', 'ICCP', 'ANIM', 'ANMF', 'ALPH'])
 const HEIC_ISOBMFF_BRANDS = new Set(['heic', 'heix', 'heim', 'heis', 'mif1', 'msf1'])
 const AVIF_ISOBMFF_BRANDS = new Set(['avif', 'avis'])
 
 const EXIF_HEADER = new Uint8Array([0x45, 0x78, 0x69, 0x66, 0x00, 0x00]) // "Exif\0\0"
+const JFIF_HEADER = new Uint8Array([0x4a, 0x46, 0x49, 0x46, 0x00]) // "JFIF\0"
+const ICC_PROFILE_HEADER = new Uint8Array([
+  0x49,
+  0x43,
+  0x43,
+  0x5f,
+  0x50,
+  0x52,
+  0x4f,
+  0x46,
+  0x49,
+  0x4c,
+  0x45,
+  0x00 // "ICC_PROFILE\0"
+])
+const ADOBE_APP14_HEADER = new Uint8Array([0x41, 0x64, 0x6f, 0x62, 0x65]) // "Adobe"
+
+function startsWithBytes(bytes: Uint8Array, prefix: Uint8Array): boolean {
+  if (bytes.length < prefix.length) return false
+  for (let i = 0; i < prefix.length; i++) {
+    if (bytes[i] !== prefix[i]) return false
+  }
+  return true
+}
+
+/**
+ * Keeps only the 14 basic JFIF header bytes of an APP0 segment with thumbnail dimensions zeroed
+ * out (dropping embedded JFIF thumbnails and all JFXX / non-JFIF APP0 segments).
+ */
+function sanitizeJpegApp0Segment(payload: Uint8Array): Uint8Array | null {
+  if (payload.length < 14 || !startsWithBytes(payload, JFIF_HEADER)) {
+    return null
+  }
+
+  const sanitized = new Uint8Array(18)
+  sanitized[0] = 0xff
+  sanitized[1] = 0xe0
+  sanitized[2] = 0x00
+  sanitized[3] = 0x10 // segment length = 16 (2 length bytes + 14 basic JFIF bytes)
+  sanitized.set(payload.subarray(0, 12), 4)
+  sanitized[16] = 0x00 // Xthumbnail = 0
+  sanitized[17] = 0x00 // Ythumbnail = 0
+  return sanitized
+}
 
 /**
  * Extracts the EXIF Orientation tag (0x0112, values 1..8) from a JPEG APP1 segment payload
@@ -263,6 +310,15 @@ export function stripJpegMetadataBytes(bytes: Uint8Array): Uint8Array {
       continue
     }
 
+    if (marker === 0xe0) {
+      const sanitizedApp0 = sanitizeJpegApp0Segment(bytes.subarray(offset + 4, segmentEnd))
+      if (sanitizedApp0) {
+        parts.push(sanitizedApp0)
+      }
+      offset = segmentEnd
+      continue
+    }
+
     if (marker === 0xe1 && preservedOrientation === null) {
       const orientation = extractExifOrientationFromApp1(bytes.subarray(offset + 4, segmentEnd))
       if (orientation !== null && orientation >= 2 && orientation <= 8) {
@@ -270,8 +326,18 @@ export function stripJpegMetadataBytes(bytes: Uint8Array): Uint8Array {
       }
     }
 
-    // Drop APP1..APP15 (EXIF/GPS/XMP/IPTC/ICC/Adobe metadata) and COM (comments)
-    const isMetadataSegment = (marker >= 0xe1 && marker <= 0xef) || marker === 0xfe
+    const payload = bytes.subarray(offset + 4, segmentEnd)
+    const isIccProfileApp2 = marker === 0xe2 && startsWithBytes(payload, ICC_PROFILE_HEADER)
+    const isAdobeColorApp14 =
+      marker === 0xee && payload.length >= 12 && startsWithBytes(payload, ADOBE_APP14_HEADER)
+
+    // Drop APP1..APP15 (EXIF/GPS/XMP/IPTC/MPF/etc.) and COM (comments), keeping only color
+    // description markers (`APP2 ICC_PROFILE\0` and `APP14 Adobe`) so Display P3 / CMYK photos
+    // render with accurate colors.
+    const isMetadataSegment =
+      ((marker >= 0xe1 && marker <= 0xef) || marker === 0xfe) &&
+      !isIccProfileApp2 &&
+      !isAdobeColorApp14
 
     if (!isMetadataSegment) {
       parts.push(bytes.subarray(offset, segmentEnd))
@@ -333,8 +399,8 @@ export function stripPngMetadataBytes(bytes: Uint8Array): Uint8Array {
 }
 
 /**
- * Strips non-visual metadata chunks (EXIF, XMP, ICCP, JUMB/C2PA, etc.) from WebP bytes.
- * Keeps animations intact, unlike canvas re-encoding.
+ * Strips non-visual metadata chunks (EXIF, XMP, JUMB/C2PA, etc.) from WebP bytes while preserving
+ * `ICCP` color profiles and keeping animations intact.
  */
 export function stripWebpMetadataBytes(bytes: Uint8Array): Uint8Array {
   if (bytes.length < 12 || readAscii(bytes, 0, 4) !== 'RIFF' || readAscii(bytes, 8, 4) !== 'WEBP') {
@@ -345,6 +411,8 @@ export function stripWebpMetadataBytes(bytes: Uint8Array): Uint8Array {
   const end = Math.min(bytes.length, view.getUint32(4, true) + 8)
   const parts: Uint8Array[] = [bytes.slice(0, 12)]
   let offset = 12
+  let hasIccpChunk = false
+  let vp8xPartIndex = -1
 
   while (offset + 8 <= end) {
     const type = readAscii(bytes, offset, 4)
@@ -357,13 +425,20 @@ export function stripWebpMetadataBytes(bytes: Uint8Array): Uint8Array {
 
     if (WEBP_ALLOWED_CHUNKS.has(type)) {
       const chunk = bytes.slice(offset, Math.min(chunkEnd, end))
-      if (type === 'VP8X' && chunk.length > 8) {
-        chunk[8] &= ~0x2c // clear ICCP (0x20), EXIF (0x08), and XMP (0x04) flags
+      if (type === 'ICCP') {
+        hasIccpChunk = true
+      } else if (type === 'VP8X' && chunk.length > 8) {
+        chunk[8] &= ~0x0c // clear EXIF (0x08) and XMP (0x04) flags; keep ICCP (0x20) if present
+        vp8xPartIndex = parts.length
       }
       parts.push(chunk)
     }
 
     offset = chunkEnd
+  }
+
+  if (vp8xPartIndex !== -1 && !hasIccpChunk) {
+    parts[vp8xPartIndex][8] &= ~0x20
   }
 
   const output = concatBytes(parts)
@@ -555,6 +630,13 @@ export async function detectImageMimeType(file: File): Promise<string> {
   }
 }
 
+/**
+ * Maximum per-channel tolerance when probing canvas readback.
+ * Allows Brave Shields' ±1-bit anti-fingerprinting jitter while still rejecting Tor Browser and
+ * Firefox `privacy.resistFingerprinting` (which return blank or fully randomized stripe pixels).
+ */
+const MAX_CANVAS_PROBE_CHANNEL_DELTA = 2
+
 let cachedCanvasTrusted: boolean | null = null
 
 /** Clears the cached canvas fingerprinting-protection probe result (for tests). */
@@ -598,10 +680,10 @@ export function isCanvasPixelExportTrusted(): boolean {
       const [r, g, b, a] = expected[idx]
       const base = idx * 4
       if (
-        data[base] !== r ||
-        data[base + 1] !== g ||
-        data[base + 2] !== b ||
-        data[base + 3] !== a
+        Math.abs(data[base] - r) > MAX_CANVAS_PROBE_CHANNEL_DELTA ||
+        Math.abs(data[base + 1] - g) > MAX_CANVAS_PROBE_CHANNEL_DELTA ||
+        Math.abs(data[base + 2] - b) > MAX_CANVAS_PROBE_CHANNEL_DELTA ||
+        Math.abs(data[base + 3] - a) > MAX_CANVAS_PROBE_CHANNEL_DELTA
       ) {
         cachedCanvasTrusted = false
         return false
@@ -671,16 +753,19 @@ function reencodeImage(imageFile: File, type: string): Promise<Blob> {
 }
 
 /**
- * Removes location, camera data, comments and the modification time from an image.
+ * Removes location, camera data, comments, thumbnails, and the modification time from an image.
  *
- * JPEG, PNG, WebP and GIF are stripped directly at the byte level so pixel data is never altered
- * (avoiding Tor Browser / Firefox RFP canvas randomization, Safari canvas size caps, and lossy
- * recompression) while preserving only JPEG EXIF orientation (2..8). Formats without a binary
- * stripper such as HEIC are converted to JPEG when the browser can decode and export them cleanly.
+ * Detects the actual format from magic bytes first (handling misnamed files such as a PNG or WebP
+ * saved as `.jpg`). JPEG, PNG, WebP and GIF are stripped directly at the byte level while
+ * preserving color profiles and JPEG EXIF orientation (2..8). If a structurally quirky file fails
+ * byte-level stripping and canvas export is trusted, falls back to canvas re-encoding before
+ * raising `ImageMetadataError`.
  * @throws {ImageMetadataError} if the metadata could not be removed
  */
 export async function stripImageMetadata(imageFile: File): Promise<File> {
-  const type = await detectImageMimeType(imageFile)
+  const rawBytes = new Uint8Array(await imageFile.arrayBuffer())
+  const detectedFromBytes = detectImageMimeFromBytes(rawBytes)
+  const type = detectedFromBytes || (await detectImageMimeType(imageFile))
   const createFile = (content: BlobPart, name = imageFile.name, fileType = type) =>
     new File([content], name, { type: fileType, lastModified: 0 })
 
@@ -703,7 +788,23 @@ export async function stripImageMetadata(imageFile: File): Promise<File> {
     throw new ImageMetadataError(`Unsupported image type: ${type}`)
   }
 
-  return createFile(strip(new Uint8Array(await imageFile.arrayBuffer())).slice())
+  try {
+    return createFile(strip(rawBytes).slice())
+  } catch (stripError) {
+    if (isCanvasPixelExportTrusted()) {
+      const fallbackType = type === 'image/png' ? 'image/png' : 'image/jpeg'
+      try {
+        const blob = await reencodeImage(imageFile, fallbackType)
+        return createFile(blob, imageFile.name, fallbackType)
+      } catch {
+        // Fall through to throw the ImageMetadataError
+      }
+    }
+
+    throw stripError instanceof ImageMetadataError
+      ? stripError
+      : new ImageMetadataError(`Failed to strip metadata from ${type}`)
+  }
 }
 
 /**

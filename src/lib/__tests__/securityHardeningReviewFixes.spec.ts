@@ -309,26 +309,62 @@ describe('PR #1064 review security regressions', () => {
       expect(state.chats[ALICE_ADDR].messages).toHaveLength(2)
     })
 
-    it('rejects attachment messages exceeding UPLOAD_MAX_FILE_COUNT and forces i18n=false on SEND', () => {
-      const manyFiles = Array.from({ length: 10 }, (_, idx) => ({
-        id: `bafkrei${idx}`,
-        nonce: 'aa',
-        size: 10,
-        name: `f${idx}`,
-        extension: 'png'
-      }))
+    it('keeps up to RECEIVED_MAX_FILE_COUNT (10) received files, clamps excess while keeping comment, and forces i18n=false on SEND', () => {
+      const makeFiles = (count: number) =>
+        Array.from({ length: count }, (_, idx) => ({
+          id: `bafkrei${idx}`,
+          nonce: 'aa',
+          size: 10,
+          name: `f${idx}`,
+          extension: 'png'
+        }))
 
-      const normalized = normalizeMessage({
+      // Cross-client iOS messages with 6..10 files must render all files and preserve comment
+      for (const count of [6, 10]) {
+        const received = normalizeMessage({
+          id: `tx-${count}`,
+          type: Transactions.CHAT_MESSAGE,
+          senderId: ALICE_ADDR,
+          recipientId: BOB_ADDR,
+          amount: 0,
+          timestamp: 100,
+          message: { files: makeFiles(count), comment: 'hello' }
+        } as any)
+        expect(received.type).toBe('attachment')
+        expect(received.asset.files).toHaveLength(count)
+        expect(received.message).toBe('hello')
+      }
+
+      // Above RECEIVED_MAX_FILE_COUNT, clamp to the first 10 files instead of dropping the message
+      const clamped = normalizeMessage({
         id: 'tx-many',
         type: Transactions.CHAT_MESSAGE,
         senderId: ALICE_ADDR,
         recipientId: BOB_ADDR,
         amount: 0,
         timestamp: 100,
-        message: { files: manyFiles }
+        message: { files: makeFiles(15), comment: 'keep me' }
       } as any)
-      expect(normalized.type).toBe('message')
-      expect(normalized.i18n).toBe(true)
+      expect(clamped.type).toBe('attachment')
+      expect(clamped.asset.files).toHaveLength(10)
+      expect(clamped.message).toBe('keep me')
+
+      // Replies behave identically
+      const clampedReply = normalizeMessage({
+        id: 'tx-reply-many',
+        type: Transactions.CHAT_MESSAGE,
+        senderId: ALICE_ADDR,
+        recipientId: BOB_ADDR,
+        amount: 0,
+        timestamp: 100,
+        message: {
+          replyto_id: 'parent-1',
+          reply_message: { files: makeFiles(12), comment: 'reply comment' }
+        }
+      } as any)
+      expect(clampedReply.type).toBe('attachment')
+      expect(clampedReply.asset.files).toHaveLength(10)
+      expect(clampedReply.message).toBe('reply comment')
 
       const sendNormalized = normalizeMessage({
         id: 'tx-send',
@@ -548,8 +584,8 @@ describe('PR #1064 review security regressions', () => {
       const strippedPng = Buffer.from(stripPngMetadataBytes(new Uint8Array(png))).toString('latin1')
       expect(strippedPng).toContain('IHDR')
       expect(strippedPng).toContain('IDAT')
+      expect(strippedPng).toContain('iCCP')
       expect(strippedPng).not.toContain('caBX')
-      expect(strippedPng).not.toContain('iCCP')
       expect(strippedPng).not.toContain('pHYs')
 
       const vp8xData = new Uint8Array(10)

@@ -1,18 +1,14 @@
 import { getRealTimestamp } from './utils/getRealTimestamp'
 import { isFileAsset } from '@/lib/files/guards'
 import { isNumeric } from '@/lib/numericHelpers'
-import { TransactionStatus as TS, Transactions, UPLOAD_MAX_FILE_COUNT } from '@/lib/constants'
+import { TransactionStatus as TS, Transactions, RECEIVED_MAX_FILE_COUNT } from '@/lib/constants'
 import { KnownCryptos, UnsupportedCryptos } from './constants'
 
 const hasOwn = (obj, key) => Object.prototype.hasOwnProperty.call(obj, key)
 
 const asString = (value) => (typeof value === 'string' ? value : '')
 
-const isFileList = (files) =>
-  Array.isArray(files) &&
-  files.length > 0 &&
-  files.length <= UPLOAD_MAX_FILE_COUNT &&
-  files.every(isFileAsset)
+const isFileList = (files) => Array.isArray(files) && files.length > 0 && files.every(isFileAsset)
 
 /**
  * Transform message for better integration into Vue components.
@@ -107,6 +103,7 @@ export function normalizeMessage(abstract) {
     } else if (isObjectReply && isFileList(replyMessage.files)) {
       transaction.asset = {
         ...replyMessage,
+        files: replyMessage.files.slice(0, RECEIVED_MAX_FILE_COUNT),
         replyto_id: msg.replyto_id
       }
       transaction.recipientPublicKey = abstract.recipientPublicKey
@@ -157,7 +154,10 @@ export function normalizeMessage(abstract) {
   } else if (isObjectMessage && isFileList(msg.files)) {
     transaction.recipientPublicKey = abstract.recipientPublicKey
     transaction.senderPublicKey = abstract.senderPublicKey
-    transaction.asset = msg
+    transaction.asset = {
+      ...msg,
+      files: msg.files.slice(0, RECEIVED_MAX_FILE_COUNT)
+    }
     transaction.hash = abstract.id
     transaction.message = asString(msg.comment)
     transaction.type = 'attachment'
