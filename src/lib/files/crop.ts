@@ -1,7 +1,5 @@
 import { extractFileExtension, extractFileName } from './format'
 
-/** Formats re-encoded to themselves, which also bakes the EXIF orientation into the pixels */
-const REENCODED_MIME_TYPES = new Set(['image/jpeg', 'image/png'])
 /** Formats with metadata and no binary stripper here: converted to JPEG if the browser reads them */
 const CONVERTED_MIME_TYPES = new Set([
   'image/heic',
@@ -65,9 +63,111 @@ const WEBP_ALLOWED_CHUNKS = new Set(['VP8 ', 'VP8L', 'VP8X', 'ANIM', 'ANMF', 'AL
 const HEIC_ISOBMFF_BRANDS = new Set(['heic', 'heix', 'heim', 'heis', 'mif1', 'msf1'])
 const AVIF_ISOBMFF_BRANDS = new Set(['avif', 'avis'])
 
+const EXIF_HEADER = new Uint8Array([0x45, 0x78, 0x69, 0x66, 0x00, 0x00]) // "Exif\0\0"
+
+/**
+ * Extracts the EXIF Orientation tag (0x0112, values 1..8) from a JPEG APP1 segment payload
+ * (the bytes following the 2-byte marker and 2-byte length field).
+ */
+export function extractExifOrientationFromApp1(payload: Uint8Array): number | null {
+  if (payload.length < 14) return null
+  for (let i = 0; i < EXIF_HEADER.length; i++) {
+    if (payload[i] !== EXIF_HEADER[i]) return null
+  }
+
+  const tiffStart = 6
+  const view = new DataView(
+    payload.buffer,
+    payload.byteOffset + tiffStart,
+    payload.length - tiffStart
+  )
+  if (view.byteLength < 8) return null
+
+  const byteOrder0 = view.getUint8(0)
+  const byteOrder1 = view.getUint8(1)
+  let littleEndian: boolean
+  if (byteOrder0 === 0x49 && byteOrder1 === 0x49) {
+    littleEndian = true
+  } else if (byteOrder0 === 0x4d && byteOrder1 === 0x4d) {
+    littleEndian = false
+  } else {
+    return null
+  }
+
+  if (view.getUint16(2, littleEndian) !== 42) return null
+
+  const ifd0Offset = view.getUint32(4, littleEndian)
+  if (ifd0Offset < 8 || ifd0Offset + 2 > view.byteLength) return null
+
+  const entryCount = view.getUint16(ifd0Offset, littleEndian)
+  const maxEntries = Math.floor((view.byteLength - (ifd0Offset + 2)) / 12)
+  const safeCount = Math.min(entryCount, maxEntries)
+
+  for (let i = 0; i < safeCount; i++) {
+    const entryOffset = ifd0Offset + 2 + i * 12
+    const tag = view.getUint16(entryOffset, littleEndian)
+    if (tag !== 0x0112) continue
+
+    const type = view.getUint16(entryOffset + 2, littleEndian)
+    const count = view.getUint32(entryOffset + 4, littleEndian)
+    if (type !== 3 || count !== 1) return null
+
+    const orientation = view.getUint16(entryOffset + 8, littleEndian)
+    return orientation >= 1 && orientation <= 8 ? orientation : null
+  }
+
+  return null
+}
+
+/**
+ * Builds a minimal 36-byte JPEG APP1 EXIF segment containing only the Orientation tag (0x0112).
+ * Contains no camera, timestamp, GPS, software, or thumbnail data.
+ */
+export function buildMinimalOrientationExifSegment(orientation: number): Uint8Array {
+  return new Uint8Array([
+    0xff,
+    0xe1, // APP1 marker
+    0x00,
+    0x22, // Length = 34 bytes (includes these 2 bytes)
+    0x45,
+    0x78,
+    0x69,
+    0x66,
+    0x00,
+    0x00, // "Exif\0\0"
+    0x4d,
+    0x4d, // "MM" big-endian TIFF
+    0x00,
+    0x2a, // TIFF magic (42)
+    0x00,
+    0x00,
+    0x00,
+    0x08, // IFD0 offset = 8
+    0x00,
+    0x01, // 1 IFD0 entry
+    0x01,
+    0x12, // Tag 0x0112 (Orientation)
+    0x00,
+    0x03, // Type 3 (SHORT)
+    0x00,
+    0x00,
+    0x00,
+    0x01, // Count = 1
+    0x00,
+    orientation & 0xff,
+    0x00,
+    0x00, // Value (big-endian SHORT)
+    0x00,
+    0x00,
+    0x00,
+    0x00 // Next IFD offset = 0
+  ])
+}
+
 /**
  * Strips EXIF/GPS/XMP/IPTC/comment segments from JPEG bytes without recompressing pixels.
- * Scans across all progressive SOS scans and truncates cleanly at EOI (dropping post-EOI trailers).
+ * Preserves only the non-identifying EXIF orientation tag (2..8) in a minimal APP1 segment so
+ * rotated photos stay upright. Scans across all progressive SOS scans and truncates at EOI.
  */
 export function stripJpegMetadataBytes(bytes: Uint8Array): Uint8Array {
   if (bytes.length < 4 || bytes[0] !== 0xff || bytes[1] !== 0xd8) {
@@ -76,6 +176,7 @@ export function stripJpegMetadataBytes(bytes: Uint8Array): Uint8Array {
 
   const parts: Uint8Array[] = [bytes.subarray(0, 2)]
   let offset = 2
+  let preservedOrientation: number | null = null
 
   while (offset + 1 < bytes.length) {
     if (bytes[offset] !== 0xff) {
@@ -96,6 +197,10 @@ export function stripJpegMetadataBytes(bytes: Uint8Array): Uint8Array {
     // End of Image (EOI): emit marker and drop any post-EOI trailer (e.g. Motion Photo MP4)
     if (marker === 0xd9) {
       parts.push(bytes.subarray(offset, offset + 2))
+      if (preservedOrientation !== null) {
+        const insertIndex = parts.length > 1 && parts[1][0] === 0xff && parts[1][1] === 0xe0 ? 2 : 1
+        parts.splice(insertIndex, 0, buildMinimalOrientationExifSegment(preservedOrientation))
+      }
       return concatBytes(parts)
     }
 
@@ -156,6 +261,13 @@ export function stripJpegMetadataBytes(bytes: Uint8Array): Uint8Array {
       parts.push(bytes.subarray(segmentEnd, nextMarkerOffset))
       offset = nextMarkerOffset
       continue
+    }
+
+    if (marker === 0xe1 && preservedOrientation === null) {
+      const orientation = extractExifOrientationFromApp1(bytes.subarray(offset + 4, segmentEnd))
+      if (orientation !== null && orientation >= 2 && orientation <= 8) {
+        preservedOrientation = orientation
+      }
     }
 
     // Drop APP1..APP15 (EXIF/GPS/XMP/IPTC/ICC/Adobe metadata) and COM (comments)
@@ -443,10 +555,75 @@ export async function detectImageMimeType(file: File): Promise<string> {
   }
 }
 
+let cachedCanvasTrusted: boolean | null = null
+
+/** Clears the cached canvas fingerprinting-protection probe result (for tests). */
+export function resetCanvasTrustCache(): void {
+  cachedCanvasTrusted = null
+}
+
+/**
+ * Detects browsers that randomize canvas pixel readback/exports (such as Tor Browser and Firefox
+ * with `privacy.resistFingerprinting`), which would replace exported photos and thumbnails with
+ * colored noise or stripes.
+ */
+export function isCanvasPixelExportTrusted(): boolean {
+  if (cachedCanvasTrusted !== null) {
+    return cachedCanvasTrusted
+  }
+
+  try {
+    const canvas = document.createElement('canvas')
+    canvas.width = 4
+    canvas.height = 1
+    const ctx = canvas.getContext('2d')
+    if (!ctx || typeof ctx.getImageData !== 'function') {
+      cachedCanvasTrusted = false
+      return false
+    }
+
+    const expected: Array<[number, number, number, number]> = [
+      [17, 134, 211, 255],
+      [240, 51, 92, 255],
+      [33, 199, 77, 255],
+      [120, 64, 188, 255]
+    ]
+    expected.forEach(([r, g, b], idx) => {
+      ctx.fillStyle = `rgb(${r}, ${g}, ${b})`
+      ctx.fillRect(idx, 0, 1, 1)
+    })
+
+    const data = ctx.getImageData(0, 0, 4, 1).data
+    for (let idx = 0; idx < expected.length; idx++) {
+      const [r, g, b, a] = expected[idx]
+      const base = idx * 4
+      if (
+        data[base] !== r ||
+        data[base + 1] !== g ||
+        data[base + 2] !== b ||
+        data[base + 3] !== a
+      ) {
+        cachedCanvasTrusted = false
+        return false
+      }
+    }
+
+    cachedCanvasTrusted = true
+    return true
+  } catch {
+    cachedCanvasTrusted = false
+    return false
+  }
+}
+
 /**
  * Decodes an image in the browser and encodes its pixels only.
  */
 function reencodeImage(imageFile: File, type: string): Promise<Blob> {
+  if (!isCanvasPixelExportTrusted()) {
+    return Promise.reject(new Error('Canvas pixel export is unavailable or randomized'))
+  }
+
   return new Promise((resolve, reject) => {
     const img = new Image()
     const objectUrl = URL.createObjectURL(imageFile)
@@ -496,9 +673,10 @@ function reencodeImage(imageFile: File, type: string): Promise<Blob> {
 /**
  * Removes location, camera data, comments and the modification time from an image.
  *
- * JPEG and PNG are re-encoded, with binary stripping as a fallback. WebP and GIF are stripped in
- * place, because re-encoding would drop their animation. Formats such as HEIC are converted to
- * JPEG, provided that the browser can read them.
+ * JPEG, PNG, WebP and GIF are stripped directly at the byte level so pixel data is never altered
+ * (avoiding Tor Browser / Firefox RFP canvas randomization, Safari canvas size caps, and lossy
+ * recompression) while preserving only JPEG EXIF orientation (2..8). Formats without a binary
+ * stripper such as HEIC are converted to JPEG when the browser can decode and export them cleanly.
  * @throws {ImageMetadataError} if the metadata could not be removed
  */
 export async function stripImageMetadata(imageFile: File): Promise<File> {
@@ -512,14 +690,6 @@ export async function stripImageMetadata(imageFile: File): Promise<File> {
       return createFile(blob, `${extractFileName(imageFile.name)}.jpg`, 'image/jpeg')
     } catch {
       throw new ImageMetadataError(`The browser cannot convert ${type}`)
-    }
-  }
-
-  if (REENCODED_MIME_TYPES.has(type)) {
-    try {
-      return createFile(await reencodeImage(imageFile, type))
-    } catch {
-      // Fall through to deterministic binary metadata stripping when canvas is unavailable
     }
   }
 
@@ -544,6 +714,10 @@ export async function stripImageMetadata(imageFile: File): Promise<File> {
  * @returns A new File object with the cropped image.
  */
 export async function cropImage(imageFile: File, maxSize = 500): Promise<File> {
+  if (!isCanvasPixelExportTrusted()) {
+    throw new Error('Canvas pixel export is unavailable or randomized')
+  }
+
   return new Promise((resolve, reject) => {
     if (!imageFile.type.startsWith('image/')) {
       reject(new Error('Provided file is not an image'))

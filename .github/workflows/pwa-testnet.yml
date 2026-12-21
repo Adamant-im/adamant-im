@@ -11,7 +11,10 @@ permissions:
 
 env:
   PREVIEW_DOMAIN: ${{ github.ref_name == 'master' && 'https://msg-adamant-testnet.surge.sh' || 'https://dev-adamant-testnet.surge.sh' }}
-  CUSTOM_DOMAIN: ${{ github.ref_name == 'master' && 'https://msg-testnet.adamant.im' || 'https://dev-testnet.adamant.im' }}
+  # Keep the custom testnet mirrors on HTTP: README.md and cspDeploymentCheck.ts document them as
+  # HTTP-only so they can connect to HTTP-only testnet ADM nodes without mixed-content blocking
+  # (the *.surge.sh preview domains above cover HTTPS).
+  CUSTOM_DOMAIN: ${{ github.ref_name == 'master' && 'http://msg-testnet.adamant.im' || 'http://dev-testnet.adamant.im' }}
 
 jobs:
   build-and-deploy-to-surge:

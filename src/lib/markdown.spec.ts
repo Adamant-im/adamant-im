@@ -62,9 +62,16 @@ describe('isMailtoAddress', () => {
     }
   })
 
-  it('renders valid mailto links using the target as label and refuses invalid mailto targets', () => {
+  it('renders valid mailto links using the target without a mailto: prefix and refuses invalid mailto targets', () => {
+    expect(renderMarkdown('write to alice@example.com please')).toContain(
+      '<a href="mailto:alice@example.com">alice@example.com</a>'
+    )
+    expect(renderMarkdown('write to alice@example.com please')).not.toContain(
+      '>mailto:alice@example.com<'
+    )
+
     expect(renderMarkdown('[support@adamant.im](mailto:alice@example.com)')).toContain(
-      '<a href="mailto:alice@example.com">mailto:alice@example.com</a>'
+      '<a href="mailto:alice@example.com">alice@example.com</a>'
     )
     expect(renderMarkdown('[support@adamant.im](mailto:alice@example.com)')).not.toContain(
       'support@adamant.im'

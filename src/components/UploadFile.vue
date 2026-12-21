@@ -159,35 +159,39 @@ export default defineComponent({
         }
 
         if (isImage) {
-          // Preview
-          const previewFile = await cropImage(file)
-          const previewDataURL = await readFileAsDataURL(previewFile)
-          const previewArrayBuffer = await readFileAsBuffer(previewFile)
-          const { width: previewWidth, height: previewHeight } =
-            await getImageResolution(previewFile)
-          const previewEncodedFile = await encodeFile(previewArrayBuffer, { to: props.partnerId })
-          const previewCid = await computeCID(previewEncodedFile.binary)
-          if (!session.isActive()) return
+          // Preview: skip cleanly when canvas pixel export is unavailable or randomized (e.g. Tor Browser / RFP)
+          try {
+            const previewFile = await cropImage(file)
+            const previewDataURL = await readFileAsDataURL(previewFile)
+            const previewArrayBuffer = await readFileAsBuffer(previewFile)
+            const { width: previewWidth, height: previewHeight } =
+              await getImageResolution(previewFile)
+            const previewEncodedFile = await encodeFile(previewArrayBuffer, { to: props.partnerId })
+            const previewCid = await computeCID(previewEncodedFile.binary)
+            if (!session.isActive()) return
 
-          // Cache the attachment
-          const previewBlob = new Blob([previewArrayBuffer], { type: previewFile.type })
-          const previewUrl = URL.createObjectURL(previewBlob)
+            // Cache the attachment
+            const previewBlob = new Blob([previewArrayBuffer], { type: previewFile.type })
+            const previewUrl = URL.createObjectURL(previewBlob)
 
-          fileData.preview = {
-            cid: previewCid,
-            file: previewFile,
-            encoded: previewEncodedFile,
-            content: previewDataURL,
-            width: previewWidth!,
-            height: previewHeight!
+            fileData.preview = {
+              cid: previewCid,
+              file: previewFile,
+              encoded: previewEncodedFile,
+              content: previewDataURL,
+              width: previewWidth!,
+              height: previewHeight!
+            }
+
+            store.commit('attachment/setAttachment', {
+              cid: previewCid,
+              publicKey,
+              nonce: previewEncodedFile.nonce,
+              url: previewUrl
+            })
+          } catch {
+            // Fall back to sending the stripped image without a canvas-generated preview
           }
-
-          store.commit('attachment/setAttachment', {
-            cid: previewCid,
-            publicKey,
-            nonce: previewEncodedFile.nonce,
-            url: previewUrl
-          })
         }
 
         emit('file', fileData)

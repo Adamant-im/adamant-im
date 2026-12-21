@@ -112,6 +112,11 @@ describe('Security hardening: Electron, Android, CSP, Tor, API & CI/CD contracts
     expect(previewTeardown).toContain(
       'if: github.event.pull_request.head.repo.full_name == github.repository'
     )
+
+    const pwaTestnet = readRepoFile('.github/workflows/pwa-testnet.yml')
+    expect(pwaTestnet).toContain("'https://msg-adamant-testnet.surge.sh'")
+    expect(pwaTestnet).toContain("'http://msg-testnet.adamant.im'")
+    expect(pwaTestnet).toContain("'http://dev-testnet.adamant.im'")
   })
 
   it('gates dev screens and dev-mode unlock behind import.meta.env.DEV', () => {

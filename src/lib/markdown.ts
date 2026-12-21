@@ -172,8 +172,11 @@ renderer.link = function ({ href, text }) {
   const safeHref = escapeHtml(href)
 
   if (isEmail) {
-    // Display the actual `mailto:` target rather than attacker-controlled link text to prevent label spoofing.
-    return `<a href="${safeHref}">${safeHref}</a>`
+    // Display the actual email target rather than attacker-controlled link text to prevent label
+    // spoofing, without adding an unnecessary `mailto:` prefix for plain email addresses.
+    const emailTarget = href.slice(7)
+    const displayLabel = text === emailTarget ? text : emailTarget
+    return `<a href="${safeHref}">${escapeHtml(displayLabel)}</a>`
   }
 
   // The URL itself is shown as the label, which is the pre-existing behaviour
