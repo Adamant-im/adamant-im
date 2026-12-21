@@ -1,5 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
+import adamant from '@/lib/adamant'
 import { AdmClient, type AdmTransactionRecord } from '../adm/AdmClient'
 import type { AdmNode } from '../adm/AdmNode'
 import { isAllNodesOfflineError, NodeOfflineError } from '../utils/errors'
@@ -141,6 +142,65 @@ describe('AdmClient signing time', () => {
 
   it('keeps the full correction of a device whose clock is hours off', async () => {
     expect(await getSigningDelta([7 * HOUR, 7 * HOUR + 1, 7 * HOUR + 2])).toBe(7 * HOUR)
+  })
+
+  it('treats already-processed and already-confirmed retry responses for the exact signed tx ID as success', async () => {
+    const keypair: any = adamant.makeKeypair(
+      adamant.createPassphraseHash(
+        'abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about'
+      )
+    )
+    const senderPublicKey = Buffer.from(keypair.publicKey).toString('hex')
+    const senderId = adamant.getAddressFromPublicKey(senderPublicKey)
+    const unsignedTx: Record<string, any> = {
+      type: 0,
+      amount: 100_000_000,
+      fee: 50_000_000,
+      timestamp: 250_000_000,
+      senderId,
+      senderPublicKey,
+      recipientId: 'U9999999999999999999',
+      asset: {}
+    }
+    unsignedTx.signature = adamant.transactionSign(unsignedTx, keypair)
+    const expectedId = adamant.getTransactionId(unsignedTx)
+
+    for (const duplicateError of [
+      `Transaction is already processed: ${expectedId}`,
+      `Transaction is already confirmed: ${expectedId}`
+    ]) {
+      const { client } = createClient([null, null])
+      const requestNode1 = vi.fn().mockRejectedValue(new NodeOfflineError())
+      const requestNode2 = vi.fn().mockResolvedValue({
+        success: false,
+        error: duplicateError
+      })
+      client.nodes[0].request = requestNode1
+      client.nodes[1].request = requestNode2
+
+      const result = await client.post('/api/transactions/process', () => ({
+        transaction: unsignedTx
+      }))
+      expect(result).toMatchObject({
+        success: true,
+        transactionId: expectedId
+      })
+      expect(requestNode1).toHaveBeenCalledTimes(1)
+      expect(requestNode2).toHaveBeenCalledTimes(1)
+    }
+
+    // A conflicting ID in an "already processed" error must NOT be promoted to success
+    const { client: conflictClient } = createClient([null, null])
+    conflictClient.nodes[0].request = vi.fn().mockRejectedValue(new NodeOfflineError())
+    conflictClient.nodes[1].request = vi.fn().mockResolvedValue({
+      success: false,
+      error: 'Transaction is already processed: 9999999999999999999'
+    })
+    const conflictResult = await conflictClient.post('/api/transactions/process', () => ({
+      transaction: unsignedTx
+    }))
+    expect(conflictResult.success).toBe(false)
+    expect(conflictResult.transactionId).toBeUndefined()
   })
 
   it('does not believe a node that disagrees with the others', async () => {

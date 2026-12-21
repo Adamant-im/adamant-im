@@ -27,13 +27,6 @@ export function normalizeMessage(abstract) {
   // Direct transfers cannot contain rich chat payloads, including replies and reactions.
   if (abstract.type === Transactions.SEND) {
     abstract = { ...abstract, message: '', i18n: false }
-  } else if (
-    abstract.type === Transactions.CHAT_MESSAGE &&
-    abstract.asset?.chat &&
-    abstract.message === undefined
-  ) {
-    // Undecoded type 8 transaction: never fabricate or carry over unauthenticated text.
-    abstract = { ...abstract, message: '' }
   }
 
   const transaction = {}

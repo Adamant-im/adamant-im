@@ -249,9 +249,10 @@ describe('Security hardening: ADM crypto, KVS, chat authenticity, account bindin
       alice.keypair
     )
 
-    expect(() => admApi.decodeChat(forgedChatTx as any, alice.publicKeyHex)).toThrow(
-      /Failed to authenticate/i
-    )
+    const decodedForged = admApi.decodeChat(forgedChatTx as any, alice.publicKeyHex)
+    expect(decodedForged.id).toBe(forgedChatTx.id)
+    expect(decodedForged.message).toBeUndefined()
+    expect(decodedForged.i18n).toBeUndefined()
 
     // 2. Valid empty comment "" must decode cleanly to "" (and discard node-supplied message)
     const encodedEmpty = utils.encodeMessage('', bob.keypair.publicKey, alice.keypair.privateKey)

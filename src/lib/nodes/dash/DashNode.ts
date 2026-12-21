@@ -77,11 +77,29 @@ export class DashNode extends Node<AxiosInstance> {
         method: 'POST',
         data: params
       })
+      .catch((error) => {
+        // Dash Core answers JSON-RPC errors (such as -5 for an unknown txid) with HTTP 500.
+        // Preserve the JSON-RPC error body without an HTTP 5xx status so `requestWithRetry`
+        // keeps the node online instead of marking all DASH nodes offline.
+        const rpcError = error?.response?.data?.error
+        if (rpcError && Number.isInteger(rpcError.code)) {
+          return { data: { result: undefined as unknown as Result, error: rpcError } }
+        }
+        throw error
+      })
       .then((res) => res.data)
       .then(({ result, error }) => {
-        if (error) throw new Error(error.message)
+        if (error) {
+          const rpcErr = new Error(error.message || 'Dash RPC error') as Error & {
+            code?: string
+            details?: typeof error
+          }
+          rpcErr.code = 'DASH_API'
+          rpcErr.details = error
+          throw rpcErr
+        }
 
-        return result
+        return result as Result
       })
   }
 

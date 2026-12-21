@@ -18,12 +18,19 @@ function isDashTransactionNotFoundError(error: unknown) {
     return false
   }
 
+  const structured = error as {
+    details?: { code?: number; message?: string }
+    response?: { data?: { error?: { code?: number; message?: string }; message?: string } }
+  }
+  if (structured.details?.code === -5 || structured.response?.data?.error?.code === -5) {
+    return true
+  }
+
   const messageCandidates = [
     error instanceof Error ? error.message : '',
-    (error as { response?: { data?: { error?: { message?: string }; message?: string } } }).response
-      ?.data?.error?.message,
-    (error as { response?: { data?: { error?: { message?: string }; message?: string } } }).response
-      ?.data?.message
+    structured.details?.message,
+    structured.response?.data?.error?.message,
+    structured.response?.data?.message
   ]
     .filter((value): value is string => typeof value === 'string')
     .map((value) => value.toLowerCase())

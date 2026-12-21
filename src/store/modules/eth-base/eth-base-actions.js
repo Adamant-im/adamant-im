@@ -31,7 +31,7 @@ const MIN_ESTIMATED_GAS_LIMIT = 21_000
 const MAX_ESTIMATED_GAS_LIMIT = 1_000_000
 
 const UNCERTAIN_BROADCAST_MESSAGE_RE =
-  /timeout|timed out|network error|failed to fetch|abort|econnreset|etimedout|econnrefused|socket hang up|\bstatus\s+code\s+50[234]\b/i
+  /timeout|timed out|network error|failed to fetch|fetch failed|load failed|abort|econnreset|etimedout|econnrefused|epipe|socket hang up|unexpected token|invalid json|not valid json|unexpected end of json|\bstatus\s+code\s+50[234]\b/i
 
 function isUncertainBroadcastError(error) {
   if (!error) return false
@@ -42,11 +42,28 @@ function isUncertainBroadcastError(error) {
   ) {
     return true
   }
-  if (error.name === 'AbortError' || error.name === 'TimeoutError') {
+  if (
+    error instanceof SyntaxError ||
+    error instanceof TypeError ||
+    error.name === 'AbortError' ||
+    error.name === 'TimeoutError' ||
+    error.name === 'FetchError' ||
+    error.name === 'ConnectionError' ||
+    error.name === 'ConnectionTimeoutError'
+  ) {
     return true
   }
   const status = Number(error.response?.status ?? error.statusCode ?? error.status)
   if (status === 502 || status === 503 || status === 504) {
+    return true
+  }
+  // A web3 ResponseError without a numeric JSON-RPC innerError.code came from a non-JSON-RPC
+  // response (for example an HTTP gateway error or malformed proxy body): treat it as uncertain
+  // so the shared nonce reservation is not released without an explicit node rejection.
+  if (
+    (error.name === 'ResponseError' || error.name === 'InvalidResponseError') &&
+    !Number.isInteger(error.innerError?.code)
+  ) {
     return true
   }
 

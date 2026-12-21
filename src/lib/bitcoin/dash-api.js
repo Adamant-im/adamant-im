@@ -4,7 +4,9 @@ import { dash, MAX_DASH_HISTORY_TX_IDS, MAX_DASH_RPC_BATCH_SIZE } from '@/lib/no
 
 class DashApiError extends Error {
   constructor(method, error) {
-    super('Dash API returned an error')
+    super(
+      error?.message ? `Dash API returned an error: ${error.message}` : 'Dash API returned an error'
+    )
 
     this.code = 'DASH_API'
     this.jsonMethod = method
@@ -101,7 +103,18 @@ export default class DashApi extends BtcBaseApi {
    */
   _invoke(method, params) {
     return dash
-      .useClient((client) => client.post('/', { method, params }))
+      .useClient((client) =>
+        client.post('/', { method, params }).catch((error) => {
+          // Dash Core returns JSON-RPC errors (e.g. -5 tx not found, -26 dust) with HTTP 500.
+          // Unwrap valid JSON-RPC error payloads here so `requestWithRetry` does not treat a
+          // healthy node's RPC rejection as a 5xx node outage.
+          const rpcError = error?.response?.data?.error
+          if (rpcError && Number.isInteger(rpcError.code)) {
+            return { data: { error: rpcError } }
+          }
+          throw error
+        })
+      )
       .then(({ data }) => {
         if (data.error) throw new DashApiError(method, data.error)
         return data.result

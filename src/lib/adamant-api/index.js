@@ -887,7 +887,8 @@ export function decodeChat(transaction, key) {
 
   const chat = decoded.asset?.chat
   if (!chat || typeof chat !== 'object') {
-    throw new Error(`Missing chat asset for transaction ${decoded.id}`)
+    logger.log('index.js', 'warn', 'Missing chat asset for Tx', decoded.id)
+    return decoded
   }
 
   // The user may not have a public key, so the message cannot be decoded.
@@ -910,7 +911,10 @@ export function decodeChat(transaction, key) {
   })
 
   if (message === null) {
-    throw new Error(`Failed to authenticate chat message for transaction ${decoded.id}`)
+    // Keep the verified transaction without `message` so payments with undecryptable comments
+    // and undecryptable chat transactions remain visible instead of vanishing with the room.
+    logger.log('index.js', 'warn', 'Failed to authenticate chat message for Tx', decoded.id)
+    return decoded
   }
 
   if (chat.type === MessageType.RICH_CONTENT_MESSAGE) {
@@ -919,7 +923,8 @@ export function decodeChat(transaction, key) {
       decoded.message = JSON.parse(message)
     } catch {
       // Never propagate raw V8 JSON.parse messages, which may echo decrypted chat text.
-      throw new SyntaxError(`Invalid rich chat JSON payload for transaction ${decoded.id}`)
+      logger.log('index.js', 'warn', 'Invalid rich chat JSON payload for Tx', decoded.id)
+      return decoded
     }
   } else {
     // Text message may actually be an internationalizable auto-generated message (we used to have those

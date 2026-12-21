@@ -3,6 +3,7 @@ import {
   GetHeightResponseDto,
   RegisterChatMessageTransaction
 } from '@/lib/schema/client'
+import adamant from '@/lib/adamant'
 import { NODE_LABELS } from '@/lib/nodes/constants'
 import { AllNodesOfflineError } from '@/lib/nodes/utils/errors'
 import { isStringEqualCI } from '@/lib/textHelpers'
@@ -59,21 +60,41 @@ export class AdmClient extends Client<AdmNode> {
   post<P extends Payload = Payload>(url: string, payload: P): Promise<any> {
     let evaluatedPayload: Record<string, any> | undefined
     let hasEvaluatedPayload = false
+    let expectedTransactionId: string | null = null
 
-    return this.requestWithRetry((node) => {
+    return this.requestWithRetry(async (node) => {
       if (!hasEvaluatedPayload) {
         evaluatedPayload =
           typeof payload === 'function'
             ? payload({ timeDelta: this.getSigningTimeDelta(node) })
             : payload
         hasEvaluatedPayload = true
+
+        const tx = evaluatedPayload?.transaction
+        if (tx && typeof tx === 'object' && typeof tx.signature === 'string') {
+          try {
+            expectedTransactionId = adamant.getTransactionId(tx)
+          } catch {
+            expectedTransactionId = null
+          }
+        }
       }
 
-      return node.request({
+      const response = await node.request({
         method: 'post',
         url,
         payload: evaluatedPayload
       })
+
+      if (isAlreadyAcceptedTransactionResponse(response, expectedTransactionId)) {
+        return {
+          ...response,
+          success: true,
+          transactionId: expectedTransactionId
+        }
+      }
+
+      return response
     })
   }
 
@@ -238,6 +259,28 @@ export class AdmClient extends Client<AdmNode> {
 
     return this.useFastest ? this.getFastestNode(nodes) : this.getRandomNode(nodes)
   }
+}
+
+/**
+ * Whether a node rejected a retried signed transaction solely because that exact transaction ID
+ * was already accepted or confirmed by the network (for example after an earlier node timed out
+ * after broadcasting it).
+ */
+function isAlreadyAcceptedTransactionResponse(
+  response: any,
+  expectedTransactionId: string | null
+): boolean {
+  if (!expectedTransactionId || !response || response.success !== false) {
+    return false
+  }
+
+  const errorMessage = typeof response.error === 'string' ? response.error : ''
+  if (!/already\s+(processed|confirmed)/i.test(errorMessage)) {
+    return false
+  }
+
+  const idMatch = errorMessage.match(/\b(\d+)\b/)
+  return Boolean(idMatch && idMatch[1] === expectedTransactionId)
 }
 
 /** Whether the node claims that the transaction is in a block. */

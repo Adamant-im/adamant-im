@@ -1057,7 +1057,11 @@ export default {
           const formattedError = formatSendTxError(error)
           logger.log('SendFundsForm', 'warn', 'Error while sending transaction', formattedError)
           let message = formattedError.errorMessage
-          if (/dust/i.test(message) || error?.response?.data?.error?.code === -26) {
+          if (
+            /dust/i.test(message) ||
+            error?.response?.data?.error?.code === -26 ||
+            error?.details?.code === -26
+          ) {
             message = this.$t('transfer.error_dust_amount')
           } else if (/Invalid JSON RPC Response/i.test(message)) {
             message = this.$t('transfer.error_unknown')

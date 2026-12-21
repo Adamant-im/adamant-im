@@ -172,19 +172,32 @@ export class EthClient extends Client<EthNode> {
     const client = this.getNodeClient()
 
     return new Promise((resolve, reject) => {
+      let settled = false
+      const resolveOnce = (hash: string) => {
+        if (settled) return
+        settled = true
+        resolve(hash)
+      }
+      const rejectOnce = (err: unknown) => {
+        if (settled) return
+        settled = true
+        reject(err)
+      }
+
       try {
-        client
-          .sendSignedTransaction(...args)
+        const promiEvent = client.sendSignedTransaction(...args)
+        promiEvent
           .on('transactionHash', (hash) => {
             if (typeof hash === 'string') {
-              resolve(hash)
+              resolveOnce(hash)
             } else {
-              resolve(bytesToHex(hash))
+              resolveOnce(bytesToHex(hash))
             }
           })
-          .on('error', reject)
+          .on('error', rejectOnce)
+          .catch(rejectOnce)
       } catch (err) {
-        reject(err)
+        rejectOnce(err)
       }
     })
   }
