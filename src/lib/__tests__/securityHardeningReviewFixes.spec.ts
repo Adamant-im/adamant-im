@@ -662,14 +662,15 @@ describe('PR #1064 review security regressions', () => {
       expect(withMalformed.nodes).toEqual([healthySynced])
     })
 
-    it('keeps deep-link displayName ephemeral when persist: false', () => {
-      const state: any = { list: {}, lastChange: 0, lastUpdate: 0 }
+    it('keeps deep-link displayName ephemeral and out of persisted state.list when persist: false', () => {
+      const state: any = { list: {}, transientNames: {}, lastChange: 0, lastUpdate: 0 }
       partnerMutations.displayName(state, {
         partner: ALICE_ADDR,
         displayName: 'Official Support',
         persist: false
       })
-      expect(state.list[ALICE_ADDR].displayName).toBe('Official Support')
+      expect(state.list[ALICE_ADDR]).toBeUndefined()
+      expect(state.transientNames[ALICE_ADDR]).toBe('Official Support')
       expect(state.lastChange).toBe(0)
     })
 

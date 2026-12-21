@@ -35,6 +35,9 @@ function sanitizeRestoredModule(name, value) {
   // Strip legacy signing keys persisted by older app versions before merging into reactive Vuex state
   delete sanitized.privateKey
   delete sanitized.web3Account
+  if (name === 'partners') {
+    delete sanitized.transientNames
+  }
 
   return name === 'partners' ? migratePersistedPartners(sanitized) : sanitized
 }
@@ -93,6 +96,9 @@ export function toPersistedModule(name, value) {
   // Never persist signing keys or web3 account objects inside IndexedDB module snapshots.
   delete module.privateKey
   delete module.web3Account
+  if (name === 'partners') {
+    delete module.transientNames
+  }
 
   if (Cryptos[name.toUpperCase()]) {
     module.transactions = {}

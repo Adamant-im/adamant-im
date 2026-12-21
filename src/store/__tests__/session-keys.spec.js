@@ -202,6 +202,67 @@ describe('account keys in memory', () => {
     expect(getEthPrivateKey(store.state.eth.address)).not.toBe('')
   })
 
+  it('keeps the passphrase off the offline-login error and console output (#1043)', async () => {
+    admGet.mockRejectedValue(new AllNodesOfflineError('adm'))
+    const infoSpy = vi.spyOn(console, 'info').mockImplementation(() => {})
+
+    let caughtError
+    try {
+      await store.dispatch('loginViaPassword', 'password')
+    } catch (err) {
+      caughtError = err
+    }
+
+    expect(caughtError).toBeDefined()
+    expect(caughtError.idbUnlocked).toBe(true)
+    expect(caughtError.account).toBeUndefined()
+    expect(JSON.stringify(caughtError)).not.toContain(PASSPHRASE)
+
+    // Logging the safe code as LoginPasswordForm does must never leak the passphrase
+    console.info(caughtError?.code || caughtError?.name || 'LoginError')
+    const logged = infoSpy.mock.calls.flat().map(String).join(' ')
+    expect(logged).not.toContain(PASSPHRASE)
+
+    // Even after logout, the retained caught error holds no reference to the passphrase
+    await store.dispatch('logout')
+    expect(Object.values(caughtError)).not.toContain(PASSPHRASE)
+    infoSpy.mockRestore()
+  })
+
+  it('cancels a pending password unlock on removePassword from login screen while preserving settings flow', async () => {
+    let resolveAccount
+    admGet.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          resolveAccount = resolve
+        })
+    )
+
+    const pendingUnlock = store.dispatch('loginViaPassword', 'password')
+    // Wait until decryption finishes and `/api/accounts` is in flight
+    await new Promise((resolve) => setTimeout(resolve, 0))
+
+    // User clicks "Remove password" on the login screen before `/api/accounts` returns
+    await store.dispatch('removePassword')
+    resolveAccount({ success: true, account })
+
+    await expect(pendingUnlock).rejects.toMatchObject({ name: 'SessionChangedError' })
+    expect(store.state.IDBReady).toBe(false)
+    expectNoSession()
+
+    // Separate Settings flow: removing the saved password while already logged in keeps session active
+    savePasswordKdfDescriptor(createPasswordKdfDescriptor())
+    admGet.mockResolvedValueOnce({ success: true, account })
+    await store.dispatch('loginViaPassword', 'password')
+    expect(store.getters.isLogged).toBe(true)
+    expect(admApi.isReady()).toBe(true)
+
+    await store.dispatch('removePassword')
+    expect(store.getters.isLogged).toBe(true)
+    expect(admApi.isReady()).toBe(true)
+    expect(store.state.address).toBe(ADDRESS)
+  })
+
   it('invalidates an in-flight login on logout and prevents overlapping logins from corrupting the active session', async () => {
     const PASSPHRASE_B =
       'legal winner thank year wave sausage worth useful legal winner thank yellow'

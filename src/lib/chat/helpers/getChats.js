@@ -44,8 +44,14 @@ export function getChats(startHeight = 0, startOffset = 0, recursive = true) {
 
       allTransactions = [...allTransactions, ...freshTransactions]
 
-      // Advance past hidden protocol messages as well, otherwise polling asks for them again.
-      lastMessageHeight = result.lastProcessedHeight ?? safeTransactions[length - 1]?.height ?? 0
+      // Advance past hidden protocol messages as well, without letting a trailing page of
+      // rejected records (height 0) erase progress from earlier pages.
+      const pageHeight = Number(
+        result.lastProcessedHeight ?? safeTransactions[length - 1]?.height ?? 0
+      )
+      if (Number.isSafeInteger(pageHeight) && pageHeight > lastMessageHeight) {
+        lastMessageHeight = pageHeight
+      }
 
       // recursive
       if (recursive && page + 1 < MAX_GET_CHATS_PAGES) {

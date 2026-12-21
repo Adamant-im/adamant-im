@@ -86,14 +86,23 @@ describe('AdmClient.getTransactionWithCorroboration', () => {
     })
   })
 
-  it('returns a transaction that is not in a block yet without asking other nodes', async () => {
-    const { lookup, asked } = createClient([pending, included])
+  it('checks peer nodes when the first record is still unconfirmed and corroborates on agreement', async () => {
+    for (const answers of [
+      [pending, included, included],
+      [included, pending, included]
+    ]) {
+      await expect(createClient(answers).lookup()).resolves.toEqual({
+        transaction: included,
+        isInclusionCorroborated: true
+      })
+    }
 
+    const { lookup, asked } = createClient([pending, pending])
     await expect(lookup()).resolves.toEqual({
       transaction: pending,
       isInclusionCorroborated: false
     })
-    expect(asked).toEqual([0])
+    expect(asked).toEqual([0, 1])
   })
 
   it('skips unavailable nodes and fails only when none answers', async () => {

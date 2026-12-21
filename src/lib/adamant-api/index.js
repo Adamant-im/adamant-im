@@ -1066,7 +1066,7 @@ function isNoNodeAvailableError(error) {
  * @throws when the login is rejected. `idbUnlocked` is set on the error if the account was
  *   unlocked offline.
  */
-export async function loginViaPassword(password, store, { isAttemptActive } = {}) {
+export async function loginViaPassword(password, store, { isAttemptActive, onOfflineUnlock } = {}) {
   const descriptor = loadPasswordKdfDescriptor()
 
   if (!descriptor) {
@@ -1135,8 +1135,8 @@ export async function loginViaPassword(password, store, { isAttemptActive } = {}
       isStringEqualCI(myAddress, derivedAddress)
     ) {
       commitLogin()
+      onOfflineUnlock?.({ address: derivedAddress, passphrase })
       error.idbUnlocked = true
-      error.account = { address: derivedAddress, passphrase }
     } else {
       lock()
     }

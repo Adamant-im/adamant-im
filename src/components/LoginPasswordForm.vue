@@ -166,7 +166,8 @@ const submit = () => {
       } else {
         emit('error', t('errors.something_went_wrong'))
       }
-      logger.log('LoginPasswordForm', 'info', err)
+      // Log only a safe error code/name — never dump the full error object to console
+      logger.log('LoginPasswordForm', 'info', err?.code || err?.name || 'LoginError')
     })
     .finally(() => {
       showSpinner.value = false

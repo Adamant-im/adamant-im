@@ -184,7 +184,7 @@ adamant.getTransactionId = function (transaction) {
     throw new Error('Transaction Signature is required')
   }
 
-  const hash = adamant.getHash(transaction)
+  const hash = adamant.getHash(transaction, false, false)
 
   const temp = Buffer.alloc(8)
   for (let i = 0; i < 8; i++) {
@@ -365,6 +365,12 @@ adamant.getBytes = function (transaction, skipSignature = false, skipSecondSigna
   }
 
   if (!skipSecondSignature && transaction.signSignature) {
+    if (
+      typeof transaction.signSignature !== 'string' ||
+      !/^[0-9a-fA-F]{128}$/.test(transaction.signSignature)
+    ) {
+      throw new Error('Invalid ADM transaction second signature')
+    }
     const signSignatureBuffer = Buffer.from(transaction.signSignature, 'hex')
     for (let i = 0; i < signSignatureBuffer.length; i++) {
       bb.writeByte(signSignatureBuffer[i])
@@ -437,6 +443,22 @@ adamant.verifyTransaction = function (transaction) {
       normalizeCryptoBytes(transaction.signature, 'Signature'),
       normalizeCryptoBytes(transaction.senderPublicKey, 'Sender public key')
     )
+
+    if (
+      transaction.signSignature !== undefined &&
+      transaction.signSignature !== null &&
+      transaction.signSignature !== ''
+    ) {
+      if (
+        typeof transaction.signSignature !== 'string' ||
+        !/^[0-9a-fA-F]{128}$/.test(transaction.signSignature) ||
+        !hasCanonicalEd25519Scalar(
+          normalizeCryptoBytes(transaction.signSignature, 'Second signature')
+        )
+      ) {
+        return false
+      }
+    }
 
     if (!isValidSignature) return false
 

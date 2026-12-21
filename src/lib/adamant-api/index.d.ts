@@ -207,7 +207,10 @@ export type CurrentAccountWithPassphrase = CurrentAccount & {
 export function loginViaPassword(
   password: string,
   store: Store<RootState>,
-  options?: { isAttemptActive?: () => boolean }
+  options?: {
+    isAttemptActive?: () => boolean
+    onOfflineUnlock?: (account: CurrentAccountWithPassphrase) => Promise<void> | void
+  }
 ): Promise<CurrentAccountWithPassphrase>
 
 type GetChatRoomsParams = Pick<

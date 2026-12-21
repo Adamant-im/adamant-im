@@ -8,11 +8,14 @@ import { logger } from '@/utils/devTools/logger'
 
 const CONTACT_LIST_KEY = 'contact_list'
 const UPDATE_TIMEOUT = 3 * 60 * 1000 // 3 min
+const FAILED_FETCH_RETRY_TIMEOUT = 30 * 1000 // 30 s cooldown after failed contact-list reads
 const SAVE_TIMEOUT = 30 * 1000 // 30 s
 const MAXIMUM_ADDRESSES = 20 // maximum crypto addresses to fetch from KVS
 const ADDRESS_VALID_TIMEOUT = 3 * 60 * 60 * 1000 // check crypto address from KVS consistency not often, than 3 hours
 
 let bgTimer = null
+let lastFailedFetchAt = 0
+let isFetchingContacts = false
 
 export default {
   /**
@@ -26,6 +29,8 @@ export default {
     root: true,
     handler(context) {
       clearInterval(bgTimer)
+      lastFailedFetchAt = 0
+      isFetchingContacts = false
       context.commit('reset')
     }
   },
@@ -138,22 +143,40 @@ export default {
    * @param {any} context Vuex action context
    */
   fetchContactsList(context) {
+    const now = Date.now()
     const lastUpdate = context.state.lastUpdate
 
-    // Check if it's time to update
-    if (Date.now() - lastUpdate < UPDATE_TIMEOUT) return
+    // Check if it's time to update or if a fetch is already in flight / cooling down after failure
+    if (
+      isFetchingContacts ||
+      now - lastUpdate < UPDATE_TIMEOUT ||
+      now - lastFailedFetchAt < FAILED_FETCH_RETRY_TIMEOUT
+    ) {
+      return
+    }
 
     const session = createSessionGuard()
+    isFetchingContacts = true
 
     return admApi
-      .getStored(CONTACT_LIST_KEY, undefined, 1, { requireEncrypted: true })
+      .getStored(CONTACT_LIST_KEY, undefined, 1, {
+        requireEncrypted: true,
+        throwOnUnavailable: true
+      })
       .then((cl) => {
         if (!session.isActive()) return
+        lastFailedFetchAt = 0
         context.commit('contactList', cl)
       })
-      .catch((err) =>
+      .catch((err) => {
+        if (session.isActive()) {
+          lastFailedFetchAt = Date.now()
+        }
         logger.log('partner-actions', 'warn', 'Failed to fetch contact list', err?.name || 'Error')
-      )
+      })
+      .finally(() => {
+        isFetchingContacts = false
+      })
   },
 
   /**

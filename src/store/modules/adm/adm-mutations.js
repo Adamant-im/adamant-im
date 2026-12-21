@@ -30,8 +30,10 @@ export default {
   transactions(state, payload) {
     const updateTimestamps = payload.updateTimestamps
     const transactions = updateTimestamps ? payload.transactions : payload
-    let minHeight = (updateTimestamps && payload.minHeight) || Infinity
-    let maxHeight = (updateTimestamps && payload.maxHeight) || -1
+    const hasExplicitMinHeight = updateTimestamps && payload.minHeight !== undefined
+    const hasExplicitMaxHeight = updateTimestamps && payload.maxHeight !== undefined
+    let minHeight = hasExplicitMinHeight ? payload.minHeight : Infinity
+    let maxHeight = hasExplicitMaxHeight ? payload.maxHeight : -1
 
     const address = state.address
     transactions.forEach((tx) => {
@@ -49,9 +51,15 @@ export default {
               : 'REGISTERED'
       }
 
+      // Only derive height cursors from individual tx records when the API did not supply
+      // explicit bounded page cursors (`minHeight` / `maxHeight`).
       if (tx.height && updateTimestamps) {
-        minHeight = Math.min(minHeight, tx.height)
-        maxHeight = Math.max(maxHeight, tx.height)
+        if (!hasExplicitMinHeight) {
+          minHeight = Math.min(minHeight, tx.height)
+        }
+        if (!hasExplicitMaxHeight) {
+          maxHeight = Math.max(maxHeight, tx.height)
+        }
       }
     })
 

@@ -221,7 +221,16 @@ const store = {
       const attemptId = ++loginAttemptId
       const isAttemptActive = () => attemptId === loginAttemptId
 
-      return loginViaPassword(password, this, { isAttemptActive })
+      return loginViaPassword(password, this, {
+        isAttemptActive,
+        onOfflineUnlock: (account) => {
+          if (isAttemptActive()) {
+            // Finish local initialization (IDB sync + wallet key setup) inside trusted flow
+            // without ever attaching the passphrase to the rethrown error object.
+            completePasswordLogin(commit, dispatch, account)
+          }
+        }
+      })
         .then((account) => {
           if (!isAttemptActive()) {
             throw new SessionChangedError()
@@ -235,10 +244,7 @@ const store = {
             throw error
           }
 
-          if (error?.idbUnlocked && error?.account) {
-            // Finish local initialization (IDB sync + wallet key setup) for offline unlock
-            completePasswordLogin(commit, dispatch, error.account)
-          } else if (!error?.idbUnlocked) {
+          if (!error?.idbUnlocked) {
             // Any non-offline failure must leave nothing behind
             dispatch('reset')
           }
@@ -319,7 +325,15 @@ const store = {
         return encryptedPassword
       })
     },
-    removePassword({ commit }) {
+    removePassword({ commit, getters }) {
+      // When invoked from the login screen (no active logged-in session), cancel any in-flight
+      // password unlock and clear provisional signing keys so a late response cannot restore access.
+      if (!getters?.isLogged) {
+        loginAttemptId += 1
+        lock()
+        cache.resetCachedSeed()
+      }
+
       commit('resetPassword')
       commit('setIDBReady', false)
       commit('options/updateOption', { key: 'stayLoggedIn', value: false })

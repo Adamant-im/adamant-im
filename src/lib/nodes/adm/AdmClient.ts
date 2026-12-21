@@ -174,6 +174,7 @@ export class AdmClient extends Client<AdmNode> {
     const payload = { id, returnAsset: 1 }
     const triedNodes = new Set<string>()
     const acceptedRecords: AdmTransactionRecord[] = []
+    let provisionalRecord: AdmTransactionRecord | null = null
     let hasAnswer = false
     let nextNode: AdmNode | undefined = this.getNode()
 
@@ -191,19 +192,16 @@ export class AdmClient extends Client<AdmNode> {
         hasAnswer = true
 
         if (record && isAcceptable(record)) {
-          // Not in a block yet: if no node has reported inclusion yet, return early.
-          // If an earlier node already reported inclusion, skip this lagging/deviating node
-          // and keep asking remaining nodes instead of letting one node block confirmation.
+          // Retain an acceptable unconfirmed record as fallback, and continue checking bounded
+          // independent peers so a lagging fastest node cannot pin a confirmed transfer forever.
           if (!isIncluded(record)) {
-            if (acceptedRecords.length === 0) {
-              return { transaction: record, isInclusionCorroborated: false }
-            }
+            provisionalRecord ??= record
           } else if (acceptedRecords.some((accepted) => isSameInclusion(accepted, record))) {
             return { transaction: record, isInclusionCorroborated: true }
           } else {
             acceptedRecords.push(record)
           }
-        } else if (!record && acceptedRecords.length === 0) {
+        } else if (!record && acceptedRecords.length === 0 && !provisionalRecord) {
           // With random selection retries naturally rotate across nodes; when pinned to the
           // fastest node, check a second independent node before trusting a not-found answer.
           if (!this.useFastest || triedNodes.size >= 2) {
@@ -213,12 +211,12 @@ export class AdmClient extends Client<AdmNode> {
       } catch (error) {
         if (this.isNodeUnavailableError(error)) {
           this.markNodeAsUnavailable(node)
-        } else if (acceptedRecords.length === 0) {
+        } else if (acceptedRecords.length === 0 && !provisionalRecord) {
           throw error
         }
       }
 
-      if (triedNodes.size >= MAX_TRANSACTION_LOOKUP_NODES && acceptedRecords.length > 0) break
+      if (triedNodes.size >= MAX_TRANSACTION_LOOKUP_NODES) break
       nextNode = this.pickNode(triedNodes)
     }
 
@@ -227,7 +225,10 @@ export class AdmClient extends Client<AdmNode> {
       throw new AllNodesOfflineError(this.type)
     }
 
-    return { transaction: acceptedRecords[0] ?? null, isInclusionCorroborated: false }
+    return {
+      transaction: acceptedRecords[0] ?? provisionalRecord ?? null,
+      isInclusionCorroborated: false
+    }
   }
 
   private pickNode(excludedUrls: Set<string>): AdmNode | undefined {

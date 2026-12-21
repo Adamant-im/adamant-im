@@ -19,15 +19,27 @@ export default {
   displayName(state, { partner, displayName, persist = true }) {
     if (UNSAFE_OBJECT_KEYS.has(partner)) return
 
+    if (persist === false) {
+      if (!state.transientNames || typeof state.transientNames !== 'object') {
+        state.transientNames = {}
+      }
+      state.transientNames[partner] = displayName
+      return
+    }
+
     if (Object.prototype.hasOwnProperty.call(state.list, partner)) {
       state.list[partner].displayName = displayName
     } else {
       // if partner is not in the list, add
       state.list[partner] = { displayName }
     }
-    if (persist !== false) {
-      state.lastChange = Date.now()
+    if (
+      state.transientNames &&
+      Object.prototype.hasOwnProperty.call(state.transientNames, partner)
+    ) {
+      delete state.transientNames[partner]
     }
+    state.lastChange = Date.now()
   },
 
   /**
@@ -83,6 +95,12 @@ export default {
           state.list[uid] = Object.assign({}, state.list[uid], {
             displayName: entry.displayName
           })
+          if (
+            state.transientNames &&
+            Object.prototype.hasOwnProperty.call(state.transientNames, uid)
+          ) {
+            delete state.transientNames[uid]
+          }
         }
       })
     }
