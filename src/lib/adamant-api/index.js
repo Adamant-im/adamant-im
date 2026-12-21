@@ -12,6 +12,7 @@ import {
   isAllNodesOfflineError,
   isNodeOfflineError
 } from '@/lib/nodes/utils/errors'
+import { SessionChangedError } from '@/lib/accountSession'
 import { i18n } from '@/i18n'
 import store from '@/store'
 import { isStringEqualCI } from '@/lib/textHelpers'
@@ -67,6 +68,41 @@ function signTransaction(transaction, timeDelta) {
 }
 
 const MAX_CHATROOM_RECURSIVE_PAGES = 20
+const MAX_HEIGHT_WATERMARK_SLACK = 1000
+
+const ALLOWED_CHAT_TX_TYPES = new Set([Transactions.SEND, Transactions.CHAT_MESSAGE])
+
+function sanitizeBoundedHeight(rawHeight) {
+  const height = Number(rawHeight)
+  if (!Number.isSafeInteger(height) || height <= 0) return null
+
+  const syncedHeight = typeof client.getSyncedHeight === 'function' ? client.getSyncedHeight() : 0
+  if (syncedHeight > 0 && height > syncedHeight + MAX_HEIGHT_WATERMARK_SLACK) {
+    return null
+  }
+
+  return height
+}
+
+function isTransactionParticipant(transaction, address) {
+  if (!transaction || !address) return false
+
+  return (
+    isStringEqualCI(transaction.senderId, address) ||
+    isStringEqualCI(transaction.recipientId, address)
+  )
+}
+
+function isTransactionBetweenPair(transaction, address1, address2) {
+  if (!transaction || !address1 || !address2) return false
+
+  return (
+    (isStringEqualCI(transaction.senderId, address1) &&
+      isStringEqualCI(transaction.recipientId, address2)) ||
+    (isStringEqualCI(transaction.senderId, address2) &&
+      isStringEqualCI(transaction.recipientId, address1))
+  )
+}
 
 /**
  * Clears and zeroes in-memory account key material so nothing can sign or decrypt after logout
@@ -228,7 +264,7 @@ export async function getPublicKey(address = '') {
   // @todo remove returning cached keys and use getCachedPublicKey instead
   const publicKeyCached = store.getters.publicKey(address)
 
-  if (publicKeyCached) {
+  if (publicKeyCached && isPublicKeyBoundToAddress(address, publicKeyCached)) {
     return publicKeyCached
   }
 
@@ -254,7 +290,7 @@ export async function getPublicKey(address = '') {
 export function getCachedPublicKey(address = '') {
   const publicKeyCached = store.getters.publicKey(address)
 
-  if (publicKeyCached) {
+  if (publicKeyCached && isPublicKeyBoundToAddress(address, publicKeyCached)) {
     return publicKeyCached
   }
 }
@@ -463,7 +499,11 @@ export function isTransactionSignatureValidOrAbsent(transaction) {
 export function omitLocalTransactionFields(transaction) {
   const sanitized = { ...transaction }
   delete sanitized.isInclusionCorroborated
+  delete sanitized.hasInclusionConflict
   delete sanitized.status
+  delete sanitized.message
+  delete sanitized.i18n
+  delete sanitized.data
 
   return sanitized
 }
@@ -477,7 +517,12 @@ export function omitLocalTransactionFields(transaction) {
  * @param {{ requireEncrypted?: boolean }} [options]
  * @returns {Promise<any>}
  */
-export function getStored(key, ownerAddress, records = 1, { requireEncrypted = false } = {}) {
+export function getStored(
+  key,
+  ownerAddress,
+  records = 1,
+  { requireEncrypted = false, throwOnUnavailable = false } = {}
+) {
   if (!ownerAddress) {
     ownerAddress = myAddress
   }
@@ -490,10 +535,18 @@ export function getStored(key, ownerAddress, records = 1, { requireEncrypted = f
   }
 
   return client.get('/api/states/get', params).then((response) => {
-    if (response.success && Array.isArray(response.transactions)) {
+    if (response?.success && Array.isArray(response.transactions)) {
       const verifiedTransactions = response.transactions
         .filter((tx) => isVerifiedKvsTransaction(tx, ownerAddress, key))
         .sort((a, b) => (Number(b.timestamp) || 0) - (Number(a.timestamp) || 0))
+
+      if (
+        throwOnUnavailable &&
+        response.transactions.length > 0 &&
+        verifiedTransactions.length === 0
+      ) {
+        throw new Error(`KVS response for ${key} contained no verifiable transactions`)
+      }
 
       if (records > 1) {
         // Return only cryptographically verified KVS transactions
@@ -503,6 +556,10 @@ export function getStored(key, ownerAddress, records = 1, { requireEncrypted = f
         const storedValue = tx && tx.asset && tx.asset.state && tx.asset.state.value
         return tryDecodeStoredValue(storedValue, { requireEncrypted })
       }
+    }
+
+    if (throwOnUnavailable) {
+      throw new Error(`KVS read unavailable for ${key}`)
     }
 
     return null
@@ -589,8 +646,9 @@ export function storeCryptoAddress(crypto, address) {
   // variable changes later (e.g. when logging into another account)
   const localMyAddress = myAddress
 
-  // Don't store crypto address twice, check it first in KVS
-  return getStored(key, myAddress, 20)
+  // Don't store crypto address twice, check it first in KVS.
+  // Require a verified KVS read so an unavailable/malicious response never triggers a paid write.
+  return getStored(key, myAddress, 20, { throwOnUnavailable: true })
     .then((stored) => {
       if (myAddress !== localMyAddress) {
         return Promise.reject(
@@ -628,8 +686,9 @@ export function storeCryptoAddress(crypto, address) {
  * @returns {Promise<{success: boolean, transactions: Array, fetchedCount: number, minHeight: number, maxHeight: number}>}
  */
 export function getTransactions(options = {}) {
+  const accountAddress = myAddress
   const query = {
-    inId: myAddress,
+    inId: accountAddress,
     limit: TX_CHUNK_SIZE,
     // The signature covers the asset: without it a transfer with a comment cannot be verified
     returnAsset: 1
@@ -653,18 +712,26 @@ export function getTransactions(options = {}) {
 
   return client.get('/api/transactions', query).then((response) => {
     if (response && Array.isArray(response.transactions)) {
-      const heights = response.transactions
-        .map((tx) => Number(tx?.height))
-        .filter((height) => height > 0)
+      const verifiedTransactions = response.transactions
+        .filter(
+          (tx) => isTransactionSignatureValid(tx) && isTransactionParticipant(tx, accountAddress)
+        )
+        .map((tx) => omitLocalTransactionFields(tx))
+
+      const rawBoundedHeights = response.transactions
+        .map((tx) => sanitizeBoundedHeight(tx?.height))
+        .filter((height) => height !== null)
+
+      const verifiedHeights = verifiedTransactions
+        .map((tx) => sanitizeBoundedHeight(tx?.height))
+        .filter((height) => height !== null)
 
       return {
         ...response,
-        transactions: response.transactions
-          .filter((tx) => isTransactionSignatureValid(tx))
-          .map((tx) => omitLocalTransactionFields(tx)),
+        transactions: verifiedTransactions,
         fetchedCount: response.transactions.length,
-        minHeight: Math.min(...heights),
-        maxHeight: Math.max(...heights)
+        minHeight: rawBoundedHeights.length > 0 ? Math.min(...rawBoundedHeights) : Infinity,
+        maxHeight: verifiedHeights.length > 0 ? Math.max(...verifiedHeights) : -1
       }
     }
 
@@ -702,8 +769,9 @@ export function getTransaction(id) {
  * @returns {Promise<{count: number, transactions: Array}>}
  */
 export function getChats(from = 0, offset = 0, orderBy = 'desc') {
+  const accountAddress = myAddress
   const params = {
-    inId: myAddress,
+    inId: accountAddress,
     includeDirectTransfers: 1,
     orderBy: `timestamp:${orderBy}`
   }
@@ -718,14 +786,37 @@ export function getChats(from = 0, offset = 0, orderBy = 'desc') {
 
   return client.get('/api/chats/get', params).then((response) => {
     const { count, transactions, nodeTimestamp } = response
-    const fetchedCount = transactions.length
-    const lastProcessedHeight = transactions[transactions.length - 1]?.height || 0
+    const rawTransactions = Array.isArray(transactions) ? transactions : []
+    const fetchedCount = rawTransactions.length
 
-    const promises = transactions.filter(isChatTransactionVisible).map((receivedTransaction) => {
-      if (!isTransactionSignatureValid(receivedTransaction)) {
-        logger.error('adamant-api', 'Dropped transaction with invalid signature or ID', {
-          id: receivedTransaction.id
+    let lastProcessedHeight = 0
+    const recordVerifiedHeight = (tx) => {
+      const height = sanitizeBoundedHeight(tx?.height)
+      if (height !== null && height > lastProcessedHeight) {
+        lastProcessedHeight = height
+      }
+    }
+
+    const promises = rawTransactions.map((receivedTransaction) => {
+      if (!ALLOWED_CHAT_TX_TYPES.has(Number(receivedTransaction?.type))) {
+        return Promise.resolve(null)
+      }
+
+      if (
+        !isTransactionSignatureValid(receivedTransaction) ||
+        !isTransactionParticipant(receivedTransaction, accountAddress)
+      ) {
+        logger.error('adamant-api', 'Dropped transaction with invalid signature or participant', {
+          id: receivedTransaction?.id
         })
+        return Promise.resolve(null)
+      }
+
+      // Advance the height watermark only for cryptographically verified transactions belonging
+      // to this account (including hidden AIP-6 signal messages so polling never stalls on them).
+      recordVerifiedHeight(receivedTransaction)
+
+      if (!isChatTransactionVisible(receivedTransaction)) {
         return Promise.resolve(null)
       }
 
@@ -735,7 +826,7 @@ export function getChats(from = 0, offset = 0, orderBy = 'desc') {
         return Promise.resolve(transaction)
       }
 
-      const isIncoming = isStringEqualCI(transaction.recipientId, myAddress)
+      const isIncoming = isStringEqualCI(transaction.recipientId, accountAddress)
       // The polling path accepts keys from the node just like the socket does, so it needs the
       // same binding check. Without it a compromised node could substitute its own key together
       // with a matching ciphertext here, and the message would decode as if a trusted contact
@@ -824,7 +915,12 @@ export function decodeChat(transaction, key) {
 
   if (chat.type === MessageType.RICH_CONTENT_MESSAGE) {
     // So-called rich-text messages of type 2 are actually JSON objects
-    decoded.message = JSON.parse(message)
+    try {
+      decoded.message = JSON.parse(message)
+    } catch {
+      // Never propagate raw V8 JSON.parse messages, which may echo decrypted chat text.
+      throw new SyntaxError(`Invalid rich chat JSON payload for transaction ${decoded.id}`)
+    }
   } else {
     // Text message may actually be an internationalizable auto-generated message (we used to have those
     // at the beginning)
@@ -881,12 +977,17 @@ export function decodeTransaction(transaction, address) {
     throw new Error(`Invalid transaction signature or ID for tx ${transaction?.id}`)
   }
 
-  if (transaction.type === 0) {
-    // ADM transfer transaction doesn't have `asset` property, nothing to decode
-    return transaction
+  const sanitized = {
+    ...omitLocalTransactionFields(transaction),
+    isInclusionCorroborated: transaction.isInclusionCorroborated === true
   }
 
-  return decodeChat(transaction, getVerifiedCounterpartyPublicKey(transaction, address))
+  if (sanitized.type === Transactions.SEND) {
+    // ADM transfer transaction doesn't have `asset` property, nothing to decode
+    return sanitized
+  }
+
+  return decodeChat(sanitized, getVerifiedCounterpartyPublicKey(sanitized, address))
 }
 
 /**
@@ -919,16 +1020,24 @@ function getI18nMessage(message, senderId) {
  * @param {string} Passphrase
  * @return Promise<string> User address
  */
-export function loginOrRegister(passphrase) {
+export function loginOrRegister(passphrase, { isAttemptActive } = {}) {
+  if (isAttemptActive && !isAttemptActive()) {
+    return Promise.reject(new SessionChangedError())
+  }
+
   try {
     unlock(passphrase)
   } catch (e) {
-    lock()
+    if (!isAttemptActive || isAttemptActive()) {
+      lock()
+    }
     return Promise.reject(e)
   }
 
   return getCurrentAccount().catch((err) => {
-    lock()
+    if (!isAttemptActive || isAttemptActive()) {
+      lock()
+    }
     throw err
   })
 }
@@ -957,7 +1066,7 @@ function isNoNodeAvailableError(error) {
  * @throws when the login is rejected. `idbUnlocked` is set on the error if the account was
  *   unlocked offline.
  */
-export async function loginViaPassword(password, store) {
+export async function loginViaPassword(password, store, { isAttemptActive } = {}) {
   const descriptor = loadPasswordKdfDescriptor()
 
   if (!descriptor) {
@@ -965,25 +1074,69 @@ export async function loginViaPassword(password, store) {
   }
 
   const encryptedPassword = await encryptPassword(password, descriptor)
-  const persistedState = await readPersistedState(encryptedPassword)
-  const passphrase = Base64.decode(persistedState.passphrase || '')
+  if (isAttemptActive && !isAttemptActive()) {
+    throw new SessionChangedError()
+  }
 
+  const persistedState = await readPersistedState(encryptedPassword)
+  if (isAttemptActive && !isAttemptActive()) {
+    throw new SessionChangedError()
+  }
+
+  const passphrase = Base64.decode(persistedState.passphrase || '')
+  if (!passphrase) {
+    throw new Error('Restored password snapshot is missing passphrase')
+  }
+
+  let derivedAddress
   const commitLogin = () => {
-    applyPersistedState(store, persistedState)
+    const stateToApply = {
+      ...persistedState,
+      address: derivedAddress
+    }
+    applyPersistedState(store, stateToApply)
     store.commit('setPassword', encryptedPassword)
   }
 
   try {
-    unlock(passphrase)
+    if (isAttemptActive && !isAttemptActive()) {
+      throw new SessionChangedError()
+    }
+
+    derivedAddress = unlock(passphrase)
+
+    if (
+      typeof persistedState.address === 'string' &&
+      persistedState.address.length > 0 &&
+      !isStringEqualCI(persistedState.address, derivedAddress)
+    ) {
+      throw new Error(
+        `Persisted account address ${persistedState.address} does not match derived ${derivedAddress}`
+      )
+    }
 
     const account = await getCurrentAccount()
+    if (isAttemptActive && !isAttemptActive()) {
+      throw new SessionChangedError()
+    }
+
     commitLogin()
 
-    return { ...account, passphrase }
+    return { ...account, address: derivedAddress, passphrase }
   } catch (error) {
-    if (isNoNodeAvailableError(error) && isReady()) {
+    if (isAttemptActive && !isAttemptActive()) {
+      throw error
+    }
+
+    if (
+      isNoNodeAvailableError(error) &&
+      isReady() &&
+      derivedAddress &&
+      isStringEqualCI(myAddress, derivedAddress)
+    ) {
       commitLogin()
       error.idbUnlocked = true
+      error.account = { address: derivedAddress, passphrase }
     } else {
       lock()
     }
@@ -1014,7 +1167,15 @@ export async function getChatRooms(address, params) {
   const fetchedCount = chats.length
 
   const messages = chats.flatMap((chat) => {
+    if (!ALLOWED_CHAT_TX_TYPES.has(Number(chat.lastTransaction?.type))) {
+      return []
+    }
+
     if (!isChatTransactionVisible(chat.lastTransaction)) {
+      return []
+    }
+
+    if (!isTransactionParticipant(chat.lastTransaction, address)) {
       return []
     }
 
@@ -1025,7 +1186,13 @@ export async function getChatRooms(address, params) {
       return []
     }
 
-    const lastTransaction = omitLocalTransactionFields(chat.lastTransaction)
+    const isSignatureVerified =
+      typeof chat.lastTransaction.signature === 'string' &&
+      chat.lastTransaction.signature.length > 0
+    const lastTransaction = {
+      ...omitLocalTransactionFields(chat.lastTransaction),
+      isSignatureVerified
+    }
     const isOutgoing = isStringEqualCI(lastTransaction.senderId, address)
     const partner = isOutgoing
       ? {
@@ -1046,7 +1213,7 @@ export async function getChatRooms(address, params) {
     }
 
     try {
-      if (lastTransaction.type === 0) {
+      if (lastTransaction.type === Transactions.SEND) {
         return [lastTransaction]
       }
 
@@ -1060,12 +1227,11 @@ export async function getChatRooms(address, params) {
     }
   })
   // This watermark drives the account-wide getChats() poll. It must not advance past a room
-  // transaction that was hidden or rejected above: the chatrooms response contains only one last
-  // transaction per room, so doing so could skip an earlier visible message in the same room.
-  const lastMessageHeight = messages.reduce(
-    (highest, message) => Math.max(highest, message.height || 0),
-    0
-  )
+  // transaction that was hidden, rejected, or outside the synced height range.
+  const lastMessageHeight = messages.reduce((highest, message) => {
+    const height = sanitizeBoundedHeight(message.height)
+    return height !== null ? Math.max(highest, height) : highest
+  }, 0)
 
   return {
     messages,
@@ -1139,16 +1305,29 @@ export async function getChatRoomMessages(address1, address2, paramsArg, recursi
         addedUniqueIds++
       }
 
+      if (!ALLOWED_CHAT_TX_TYPES.has(Number(message.type))) {
+        return []
+      }
+
       if (!isChatTransactionVisible(message)) {
         return []
       }
 
-      if (!isTransactionSignatureValid(message)) {
-        logger.error('adamant-api', 'Dropped chatroom message with invalid signature or ID', {
-          id: message.id
-        })
+      if (
+        !isTransactionSignatureValid(message) ||
+        !isTransactionBetweenPair(message, address1, address2)
+      ) {
+        logger.error(
+          'adamant-api',
+          'Dropped chatroom message with invalid signature, ID, or participants',
+          {
+            id: message.id
+          }
+        )
         return []
       }
+
+      message.isSignatureVerified = true
 
       const isOutgoing = isStringEqualCI(message.senderId, address1)
       const counterpartyId = isOutgoing ? message.recipientId : message.senderId

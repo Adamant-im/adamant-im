@@ -62,10 +62,10 @@ export default {
       state.transactionsCount = txCount
     }
 
-    if (minHeight < state.minHeight) {
+    if (Number.isSafeInteger(minHeight) && minHeight > 0 && minHeight < state.minHeight) {
       state.minHeight = minHeight
     }
-    if (maxHeight > state.maxHeight) {
+    if (Number.isSafeInteger(maxHeight) && maxHeight > state.maxHeight) {
       state.maxHeight = maxHeight
     }
   },

@@ -95,7 +95,7 @@ describe('direct transaction fetch key binding', () => {
     expect(() => decodeTransaction(forged, MY_ADDRESS)).toThrow(/Invalid transaction signature/)
   })
 
-  it('leaves plain ADM transfers alone, they carry nothing to decode', () => {
+  it('leaves plain ADM transfers alone and strips node-injected local fields', () => {
     const transfer = sign(
       {
         type: 0,
@@ -107,7 +107,10 @@ describe('direct transaction fetch key binding', () => {
       PARTNER_KEYPAIR
     )
 
-    expect(decodeTransaction(transfer, MY_ADDRESS)).toBe(transfer)
+    expect(decodeTransaction({ ...transfer, message: 'spoofed', i18n: true }, MY_ADDRESS)).toEqual({
+      ...transfer,
+      isInclusionCorroborated: false
+    })
   })
 
   it('matches the address case-insensitively, as the rest of the API does', () => {

@@ -9,6 +9,7 @@ import type { NodeInfo } from '@/types/wallets'
 
 const DEFAULT_ADM_REQUEST_TIMEOUT_MS = 25_000
 const STRICT_PORT_PATTERN = /^\d{1,5}$/
+const MAX_ADM_EPOCH_TIMESTAMP = 0x7fffffff
 
 export function parseValidWsPort(port: unknown): string | null {
   if (port === undefined || port === null) return null
@@ -94,7 +95,13 @@ export class AdmNode extends Node<AxiosInstance> {
         const body = response.data
         // Refresh time delta on each request. The value is the node's claim: before signing,
         // `AdmClient.getSigningTimeDelta()` compares it with the other nodes.
-        if (body && Number.isFinite(body.nodeTimestamp)) {
+        if (
+          body &&
+          typeof body.nodeTimestamp === 'number' &&
+          Number.isInteger(body.nodeTimestamp) &&
+          body.nodeTimestamp >= 0 &&
+          body.nodeTimestamp <= MAX_ADM_EPOCH_TIMESTAMP
+        ) {
           this.timeDelta = utils.epochTime() - body.nodeTimestamp
           this.isTimeDeltaKnown = true
         }
@@ -126,6 +133,9 @@ export class AdmNode extends Node<AxiosInstance> {
     if (success) {
       const readableVersion = version.version
       const height = Number(network.height)
+      if (!Number.isSafeInteger(height) || height < 0) {
+        throw new Error('Node returned an invalid height')
+      }
       const validatedWsPort = wsClient ? parseValidWsPort(wsClient.port) : null
       const socketSupport = Boolean(wsClient?.enabled && validatedWsPort !== null)
       const wsPort = validatedWsPort ?? ''

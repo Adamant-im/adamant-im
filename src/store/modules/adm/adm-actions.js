@@ -1,5 +1,8 @@
 import * as admApi from '@/lib/adamant-api'
+import { createSessionGuard } from '@/lib/accountSession'
 import adm from '../../../lib/nodes/adm'
+
+const MAX_ADM_HISTORY_PAGES = 20
 
 export default {
   /** Starts background sync after login */
@@ -32,7 +35,8 @@ export default {
    * Retrieves new transactions: those that follow the most recently retrieved one.
    * @param {any} context Vuex action context
    */
-  async getNewTransactions(context) {
+  async getNewTransactions(context, { page = 0 } = {}) {
+    const session = createSessionGuard()
     const options = {}
     options.minAmount = 1
     // Magic here helps to refresh Tx list when browser deletes it
@@ -42,8 +46,9 @@ export default {
       context.state.minHeight = Infinity
       context.commit('bottom', false)
     }
-    if (context.state.maxHeight > 0) {
-      options.fromHeight = context.state.maxHeight + 1
+    const previousMaxHeight = context.state.maxHeight
+    if (previousMaxHeight > 0) {
+      options.fromHeight = previousMaxHeight + 1
       options.orderBy = 'timestamp:asc'
     } else {
       // First time we fetch txs — get newest
@@ -52,22 +57,38 @@ export default {
 
     context.commit('areRecentLoading', true)
 
-    const response = await admApi.getTransactions(options)
+    try {
+      const response = await admApi.getTransactions(options)
+      if (!session.isActive()) return
 
-    if (response) {
-      context.commit('transactions', {
-        transactions: response.transactions,
-        minHeight: response.minHeight,
-        maxHeight: response.maxHeight,
-        updateTimestamps: true
-      })
-      // get new transactions until we fetch the newest one
-      if (options.fromHeight && response.fetchedCount === admApi.TX_CHUNK_SIZE) {
-        this.dispatch('adm/getNewTransactions')
+      if (response) {
+        context.commit('transactions', {
+          transactions: response.transactions,
+          minHeight: response.minHeight,
+          maxHeight: response.maxHeight,
+          updateTimestamps: true
+        })
+        const nextMaxHeight = context.state.maxHeight
+        const cursorAdvanced =
+          Number.isSafeInteger(response.maxHeight) &&
+          response.maxHeight >= (options.fromHeight ?? 1) &&
+          nextMaxHeight > previousMaxHeight
+
+        // Get new transactions until we fetch the newest one, bounded and requiring forward cursor progress
+        if (
+          options.fromHeight &&
+          response.fetchedCount === admApi.TX_CHUNK_SIZE &&
+          cursorAdvanced &&
+          page + 1 < MAX_ADM_HISTORY_PAGES
+        ) {
+          void this.dispatch('adm/getNewTransactions', { page: page + 1 })
+        }
+      }
+    } finally {
+      if (session.isActive()) {
+        context.commit('areRecentLoading', false)
       }
     }
-
-    context.commit('areRecentLoading', false)
   },
 
   /**
@@ -78,6 +99,7 @@ export default {
     // If we already have the most old transaction for this address, no need to request anything
     if (context.state.bottomReached) return Promise.resolve()
 
+    const session = createSessionGuard()
     const options = {}
     options.minAmount = 1
     if (context.state.minHeight < Infinity) {
@@ -87,26 +109,31 @@ export default {
 
     context.commit('areOlderLoading', true)
 
-    const response = await admApi.getTransactions(options)
+    try {
+      const response = await admApi.getTransactions(options)
+      if (!session.isActive()) return
 
-    if (response) {
-      const hasResult = response.fetchedCount > 0
-      if (hasResult) {
-        context.commit('transactions', {
-          transactions: response.transactions,
-          minHeight: response.minHeight,
-          maxHeight: response.maxHeight,
-          updateTimestamps: true
-        })
+      if (response) {
+        const hasResult = response.fetchedCount > 0
+        if (hasResult) {
+          context.commit('transactions', {
+            transactions: response.transactions,
+            minHeight: response.minHeight,
+            maxHeight: response.maxHeight,
+            updateTimestamps: true
+          })
+        }
+        // Successful but empty response means, that the oldest transaction for the current
+        // address has been received already
+        if (response.success && !hasResult) {
+          context.commit('bottom', true)
+        }
       }
-      // Successful but empty response means, that the oldest transaction for the current
-      // address has been received already
-      if (response.success && !hasResult) {
-        context.commit('bottom', true)
+    } finally {
+      if (session.isActive()) {
+        context.commit('areOlderLoading', false)
       }
     }
-
-    context.commit('areOlderLoading', false)
   },
 
   /**
@@ -115,7 +142,9 @@ export default {
    * @param {string} id transaction ID
    */
   getTransaction(context, { hash }) {
+    const session = createSessionGuard()
     return admApi.getTransaction(hash).then((transaction) => {
+      if (!session.isActive()) return
       context.commit('transactions', [transaction])
     })
   },
@@ -136,18 +165,24 @@ export default {
    * @returns {Promise<{nodeTimestamp: number, success: boolean, transactionId: string}>}
    */
   async sendTokens(context, options) {
+    const session = createSessionGuard()
+    const sender = context.state.address
+
     await adm.assertAnyNodeOnline()
+    session.assertActive()
 
     const result = await admApi.sendTokens(options.address, options.amount)
 
-    context.commit('transactions', [
-      {
-        id: result.transactionId,
-        recipientId: options.address,
-        senderId: context.state.address,
-        status: 'PENDING'
-      }
-    ])
+    if (session.isActive()) {
+      context.commit('transactions', [
+        {
+          id: result.transactionId,
+          recipientId: options.address,
+          senderId: sender,
+          status: 'PENDING'
+        }
+      ])
+    }
 
     return result
   }

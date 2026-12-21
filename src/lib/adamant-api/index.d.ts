@@ -122,7 +122,7 @@ export function getStored(
   key: string,
   ownerAddress?: string,
   records?: number,
-  options?: { requireEncrypted?: boolean }
+  options?: { requireEncrypted?: boolean; throwOnUnavailable?: boolean }
 ): Promise<unknown>
 
 export function sendTokens(to: string, amount: number): Promise<TransferTokenResponseDto>
@@ -206,7 +206,8 @@ export type CurrentAccountWithPassphrase = CurrentAccount & {
 
 export function loginViaPassword(
   password: string,
-  store: Store<RootState>
+  store: Store<RootState>,
+  options?: { isAttemptActive?: () => boolean }
 ): Promise<CurrentAccountWithPassphrase>
 
 type GetChatRoomsParams = Pick<

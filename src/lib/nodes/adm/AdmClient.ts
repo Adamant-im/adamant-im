@@ -5,6 +5,7 @@ import {
 } from '@/lib/schema/client'
 import { NODE_LABELS } from '@/lib/nodes/constants'
 import { AllNodesOfflineError } from '@/lib/nodes/utils/errors'
+import { isStringEqualCI } from '@/lib/textHelpers'
 import type { NodeInfo } from '@/types/wallets'
 import { AdmNode, Payload, RequestConfig } from './AdmNode'
 import { Client } from '../abstract.client'
@@ -19,7 +20,7 @@ export type AdmTransactionRecord = Record<string, any>
 const MAX_TRANSACTION_LOOKUP_NODES = 4
 
 /** How far the clock of a node may be from the other nodes before it is not believed */
-const MAX_NODE_CLOCK_DEVIATION_SECONDS = 3600
+const MAX_NODE_CLOCK_DEVIATION_SECONDS = 60
 
 /**
  * Provides methods for calling the ADAMANT API.
@@ -48,20 +49,44 @@ export class AdmClient extends Client<AdmNode> {
 
   /**
    * Performs a POST API request.
+   *
+   * Function payloads (such as transaction signers) are evaluated once before retries so a
+   * retried broadcast always submits the exact same signed transaction ID instead of minting
+   * duplicate transactions with fresh timestamps.
    * @param {String} url relative API url
    * @param {any} payload request payload (an object) or a function that accepts `ApiNode` and returns the request payload
    */
   post<P extends Payload = Payload>(url: string, payload: P): Promise<any> {
-    return this.requestWithRetry((node) =>
-      node.request({
-        method: 'post',
-        url,
-        payload:
+    let evaluatedPayload: Record<string, any> | undefined
+    let hasEvaluatedPayload = false
+
+    return this.requestWithRetry((node) => {
+      if (!hasEvaluatedPayload) {
+        evaluatedPayload =
           typeof payload === 'function'
             ? payload({ timeDelta: this.getSigningTimeDelta(node) })
             : payload
+        hasEvaluatedPayload = true
+      }
+
+      return node.request({
+        method: 'post',
+        url,
+        payload: evaluatedPayload
       })
-    )
+    })
+  }
+
+  /**
+   * Returns the highest synced height reported by active ADM nodes, or `0` if none is available.
+   */
+  getSyncedHeight(): number {
+    return this.nodes.reduce((highest, node) => {
+      if (!this.isActiveNode(node)) return highest
+      const height = Number(node.height)
+      if (!Number.isSafeInteger(height) || height <= 0) return highest
+      return Math.max(highest, height)
+    }, 0)
   }
 
   /**
@@ -70,13 +95,21 @@ export class AdmClient extends Client<AdmNode> {
    * The correction may be large: a device with a wrong time zone is off by hours, and without the
    * full correction the node refuses the transaction as coming from the future. But it is also
    * the node's claim, which a malicious node could use to forge the transaction time. Nodes agree
-   * on the time, so a node that deviates from the median of all known ones is not believed.
+   * on the time, so a node that deviates from the median of active synced nodes is not believed.
    */
   private getSigningTimeDelta(node: AdmNode): number {
-    const knownDeltas = this.nodes
-      .filter((x) => x.isTimeDeltaKnown)
+    const activeKnownDeltas = this.nodes
+      .filter((x) => this.isActiveNode(x) && x.isTimeDeltaKnown)
       .map((x) => x.timeDelta)
       .sort((a, b) => a - b)
+
+    const knownDeltas =
+      activeKnownDeltas.length > 0
+        ? activeKnownDeltas
+        : this.nodes
+            .filter((x) => x.isTimeDeltaKnown)
+            .map((x) => x.timeDelta)
+            .sort((a, b) => a - b)
 
     if (knownDeltas.length === 0) return node.timeDelta
 
@@ -89,7 +122,9 @@ export class AdmClient extends Client<AdmNode> {
         : knownDeltas[middle]
 
     const isTrusted =
-      node.isTimeDeltaKnown && Math.abs(node.timeDelta - median) <= MAX_NODE_CLOCK_DEVIATION_SECONDS
+      node.isTimeDeltaKnown &&
+      this.isActiveNode(node) &&
+      Math.abs(node.timeDelta - median) <= MAX_NODE_CLOCK_DEVIATION_SECONDS
 
     return isTrusted ? node.timeDelta : median
   }
@@ -156,17 +191,24 @@ export class AdmClient extends Client<AdmNode> {
         hasAnswer = true
 
         if (record && isAcceptable(record)) {
-          // Not in a block yet: there is nothing for other nodes to confirm
+          // Not in a block yet: if no node has reported inclusion yet, return early.
+          // If an earlier node already reported inclusion, skip this lagging/deviating node
+          // and keep asking remaining nodes instead of letting one node block confirmation.
           if (!isIncluded(record)) {
-            return { transaction: acceptedRecords[0] ?? record, isInclusionCorroborated: false }
-          }
-          if (acceptedRecords.some((accepted) => isSameInclusion(accepted, record))) {
+            if (acceptedRecords.length === 0) {
+              return { transaction: record, isInclusionCorroborated: false }
+            }
+          } else if (acceptedRecords.some((accepted) => isSameInclusion(accepted, record))) {
             return { transaction: record, isInclusionCorroborated: true }
+          } else {
+            acceptedRecords.push(record)
           }
-          acceptedRecords.push(record)
         } else if (!record && acceptedRecords.length === 0) {
-          // The node does not know the transaction: let the caller decide when to retry
-          break
+          // With random selection retries naturally rotate across nodes; when pinned to the
+          // fastest node, check a second independent node before trusting a not-found answer.
+          if (!this.useFastest || triedNodes.size >= 2) {
+            break
+          }
         }
       } catch (error) {
         if (this.isNodeUnavailableError(error)) {
@@ -202,7 +244,14 @@ function isIncluded(record: AdmTransactionRecord): boolean {
   return Number(record.confirmations) >= 1 && Number(record.height) > 0 && Boolean(record.blockId)
 }
 
-/** Whether two nodes place a transaction in the same block. */
+/** Whether two nodes place the same signed transaction in the same block. */
 function isSameInclusion(a: AdmTransactionRecord, b: AdmTransactionRecord): boolean {
-  return Number(a.height) === Number(b.height) && String(a.blockId) === String(b.blockId)
+  return (
+    Number(a.height) === Number(b.height) &&
+    String(a.blockId) === String(b.blockId) &&
+    String(a.amount ?? '') === String(b.amount ?? '') &&
+    Number(a.timestamp ?? 0) === Number(b.timestamp ?? 0) &&
+    isStringEqualCI(String(a.senderId ?? ''), String(b.senderId ?? '')) &&
+    isStringEqualCI(String(a.recipientId ?? ''), String(b.recipientId ?? ''))
+  )
 }

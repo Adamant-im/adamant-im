@@ -1,14 +1,18 @@
 import { getRealTimestamp } from './utils/getRealTimestamp'
 import { isFileAsset } from '@/lib/files/guards'
 import { isNumeric } from '@/lib/numericHelpers'
-import { TransactionStatus as TS, Transactions } from '@/lib/constants'
+import { TransactionStatus as TS, Transactions, UPLOAD_MAX_FILE_COUNT } from '@/lib/constants'
 import { KnownCryptos, UnsupportedCryptos } from './constants'
 
 const hasOwn = (obj, key) => Object.prototype.hasOwnProperty.call(obj, key)
 
 const asString = (value) => (typeof value === 'string' ? value : '')
 
-const isFileList = (files) => Array.isArray(files) && files.every(isFileAsset)
+const isFileList = (files) =>
+  Array.isArray(files) &&
+  files.length > 0 &&
+  files.length <= UPLOAD_MAX_FILE_COUNT &&
+  files.every(isFileAsset)
 
 /**
  * Transform message for better integration into Vue components.
@@ -22,7 +26,7 @@ export function normalizeMessage(abstract) {
 
   // Direct transfers cannot contain rich chat payloads, including replies and reactions.
   if (abstract.type === Transactions.SEND) {
-    abstract = { ...abstract, message: '' }
+    abstract = { ...abstract, message: '', i18n: false }
   } else if (
     abstract.type === Transactions.CHAT_MESSAGE &&
     abstract.asset?.chat &&
@@ -42,11 +46,16 @@ export function normalizeMessage(abstract) {
   transaction.timestamp = getRealTimestamp(abstract.timestamp)
   transaction.confirmations = abstract.confirmations
   transaction.status =
-    abstract.height || abstract.confirmations > 0
-      ? TS.CONFIRMED
-      : abstract.status
-        ? abstract.status
-        : TS.REGISTERED
+    abstract.isSignatureVerified === false
+      ? TS.REGISTERED
+      : abstract.height || abstract.confirmations > 0
+        ? TS.CONFIRMED
+        : abstract.status
+          ? abstract.status
+          : TS.REGISTERED
+  if (abstract.isSignatureVerified === false) {
+    transaction.isSignatureVerified = false
+  }
   transaction.i18n = !!abstract.i18n
   transaction.amount = abstract.amount ? abstract.amount : 0
   transaction.message = ''
@@ -167,15 +176,13 @@ export function normalizeMessage(abstract) {
     transaction.type = 'message'
   }
 
-  if (
-    transaction.type === 'ADM' &&
-    Number(abstract.amount) > 0 &&
-    [Transactions.SEND, Transactions.CHAT_MESSAGE].includes(Number(abstract.type))
-  ) {
+  if (transaction.type === 'ADM' && Number(abstract.amount) > 0) {
     // A single node's `confirmations` count is advisory. Reserve CONFIRMED for independently
-    // corroborated inclusion; keep single-node transfers provisional (REGISTERED).
+    // corroborated inclusion; keep single-node and unsigned preview transfers provisional (REGISTERED).
     transaction.status =
-      abstract.isInclusionCorroborated === true && Number(abstract.confirmations) >= 1
+      abstract.isSignatureVerified !== false &&
+      abstract.isInclusionCorroborated === true &&
+      Number(abstract.confirmations) >= 1
         ? TS.CONFIRMED
         : TS.REGISTERED
   }

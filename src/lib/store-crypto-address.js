@@ -85,25 +85,30 @@ export function validateStoredCryptoAddresses() {
       if (!store.state.adm.validatedCryptos[crypto]) {
         const key = `${crypto.toLowerCase()}:address`
 
-        admApi.getStored(key, store.state.address, 20).then((txs) => {
-          // It may be empty array: no addresses stored yet for this crypto
-          if (txs) {
-            let validateInfo = parseCryptoAddressesKVStxs(txs, crypto)
+        admApi
+          .getStored(key, store.state.address, 20, { throwOnUnavailable: true })
+          .then((txs) => {
+            // It may be empty array: no addresses stored yet for this crypto
+            if (txs) {
+              let validateInfo = parseCryptoAddressesKVStxs(txs, crypto)
 
-            if (validateInfo) {
-              // Some address(es) is stored
-              validateInfo.isSomeAddressStored = true
-              validateInfo.isMainAddressValid = isStringEqualCI(validateInfo.mainAddress, address)
-            } else {
-              // No addresses stored yet for this crypto
-              validateInfo = {
-                isSomeAddressStored: false
+              if (validateInfo) {
+                // Some address(es) is stored
+                validateInfo.isSomeAddressStored = true
+                validateInfo.isMainAddressValid = isStringEqualCI(validateInfo.mainAddress, address)
+              } else {
+                // No addresses stored yet for this crypto
+                validateInfo = {
+                  isSomeAddressStored: false
+                }
               }
-            }
 
-            store.state.adm.validatedCryptos[crypto] = validateInfo
-          }
-        })
+              store.state.adm.validatedCryptos[crypto] = validateInfo
+            }
+          })
+          .catch(() => {
+            // Keep unvalidated so the check retries on the next cycle when nodes recover.
+          })
       }
     }
   })

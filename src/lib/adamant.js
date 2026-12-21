@@ -218,7 +218,47 @@ adamant.getAddressFromPublicKey = function (publicKey) {
  * @return {hash} sha256 crypto hash
  */
 const MAX_UINT64 = 18446744073709551615n
-const UNSIGNED_DIGITS_PATTERN = /^[0-9]+$/
+const MAX_INT32 = 0x7fffffff
+const CANONICAL_UNSIGNED_INT_PATTERN = /^(0|[1-9][0-9]*)$/
+const CANONICAL_ADM_ADDRESS_PATTERN = /^[Uu][1-9][0-9]*$/
+const ED25519_ORDER_L = 0x1000000000000000000000000000000014def9dea2f79cd65812631a5cf5d3edn
+
+function assertCanonicalInt32(value, label) {
+  if (typeof value !== 'number' || !Number.isInteger(value) || value < 0 || value > MAX_INT32) {
+    throw new RangeError(`Invalid ${label}: ${value}`)
+  }
+
+  return value
+}
+
+function parseCanonicalUint64Amount(value) {
+  if (typeof value === 'number') {
+    if (!Number.isSafeInteger(value) || value < 0) {
+      throw new RangeError(`Invalid ADM amount: ${value}`)
+    }
+    return BigInt(value)
+  }
+
+  if (typeof value === 'string' && CANONICAL_UNSIGNED_INT_PATTERN.test(value)) {
+    const parsed = BigInt(value)
+    if (parsed <= MAX_UINT64) {
+      return parsed
+    }
+  }
+
+  throw new RangeError(`Invalid ADM amount: ${value}`)
+}
+
+function hasCanonicalEd25519Scalar(signatureBytes) {
+  if (signatureBytes.length !== 64) return false
+
+  let scalar = 0n
+  for (let i = 63; i >= 32; i--) {
+    scalar = (scalar << 8n) | BigInt(signatureBytes[i])
+  }
+
+  return scalar < ED25519_ORDER_L
+}
 
 adamant.getHash = function (trs, skipSignature = false, skipSecondSignature = true) {
   return Buffer.from(sha256(toNaclBytes(this.getBytes(trs, skipSignature, skipSecondSignature))))
@@ -264,10 +304,13 @@ adamant.getBytes = function (transaction, skipSignature = false, skipSecondSigna
       throw new Error(`Unsupported transaction type: ${transaction.type}`)
   }
 
+  const timestamp = assertCanonicalInt32(transaction.timestamp, 'transaction timestamp')
+  const amount = parseCanonicalUint64Amount(transaction.amount)
+
   const bb = new ByteBuffer(1 + 4 + 32 + 8 + 8 + 64 + 64 + assetSize, true)
 
   bb.writeByte(transaction.type)
-  bb.writeInt(transaction.timestamp)
+  bb.writeInt(timestamp)
 
   const senderPublicKeyBuffer = Buffer.from(transaction.senderPublicKey, 'hex')
   for (let i = 0; i < senderPublicKeyBuffer.length; i++) {
@@ -283,9 +326,13 @@ adamant.getBytes = function (transaction, skipSignature = false, skipSecondSigna
   }
 
   if (transaction.recipientId) {
-    const recipient = String(transaction.recipientId).slice(1)
+    const recipientId = String(transaction.recipientId)
+    if (!CANONICAL_ADM_ADDRESS_PATTERN.test(recipientId)) {
+      throw new Error(`Invalid ADM recipientId: ${transaction.recipientId}`)
+    }
 
-    if (!UNSIGNED_DIGITS_PATTERN.test(recipient) || BigInt(recipient) > MAX_UINT64) {
+    const recipient = recipientId.slice(1)
+    if (BigInt(recipient) > MAX_UINT64) {
       throw new Error(`Invalid ADM recipientId: ${transaction.recipientId}`)
     }
 
@@ -300,7 +347,9 @@ adamant.getBytes = function (transaction, skipSignature = false, skipSecondSigna
     }
   }
 
-  bb.writeLong(transaction.amount)
+  for (let i = 0; i < 8; i++) {
+    bb.writeByte(Number((amount >> BigInt(i * 8)) & 0xffn))
+  }
 
   if (assetSize > 0) {
     for (let i = 0; i < assetSize; i++) {
@@ -360,12 +409,26 @@ adamant.verifyTransaction = function (transaction) {
   }
 
   try {
-    const derivedSenderId = this.getAddressFromPublicKey(transaction.senderPublicKey)
-    if (
-      transaction.senderId &&
-      derivedSenderId.toUpperCase() !== String(transaction.senderId).toUpperCase()
-    ) {
+    if (typeof transaction.senderId !== 'string' || transaction.senderId.length === 0) {
       return false
+    }
+
+    const derivedSenderId = this.getAddressFromPublicKey(transaction.senderPublicKey)
+    if (derivedSenderId.toUpperCase() !== transaction.senderId.toUpperCase()) {
+      return false
+    }
+
+    if (
+      transaction.recipientId !== undefined &&
+      transaction.recipientId !== null &&
+      transaction.recipientId !== ''
+    ) {
+      if (
+        typeof transaction.recipientId !== 'string' ||
+        !CANONICAL_ADM_ADDRESS_PATTERN.test(transaction.recipientId)
+      ) {
+        return false
+      }
     }
 
     const unsignedHash = this.getHash(transaction, true, true)
@@ -393,8 +456,9 @@ adamant.chatGetBytes = function (trs) {
     const ownMessageBuf = Buffer.from(trs.asset.chat.own_message, 'hex')
     buf = Buffer.concat([buf, ownMessageBuf])
   }
+  const chatType = assertCanonicalInt32(trs.asset.chat.type, 'chat type')
   const bb = new ByteBuffer(4 + 4, true)
-  bb.writeInt(trs.asset.chat.type)
+  bb.writeInt(chatType)
   bb.flip()
   buf = Buffer.concat([buf, Buffer.from(bb.toBuffer())])
 
@@ -440,8 +504,9 @@ adamant.stateGetBytes = function (trs) {
     buf = Buffer.concat([buf, keyBuf])
   }
 
+  const stateType = assertCanonicalInt32(trs.asset.state.type, 'state type')
   const bb = new ByteBuffer(4 + 4, true)
-  bb.writeInt(trs.asset.state.type)
+  bb.writeInt(stateType)
   bb.flip()
 
   buf = Buffer.concat([buf, Buffer.from(bb.toBuffer())])
@@ -470,11 +535,12 @@ adamant.sign = function (hash, keypair) {
  * @return {Boolean} true id verified
  */
 adamant.verify = function (hash, signatureBuffer, publicKeyBuffer) {
-  return nacl.sign.detached.verify(
-    toNaclBytes(hash),
-    toNaclBytes(signatureBuffer),
-    toNaclBytes(publicKeyBuffer)
-  )
+  const sigBytes = toNaclBytes(signatureBuffer)
+  if (!hasCanonicalEd25519Scalar(sigBytes)) {
+    return false
+  }
+
+  return nacl.sign.detached.verify(toNaclBytes(hash), sigBytes, toNaclBytes(publicKeyBuffer))
 }
 
 /**
@@ -626,7 +692,13 @@ adamant.decodeValue = function (source, privateKey, nonce) {
     throw new Error('Could not determine JSON boundaries in the encoded value')
   }
 
-  const json = JSON.parse(strValue.substr(from, to - from + 1))
+  let json
+  try {
+    json = JSON.parse(strValue.substr(from, to - from + 1))
+  } catch {
+    // Re-throw without raw JSON.parse error message, which may echo decrypted KVS content.
+    throw new SyntaxError('Invalid encoded value JSON')
+  }
   return json.payload
 }
 
