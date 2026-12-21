@@ -70,7 +70,7 @@
     "@capacitor-community/file-opener": "^8.0.1",
     "@capacitor/android": "^8.7.1",
     "@capacitor/core": "^8.7.1",
-    "@capacitor/filesystem": "^8.1.6",
+    "@capacitor/filesystem": "^9.0.0",
     "@emoji-mart/data": "^1.2.1",
     "@mdi/js": "^7.4.47",
     "@noble/hashes": "^2.5.0",
