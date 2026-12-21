@@ -27,6 +27,7 @@
     "file_loading_error": "Échec du chargement du fichier",
     "image_loading_error": "Échec du chargement du média",
     "file_not_found": "Fichier introuvable",
+    "unsupported_file_type": "Ce type de fichier ne peut pas être ouvert sur cet appareil",
     "me": "Moi",
     "message": "Message",
     "message_rejected": "Message rejeté",

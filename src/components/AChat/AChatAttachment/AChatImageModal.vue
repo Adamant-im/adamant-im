@@ -110,6 +110,13 @@ async function downloadFileNatively(blobUrl: string, filename: string): Promise<
   })
 }
 
+class UnsupportedNativeAttachmentError extends Error {
+  constructor(filename: string) {
+    super(`Opening attachment "${filename}" with an unallowlisted type is blocked`)
+    this.name = 'UnsupportedNativeAttachmentError'
+  }
+}
+
 async function downloadFileByUrl(url: string, filename = 'unnamed') {
   const safeFilename = sanitizeAttachmentFileName(filename, 'unnamed')
 
@@ -118,7 +125,7 @@ async function downloadFileByUrl(url: string, filename = 'unnamed') {
       isBlockedNativeAttachmentExtension(safeFilename) ||
       !isAllowedNativeAttachmentExtension(safeFilename)
     ) {
-      throw new Error(`Opening attachment "${safeFilename}" with an unallowlisted type is blocked`)
+      throw new UnsupportedNativeAttachmentError(safeFilename)
     }
 
     const fileResult = await downloadFileNatively(url, safeFilename)
@@ -416,9 +423,12 @@ export default {
 
         const fileName = buildSafeAttachmentFileName(file.name, file.extension, 'unnamed')
         await downloadFileByUrl(imageUrl, fileName)
-      } catch {
+      } catch (err) {
         void store.dispatch('snackbar/show', {
-          message: t('chats.file_not_found')
+          message:
+            err instanceof UnsupportedNativeAttachmentError
+              ? t('chats.unsupported_file_type')
+              : t('chats.file_not_found')
         })
       } finally {
         await delay(200) // show loading spinner at least 200ms for smoother UI

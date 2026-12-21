@@ -88,7 +88,44 @@ describe('Security hardening: Electron, Android, CSP, Tor, API & CI/CD contracts
     expect(netSec).toContain('<certificates src="system" />')
 
     const androidVite = readRepoFile('vite-android.config.ts')
-    expect(androidVite).not.toContain('VitePWA')
+    expect(androidVite).toContain('VitePWA(')
+    expect(androidVite).toContain('selfDestroying: true')
+    expect(androidVite).toContain("filename: 'service-worker.js'")
+    expect(androidVite).toContain('manifest: false')
+  })
+
+  it('serializes preview deploy and teardown per repository and PR with pre-publish recheck', () => {
+    const previewDeploy = readRepoFile('.github/workflows/preview-deploy.yml')
+    const previewTeardown = readRepoFile('.github/workflows/preview-teardown.yml')
+
+    expect(previewDeploy).toContain(
+      'group: preview-${{ github.event.workflow_run.head_repository.full_name }}-${{ needs.find-pull-request.outputs.number }}'
+    )
+    expect(previewDeploy).toContain('cancel-in-progress: false')
+    expect(previewDeploy).toContain('Verify pull request is still open at this commit')
+    expect(previewDeploy).toContain("if: steps.verify.outputs.should_deploy == 'true'")
+
+    expect(previewTeardown).toContain(
+      'group: preview-${{ github.event.pull_request.head.repo.full_name }}-${{ github.event.number }}'
+    )
+    expect(previewTeardown).toContain('cancel-in-progress: false')
+    expect(previewTeardown).toContain(
+      'if: github.event.pull_request.head.repo.full_name == github.repository'
+    )
+  })
+
+  it('gates dev screens and dev-mode unlock behind import.meta.env.DEV', () => {
+    const router = readRepoFile('src/router/index.js')
+    const options = readRepoFile('src/views/Options.vue')
+    const buildInfoDialog = readRepoFile('src/components/BuildInfoDialog.vue')
+
+    expect(router).toContain('import.meta.env.DEV')
+    expect(options).toContain('const isDevScreensAvailable = import.meta.env.DEV')
+    expect(options).toContain('v-if="isDevScreensAvailable && isDevModeEnabled"')
+    expect(options).toContain(':allow-dev-mode-unlock="isDevScreensAvailable"')
+    expect(buildInfoDialog).toContain(
+      'const canUnlockDevMode = computed(() => import.meta.env.DEV && props.allowDevModeUnlock)'
+    )
   })
 
   it('detects global-qualified eval/Function, enforces Tor CSP/manifest isolation, and redacts chat paths in csp-report', async () => {

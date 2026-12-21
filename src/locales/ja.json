@@ -27,6 +27,7 @@
     "file_loading_error": "ファイルの読み込みに失敗しました",
     "image_loading_error": "メディアの読み込みに失敗しました",
     "file_not_found": "ファイルが見つかりません",
+    "unsupported_file_type": "このファイル形式はこの端末で開くことができません",
     "me": "自分",
     "message": "メッセージ",
     "message_rejected": "メッセージが拒否されました",

@@ -27,6 +27,7 @@
     "file_loading_error": "فشل في تحميل الملف",
     "image_loading_error": "فشل في تحميل الوسائط",
     "file_not_found": "الملف غير موجود",
+    "unsupported_file_type": "لا يمكن فتح هذا النوع من الملفات على هذا الجهاز",
     "me": "أنا",
     "message": "الرسالة",
     "message_rejected": "تم رفض الرسالة",

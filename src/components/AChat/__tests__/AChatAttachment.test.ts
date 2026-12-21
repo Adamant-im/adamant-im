@@ -190,4 +190,56 @@ describe('AChatFileLoader', () => {
     })
     expect(getAttachmentUrl).not.toHaveBeenCalled()
   })
+
+  it('allows opening an oversized legacy image preview in the modal via its error tile', async () => {
+    const twelveMb = 12 * 1024 * 1024
+    const oversizedImage = {
+      id: 'bafkreifull12mb',
+      nonce: 'full-nonce',
+      size: twelveMb,
+      name: 'legacy-photo',
+      extension: 'jpg',
+      resolution: [1200, 800],
+      preview: { id: 'bafkreipreview12mb', nonce: 'preview-nonce' }
+    }
+    getAttachmentUrl.mockRejectedValueOnce(new Error('Attachment exceeds maximum allowed size'))
+
+    const transaction = receive({ files: [oversizedImage] })
+    const wrapper = mount(AChatAttachment, {
+      props: { transaction, partnerId: PARTNER, dataId: '1' },
+      global: {
+        plugins: createPlugins(),
+        directives: { touch: {}, longpress: {} },
+        stubs: {
+          QuotedMessage: true,
+          AChatImageModal: {
+            props: ['files', 'modal', 'index'],
+            template:
+              '<div class="modal-open-stub">{{ files[index]?.id }}:{{ files[index]?.size }}</div>'
+          },
+          VRow: { template: '<div><slot /></div>' },
+          VImg: { template: '<div class="v-img-stub" @click="$emit(\'click\')"><slot /></div>' },
+          VIcon: true,
+          VTooltip: true,
+          VFadeTransition: true
+        }
+      }
+    })
+    await flushPromises()
+
+    // Inline auto-load is capped at 10 MiB
+    expect(getAttachmentUrl).toHaveBeenCalledWith({
+      cid: 'bafkreipreview12mb',
+      publicKey: 'partner key',
+      nonce: 'preview-nonce',
+      size: 10 * 1024 * 1024
+    })
+    expect(wrapper.find('.a-chat-image__error').exists()).toBe(true)
+
+    // Clicking the error tile opens the modal with the full file metadata (including its 12 MiB size)
+    await wrapper.find('.v-img-stub').trigger('click')
+    await flushPromises()
+
+    expect(wrapper.find('.modal-open-stub').text()).toBe(`bafkreifull12mb:${twelveMb}`)
+  })
 })

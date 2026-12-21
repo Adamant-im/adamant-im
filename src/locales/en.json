@@ -27,6 +27,7 @@
     "file_loading_error": "Failed to load the file",
     "image_loading_error": "Failed to load the media",
     "file_not_found": "File not found",
+    "unsupported_file_type": "This file type cannot be opened on this device",
     "me": "Me",
     "message": "Message",
     "message_rejected": "Message rejected",

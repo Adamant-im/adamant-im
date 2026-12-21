@@ -11,10 +11,6 @@ on:
 
 permissions: {}
 
-concurrency:
-  group: preview-${{ github.event.workflow_run.head_repository.full_name }}-${{ github.event.workflow_run.head_branch }}
-  cancel-in-progress: true
-
 jobs:
   find-pull-request:
     name: Find the pull request
@@ -54,6 +50,9 @@ jobs:
     if: needs.find-pull-request.outputs.number != ''
     runs-on: ubuntu-latest
     environment: testing
+    concurrency:
+      group: preview-${{ github.event.workflow_run.head_repository.full_name }}-${{ needs.find-pull-request.outputs.number }}
+      cancel-in-progress: false
     permissions:
       actions: read
       contents: read
@@ -82,12 +81,29 @@ jobs:
           run-id: ${{ github.event.workflow_run.id }}
           github-token: ${{ github.token }}
 
+      - name: Verify pull request is still open at this commit 🔍
+        id: verify
+        env:
+          GH_TOKEN: ${{ github.token }}
+          HEAD_SHA: ${{ github.event.workflow_run.head_sha }}
+          PR_NUMBER: ${{ needs.find-pull-request.outputs.number }}
+        run: |
+          current="$(gh api "repos/$GITHUB_REPOSITORY/pulls/$PR_NUMBER" --jq '.state + " " + .head.sha')"
+          if [ "$current" = "open $HEAD_SHA" ]; then
+            echo "should_deploy=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "should_deploy=false" >> "$GITHUB_OUTPUT"
+            echo "::notice::Skipping deploy: pull request $PR_NUMBER is no longer open at $HEAD_SHA"
+          fi
+
       - name: Deploy to surge 🚀
+        if: steps.verify.outputs.should_deploy == 'true'
         env:
           SURGE_TOKEN: ${{ secrets.SURGE_TOKEN }}
         run: surge "$RUNNER_TEMP/preview-dist" "$PREVIEW_DOMAIN"
 
       - name: Comment PR 💬
+        if: steps.verify.outputs.should_deploy == 'true'
         uses: thollander/actions-comment-pull-request@24bffb9b452ba05a4f3f77933840a6a841d1b32b # v3
         with:
           message: |

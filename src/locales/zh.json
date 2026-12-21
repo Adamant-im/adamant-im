@@ -27,6 +27,7 @@
     "file_loading_error": "加载文件失败",
     "image_loading_error": "无法加载媒体",
     "file_not_found": "找不到文件",
+    "unsupported_file_type": "此设备无法打开此文件类型",
     "me": "我",
     "message": "消息",
     "message_rejected": "消息被拒绝",

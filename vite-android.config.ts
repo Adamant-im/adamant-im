@@ -1,4 +1,5 @@
 import { mergeConfig, defineConfig } from 'vite'
+import { VitePWA } from 'vite-plugin-pwa'
 
 import viteBaseConfig from './vite-base.config.ts'
 import { excludeScreenshotsPlugin } from './vite-config/plugins/excludeScreenshotsPlugin.ts'
@@ -11,8 +12,14 @@ export default mergeConfig(
       outDir: './dist-android'
     },
     plugins: [
-      // Assets are bundled inside the APK/AAB; omit the Service Worker so WebView always
-      // serves the current packaged bundle rather than a stale cached worker.
+      // Ship a self-destroying worker under the legacy filename so existing Android upgrades
+      // unregister the previously installed precaching Service Worker instead of staying stuck
+      // on an older cached bundle.
+      VitePWA({
+        selfDestroying: true,
+        filename: 'service-worker.js',
+        manifest: false
+      }),
       networkConfigPlugin('android'),
       excludeScreenshotsPlugin()
     ]

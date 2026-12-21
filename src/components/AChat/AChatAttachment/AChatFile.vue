@@ -2,7 +2,7 @@
   <div :class="classes.root">
     <AChatFileLoader v-if="isImage" :transaction="transaction" :partnerId="partnerId" :file="file">
       <template #default="{ fileUrl, error, isLoading, uploadProgress }">
-        <div v-if="error" :class="classes.errorWrapper">
+        <div v-if="error" :class="classes.errorWrapper" @click="$emit('click')">
           <div :class="classes.error">
             <v-tooltip location="bottom">
               <template #activator="{ props }">
@@ -232,6 +232,7 @@ const uploadProgress = computed(() => {
     justify-content: space-around;
     width: 100%;
     height: 100%;
+    cursor: pointer;
     font-weight: var(--a-chat-file-error-font-weight);
     background-color: var(--a-chat-attachment-error-surface);
   }

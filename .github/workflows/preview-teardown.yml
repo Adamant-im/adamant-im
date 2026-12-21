@@ -9,10 +9,6 @@ on:
 
 permissions: {}
 
-concurrency:
-  group: preview-teardown-${{ github.event.pull_request.head.repo.full_name }}-${{ github.event.number }}
-  cancel-in-progress: false
-
 env:
   PREVIEW_DOMAIN: https://msg-adamant-pr-${{ github.event.number }}.surge.sh
 
@@ -23,6 +19,9 @@ jobs:
     if: github.event.pull_request.head.repo.full_name == github.repository
     runs-on: ubuntu-latest
     environment: testing
+    concurrency:
+      group: preview-${{ github.event.pull_request.head.repo.full_name }}-${{ github.event.number }}
+      cancel-in-progress: false
     permissions:
       contents: read
       pull-requests: write

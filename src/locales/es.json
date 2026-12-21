@@ -27,6 +27,7 @@
     "file_loading_error": "Error al cargar el archivo",
     "image_loading_error": "Error al cargar el archivo multimedia",
     "file_not_found": "Archivo no encontrado",
+    "unsupported_file_type": "Este tipo de archivo no se puede abrir en este dispositivo",
     "me": "Yo",
     "message": "Mensaje",
     "message_rejected": "Mensaje rechazado",

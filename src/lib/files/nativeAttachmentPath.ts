@@ -43,21 +43,55 @@ export const BLOCKED_NATIVE_ATTACHMENT_EXTENSIONS = new Set([
 ])
 
 const SAFE_NATIVE_MIME_TYPES: Record<string, string> = {
+  // Images (SVG intentionally excluded — can contain active scripts)
   jpg: 'image/jpeg',
   jpeg: 'image/jpeg',
   png: 'image/png',
   gif: 'image/gif',
   webp: 'image/webp',
+  avif: 'image/avif',
+  bmp: 'image/bmp',
+  heic: 'image/heic',
+  heif: 'image/heif',
+  tif: 'image/tiff',
+  tiff: 'image/tiff',
+  // Documents & office formats (macro-enabled formats like docm/xlsm/pptm intentionally excluded)
   pdf: 'application/pdf',
   txt: 'text/plain',
+  md: 'text/markdown',
   csv: 'text/csv',
   json: 'application/json',
+  rtf: 'application/rtf',
+  doc: 'application/msword',
+  docx: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+  xls: 'application/vnd.ms-excel',
+  xlsx: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+  ppt: 'application/vnd.ms-powerpoint',
+  pptx: 'application/vnd.openxmlformats-officedocument.presentationml.presentation',
+  odt: 'application/vnd.oasis.opendocument.text',
+  ods: 'application/vnd.oasis.opendocument.spreadsheet',
+  odp: 'application/vnd.oasis.opendocument.presentation',
+  // Audio
   mp3: 'audio/mpeg',
+  m4a: 'audio/mp4',
+  aac: 'audio/aac',
+  flac: 'audio/flac',
   wav: 'audio/wav',
   ogg: 'audio/ogg',
+  opus: 'audio/opus',
+  // Video
   mp4: 'video/mp4',
+  m4v: 'video/x-m4v',
+  mov: 'video/quicktime',
+  mkv: 'video/x-matroska',
   webm: 'video/webm',
-  zip: 'application/zip'
+  '3gp': 'video/3gpp',
+  // Archives
+  zip: 'application/zip',
+  '7z': 'application/x-7z-compressed',
+  tar: 'application/x-tar',
+  gz: 'application/gzip',
+  rar: 'application/vnd.rar'
 }
 
 const getBaseName = (filename: string) => filename.replaceAll('\\', '/').split('/').at(-1) ?? ''
