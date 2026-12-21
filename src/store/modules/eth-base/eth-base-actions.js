@@ -5,6 +5,7 @@ import adm from '../../../lib/nodes/adm'
 import ethIndexer from '../../../lib/nodes/eth-indexer'
 import {
   assertNoPendingTransaction,
+  ETH_SHARED_NONCE_LOCK_KEY,
   invalidatePendingTransaction,
   createPendingTransaction,
   PendingTxStore,
@@ -12,20 +13,42 @@ import {
 } from '../../../lib/pending-transactions'
 import { signTransaction, TransactionFactory } from 'web3-eth-accounts'
 import api from '@/lib/nodes/eth'
+import {
+  isAllNodesDisabledError,
+  isAllNodesOfflineError,
+  isNodeOfflineError
+} from '@/lib/nodes/utils/errors'
 import EthContract from 'web3-eth-contract'
 import { isErc20 } from '@/lib/constants'
+import { isStringEqualCI } from '@/lib/textHelpers'
 import Erc20 from '../erc20/erc20.abi.json'
 import { Base64 } from 'js-base64'
 import { logger } from '@/utils/devTools/logger'
 import { createSessionGuard } from '@/lib/accountSession'
-import { clearEthAccountSecrets, getEthPrivateKey } from './eth-key-vault'
+import { clearEthAccountSecrets, getEthPrivateKey, setEthAccountSecrets } from './eth-key-vault'
 
-/**
- * ETH and all ERC-20 tokens spend the same account nonce, so a pending transfer of any of them
- * blocks the others. The lock has its own key: stored under `ETH`, a token transfer would be
- * restored after a reload as an ETH payment of the same amount.
- */
-const ETH_SHARED_NONCE_LOCK_KEY = 'ETH_SHARED_NONCE'
+const MIN_ESTIMATED_GAS_LIMIT = 21_000
+const MAX_ESTIMATED_GAS_LIMIT = 1_000_000
+
+const UNCERTAIN_BROADCAST_MESSAGE_RE =
+  /timeout|timed out|network error|failed to fetch|abort|econnreset|etimedout|econnrefused|socket hang up|502|503|504/i
+
+function isUncertainBroadcastError(error) {
+  if (!error) return false
+  if (
+    isNodeOfflineError(error) ||
+    isAllNodesOfflineError(error) ||
+    isAllNodesDisabledError(error)
+  ) {
+    return true
+  }
+  if (error.name === 'AbortError' || error.name === 'TimeoutError') {
+    return true
+  }
+
+  const message = typeof error.message === 'string' ? error.message : String(error)
+  return UNCERTAIN_BROADCAST_MESSAGE_RE.test(message)
+}
 
 /** Interval between attempts to fetch the registered tx details */
 const CHUNK_SIZE = 25
@@ -327,20 +350,50 @@ const broadcast = async ({ rawTransaction, transactionHash }) => {
   try {
     sentTransactionHash = await api.sendSignedTransaction(rawTransaction)
   } catch (err) {
-    if (await api.isTransactionKnown(transactionHash)) return transactionHash
+    let known = false
+    let lookupInconclusive = false
+
+    try {
+      known = await api.isTransactionKnown(transactionHash)
+    } catch {
+      lookupInconclusive = true
+    }
+
+    if (known) return transactionHash
+
+    if (lookupInconclusive || isUncertainBroadcastError(err)) {
+      err.keepPending = true
+    }
 
     throw err
   }
 
-  if (sentTransactionHash !== transactionHash) {
+  if (
+    typeof sentTransactionHash !== 'string' ||
+    !isStringEqualCI(sentTransactionHash, transactionHash)
+  ) {
     logger.log(
       'eth-base-actions',
       'warn',
-      `Something wrong with sent ETH tx, computed hash and sent tx differs: ${transactionHash} and ${sentTransactionHash}`
+      `Sent ETH tx hash mismatch: expected ${transactionHash}, got ${sentTransactionHash}`
     )
+
+    try {
+      if (await api.isTransactionKnown(transactionHash)) {
+        return transactionHash
+      }
+    } catch {
+      // Fall through and keep the local reservation pending until reconciled.
+    }
+
+    const mismatchError = new Error(
+      `Broadcast returned unexpected ETH transaction hash: expected ${transactionHash}`
+    )
+    mismatchError.keepPending = true
+    throw mismatchError
   }
 
-  return sentTransactionHash
+  return transactionHash
 }
 
 export default function createActions(config) {
@@ -356,11 +409,15 @@ export default function createActions(config) {
       root: true,
       handler(context, passphrase) {
         const account = utils.getAccountFromPassphrase(passphrase, api)
-        context.commit('account', account)
+        setEthAccountSecrets(account.address, {
+          privateKey: account.privateKey,
+          web3Account: account.web3Account
+        })
+        context.commit('account', { address: account.address, publicKey: account.publicKey })
         context.dispatch('updateStatus')
 
-        // restore pending transaction
-        const pendingTransaction = PendingTxStore.get(context.state.crypto)
+        // Restore pending transaction only when owned by the active wallet address
+        const pendingTransaction = PendingTxStore.get(context.state.crypto, account.address)
         if (pendingTransaction) {
           context.commit('transactions', [pendingTransaction])
         }
@@ -391,7 +448,11 @@ export default function createActions(config) {
         if (!address && encodedPassphrase) {
           const passphrase = Base64.decode(encodedPassphrase)
           const account = utils.getAccountFromPassphrase(passphrase, api)
-          context.commit('account', account)
+          setEthAccountSecrets(account.address, {
+            privateKey: account.privateKey,
+            web3Account: account.web3Account
+          })
+          context.commit('account', { address: account.address, publicKey: account.publicKey })
           onInit(context)
         }
 
@@ -432,15 +493,18 @@ export default function createActions(config) {
 
         // 2. Invalidate previous pending transactions (shared ETH nonce lock + per-coin key)
         for (const key of [ETH_SHARED_NONCE_LOCK_KEY, crypto]) {
-          await invalidatePendingTransaction(key, (hashLocal) =>
-            api.isTransactionFinalized(hashLocal)
+          await invalidatePendingTransaction(
+            key,
+            (hashLocal) => api.isTransactionFinalized(hashLocal),
+            sender
           )
+          session.assertActive()
         }
 
         // 3. Ensure there is no pending transaction on the shared ETH account nonce sequence
         const nonce = await api.getNonce(sender)
-        assertNoPendingTransaction(ETH_SHARED_NONCE_LOCK_KEY, nonce)
-        assertNoPendingTransaction(crypto, nonce)
+        assertNoPendingTransaction(ETH_SHARED_NONCE_LOCK_KEY, nonce, sender)
+        assertNoPendingTransaction(crypto, nonce, sender)
 
         // 4. Sign transaction offline using confirmed/locked fee parameters when supplied
         session.assertActive()
@@ -454,7 +518,7 @@ export default function createActions(config) {
           { lockedGasPrice, lockedGasLimit }
         )
         session.assertActive()
-        const privateKey = getEthPrivateKey(sender) || context.state.privateKey
+        const privateKey = getEthPrivateKey(sender)
         if (!privateKey) {
           throw new Error('Ethereum signing key is unavailable')
         }
@@ -493,19 +557,19 @@ export default function createActions(config) {
           fee: utils.calculateFee(unsignedTransaction.gasLimit, unsignedTransaction.gasPrice),
           nonce: Number(unsignedTransaction.nonce) // convert BigInt to Number
         })
-        PendingTxStore.save(crypto, pendingTransaction)
-        PendingTxStore.save(ETH_SHARED_NONCE_LOCK_KEY, { ...pendingTransaction, crypto })
+        PendingTxStore.save(crypto, pendingTransaction, sender)
+        PendingTxStore.save(ETH_SHARED_NONCE_LOCK_KEY, { ...pendingTransaction, crypto }, sender)
         context.commit('transactions', [pendingTransaction])
 
         // 7. Send signed transaction to ETH blockchain
         try {
-          const sentTransactionHash = await broadcast(signedTransaction)
+          const confirmedHash = await broadcast(signedTransaction)
 
           // The payment is on its way, but the list may already belong to another account
           if (session.isActive()) {
             context.commit('transactions', [
               {
-                hash: sentTransactionHash,
+                hash: confirmedHash,
                 senderId: unsignedTransaction.from,
                 recipientId: address,
                 amount,
@@ -516,15 +580,23 @@ export default function createActions(config) {
             ])
           }
 
-          return sentTransactionHash
+          return confirmedHash
         } catch (err) {
-          if (session.isActive()) {
-            context.commit('transactions', [
-              { hash: signedTransaction.transactionHash, status: 'REJECTED' }
-            ])
+          // Only clear the nonce reservation and mark REJECTED on a definitive rejection.
+          // Uncertain transport/timeout failures keep the local reservation pending until reconciled.
+          if (!err?.keepPending) {
+            if (session.isActive()) {
+              context.commit('transactions', [
+                { hash: signedTransaction.transactionHash, status: 'REJECTED' }
+              ])
+            }
+            PendingTxStore.removeIfHash(crypto, signedTransaction.transactionHash, sender)
+            PendingTxStore.removeIfHash(
+              ETH_SHARED_NONCE_LOCK_KEY,
+              signedTransaction.transactionHash,
+              sender
+            )
           }
-          PendingTxStore.removeIfHash(crypto, signedTransaction.transactionHash)
-          PendingTxStore.removeIfHash(ETH_SHARED_NONCE_LOCK_KEY, signedTransaction.transactionHash)
           throw err
         }
       })
@@ -671,7 +743,15 @@ export default function createActions(config) {
           }
 
           const gasLimit = await api.useClient((client) => client().estimateGas(transaction))
-          return Number(gasLimit)
+          const numericGasLimit = Number(gasLimit)
+          if (
+            !Number.isSafeInteger(numericGasLimit) ||
+            numericGasLimit < MIN_ESTIMATED_GAS_LIMIT ||
+            numericGasLimit > MAX_ESTIMATED_GAS_LIMIT
+          ) {
+            return null
+          }
+          return numericGasLimit
         } catch (error) {
           logger.log('eth-base-actions', 'warn', `${state.crypto} EstimateGas failed:`, error)
           return null

@@ -1,5 +1,6 @@
 import { TransactionStatus, TransactionStatusType } from '@/lib/constants'
 import * as utils from '@/lib/eth-utils'
+import { isStringEqualCI } from '@/lib/textHelpers'
 import { Transaction } from './types/api/get-transactions/transaction'
 import { EthTransaction } from '@/lib/nodes/types/transaction'
 
@@ -34,7 +35,15 @@ function parseContractValueToDecimalString(rawValue: string): string {
   if (!trimmed) return '0'
 
   const hex = trimmed.startsWith('0x') || trimmed.startsWith('0X') ? trimmed : `0x${trimmed}`
-  return BigInt(hex).toString(10)
+  if (!/^0x[0-9a-fA-F]+$/.test(hex)) {
+    return '0'
+  }
+
+  try {
+    return BigInt(hex).toString(10)
+  } catch {
+    return '0'
+  }
 }
 
 /**
@@ -43,10 +52,11 @@ function parseContractValueToDecimalString(rawValue: string): string {
  * records, as well as those with an unknown outcome, stay `REGISTERED`, so the interface checks
  * them against the receipt from a node.
  */
-function getIndexedStatus(transaction: Transaction): TransactionStatusType {
+function getIndexedStatus(transaction: Transaction, isTokenQuery: boolean): TransactionStatusType {
   if (transaction.status === false) return TransactionStatus.REJECTED
 
-  const isTokenTransfer = Boolean(transaction.contract_to || transaction.contract_value)
+  const isTokenTransfer =
+    isTokenQuery || Boolean(transaction.contract_to || transaction.contract_value)
 
   return transaction.status === true && !isTokenTransfer
     ? TransactionStatus.CONFIRMED
@@ -54,26 +64,71 @@ function getIndexedStatus(transaction: Transaction): TransactionStatusType {
 }
 
 /**
+ * Validates whether an indexed row matches the requested asset and owner wallet.
+ */
+export function isMatchingIndexedTransaction(
+  transaction: Transaction,
+  ownerAddress: string,
+  contract?: string
+): boolean {
+  if (
+    !transaction ||
+    typeof transaction.txhash !== 'string' ||
+    typeof transaction.txfrom !== 'string'
+  ) {
+    return false
+  }
+
+  if (contract) {
+    if (
+      typeof transaction.txto !== 'string' ||
+      !isStringEqualCI(transaction.txto, contract) ||
+      typeof transaction.contract_to !== 'string' ||
+      transaction.contract_to.trim().length < 40 ||
+      typeof transaction.contract_value !== 'string' ||
+      transaction.contract_value.trim().length === 0
+    ) {
+      return false
+    }
+
+    const tokenRecipient = `0x${transaction.contract_to.trim().slice(-40)}`
+    return (
+      isStringEqualCI(transaction.txfrom, ownerAddress) ||
+      isStringEqualCI(tokenRecipient, ownerAddress)
+    )
+  }
+
+  return (
+    isStringEqualCI(transaction.txfrom, ownerAddress) ||
+    (typeof transaction.txto === 'string' && isStringEqualCI(transaction.txto, ownerAddress))
+  )
+}
+
+/**
  * @param transaction
  * @param ownerAddress ETH address
  * @param decimals Converts satoshi to specified decimals
+ * @param contract Token contract address when querying ERC-20 history
  */
 export function normalizeTransaction(
   transaction: Transaction,
   ownerAddress: string,
-  decimals: number
+  decimals: number,
+  contract?: string
 ): EthTransaction {
   const hash = transaction.txhash.replace(/^.*x/, '0x').toLowerCase()
   const senderId = transaction.txfrom.toLowerCase()
   const recipientId = transaction.contract_to
-    ? '0x' + transaction.contract_to.substr(-40)
+    ? '0x' + transaction.contract_to.trim().slice(-40).toLowerCase()
     : transaction.txto.toLowerCase()
 
   const direction = transaction.txfrom.toLowerCase() === ownerAddress.toLowerCase() ? 'from' : 'to'
-  const value = transaction.contract_value
-    ? parseContractValueToDecimalString(transaction.contract_value)
-    : String(transaction.value ?? '0')
-  const status = getIndexedStatus(transaction)
+  const value = contract
+    ? parseContractValueToDecimalString(transaction.contract_value || '')
+    : transaction.contract_value
+      ? parseContractValueToDecimalString(transaction.contract_value)
+      : String(transaction.value ?? '0')
+  const status = getIndexedStatus(transaction, Boolean(contract))
 
   return {
     id: hash,

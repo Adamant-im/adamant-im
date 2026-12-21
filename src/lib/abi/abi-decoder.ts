@@ -80,9 +80,9 @@ export class AbiDecoder {
           const isArray = Array.isArray(param)
 
           if (isArray) {
-            parsedParam = param.map((number) => new BigNumber(number).toString())
+            parsedParam = param.map((number) => new BigNumber(number).toFixed(0))
           } else {
-            parsedParam = new BigNumber(param).toString()
+            parsedParam = new BigNumber(param).toFixed(0)
           }
         }
 

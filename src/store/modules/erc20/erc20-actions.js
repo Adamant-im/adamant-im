@@ -5,14 +5,15 @@ import Erc20 from './erc20.abi.json'
 import createActions from '../eth-base/eth-base-actions'
 import shouldUpdate from '../../utils/coinUpdatesGuard'
 import { validateStoredCryptoAddresses } from '@/lib/store-crypto-address.js'
+import { createSessionGuard } from '@/lib/accountSession'
 import { logger } from '@/utils/devTools/logger'
 
 /** Timestamp of the most recent status update */
 let lastStatusUpdate = 0
 /** Status update interval is 25 sec: ERC20 balance */
 const STATUS_INTERVAL = 25000
-/** Interval for updating balances */
-let interval
+/** Per-token balance update timers */
+const balanceTimers = new Map()
 /** Timer for status polling cleanup */
 const statusTimers = new Map()
 
@@ -72,7 +73,7 @@ const initTransaction = async (
       estimatedGasLimit,
       reliabilityGasLimitPercent
     )
-    const computedGasLimit = BigInt(reliableGasLimit.integerValue().toString())
+    const computedGasLimit = BigInt(reliableGasLimit.integerValue().toFixed(0))
     if (computedGasLimit <= 0n || computedGasLimit > MAX_ERC20_GAS_LIMIT) {
       throw new RangeError(`Estimated ERC-20 gasLimit out of safe bounds: ${computedGasLimit}`)
     }
@@ -125,15 +126,24 @@ const createSpecificActions = (api) => ({
 
   initBalanceUpdate: {
     root: true,
-    handler({ dispatch }) {
+    handler({ dispatch, state }) {
+      const coin = state.crypto
+      const session = createSessionGuard()
+
       function repeat() {
+        if (!session.isActive()) return
         validateStoredCryptoAddresses()
         dispatch('updateBalance')
           .catch((err) => logger.log('erc20-actions', 'warn', err))
           .then(() => {
-            interval = setTimeout(() => {
-              repeat()
-            }, CryptosInfo.ETH.balanceCheckInterval)
+            if (!session.isActive()) return
+            clearTimeout(balanceTimers.get(coin))
+            balanceTimers.set(
+              coin,
+              setTimeout(() => {
+                repeat()
+              }, CryptosInfo.ETH.balanceCheckInterval)
+            )
           })
       }
       repeat()
@@ -143,7 +153,10 @@ const createSpecificActions = (api) => ({
   stopInterval: {
     root: true,
     handler() {
-      clearTimeout(interval)
+      for (const timer of balanceTimers.values()) {
+        clearTimeout(timer)
+      }
+      balanceTimers.clear()
       for (const timer of statusTimers.values()) {
         clearTimeout(timer)
       }

@@ -12,9 +12,34 @@ import {
 import { storeCryptoAddress, validateStoredCryptoAddresses } from '@/lib/store-crypto-address'
 import shouldUpdate from '@/store/utils/coinUpdatesGuard'
 import { createSessionGuard } from '@/lib/accountSession'
+import { isStringEqualCI } from '@/lib/textHelpers'
+import {
+  isAllNodesDisabledError,
+  isAllNodesOfflineError,
+  isNodeOfflineError
+} from '@/lib/nodes/utils/errors'
 import { logger } from '@/utils/devTools/logger'
 
 const DEFAULT_CUSTOM_ACTIONS = () => ({})
+const UNCERTAIN_BROADCAST_MESSAGE_RE =
+  /timeout|timed out|network error|failed to fetch|abort|econnreset|etimedout|econnrefused|socket hang up|502|503|504/i
+
+function isUncertainBroadcastError(error) {
+  if (!error) return false
+  if (
+    isNodeOfflineError(error) ||
+    isAllNodesOfflineError(error) ||
+    isAllNodesDisabledError(error)
+  ) {
+    return true
+  }
+  if (error.name === 'AbortError' || error.name === 'TimeoutError') {
+    return true
+  }
+
+  const message = typeof error.message === 'string' ? error.message : String(error)
+  return UNCERTAIN_BROADCAST_MESSAGE_RE.test(message)
+}
 
 /**
  * @typedef {Object} Options
@@ -54,8 +79,8 @@ function createActions(options) {
         context.dispatch('updateStatus')
         context.dispatch('storeAddress')
 
-        // restore pending transaction
-        const pendingTransaction = PendingTxStore.get(context.state.crypto)
+        // Restore pending transaction only when owned by the active wallet address
+        const pendingTransaction = PendingTxStore.get(context.state.crypto, api.address)
         if (pendingTransaction) {
           context.commit('transactions', [pendingTransaction])
         }
@@ -140,11 +165,16 @@ function createActions(options) {
     initBalanceUpdate: {
       root: true,
       handler({ dispatch }) {
+        const session = createSessionGuard()
+
         function repeat() {
+          if (!session.isActive()) return
           validateStoredCryptoAddresses()
           dispatch('updateBalance')
             .catch((err) => logger.log('btc-base-actions', 'warn', err))
             .then(() => {
+              if (!session.isActive()) return
+              clearTimeout(interval)
               interval = setTimeout(() => {
                 repeat()
               }, options.balanceCheckInterval || CryptosInfo.BTC.balanceCheckInterval)
@@ -209,10 +239,14 @@ function createActions(options) {
         session.assertActive()
 
         // 2. Invalidate previous pending transaction if finalized
-        await invalidatePendingTransaction(crypto, async (hashLocal) => {
-          const transaction = await senderApi.getTransaction(hashLocal)
-          return !!transaction && transaction.confirmations > 0
-        })
+        await invalidatePendingTransaction(
+          crypto,
+          async (hashLocal) => {
+            const transaction = await senderApi.getTransaction(hashLocal)
+            return !!transaction && transaction.confirmations > 0
+          },
+          sender
+        )
         session.assertActive()
 
         // 3. Sign transaction offline
@@ -220,7 +254,7 @@ function createActions(options) {
         session.assertActive()
 
         // 4. Ensure there is no pending transaction (skipped, no nonce in BTC like cryptos)
-        await assertNoPendingTransaction(crypto, 0)
+        await assertNoPendingTransaction(crypto, 0, sender)
 
         // 5. Send crypto transfer message to ADM blockchain (if ADM address provided)
         if (admAddress) {
@@ -250,23 +284,43 @@ function createActions(options) {
           amount,
           fee
         })
-        PendingTxStore.save(crypto, pendingTransaction)
+        PendingTxStore.save(crypto, pendingTransaction, sender)
         context.commit('transactions', [pendingTransaction])
 
         // 7. Send signed transaction to the blockchain
         try {
-          const hash = await senderApi.sendTransaction(signedTransaction.hex)
+          const responseHash = await senderApi.sendTransaction(signedTransaction.hex)
           logger.log(
             'btc-base-actions',
             'info',
-            `${crypto} transaction has been sent: localHash: ${signedTransaction.txid}, responseHash: ${hash}`
+            `${crypto} transaction has been sent: localHash: ${signedTransaction.txid}, responseHash: ${responseHash}`
           )
 
-          // The payment is on its way, but the list may already belong to another account
+          if (
+            typeof responseHash !== 'string' ||
+            !isStringEqualCI(responseHash.trim(), signedTransaction.txid)
+          ) {
+            let knownOnChain = false
+            try {
+              knownOnChain = Boolean(await senderApi.getTransaction(signedTransaction.txid))
+            } catch {
+              // Keep pending reservation when lookup fails
+            }
+
+            if (!knownOnChain) {
+              const mismatchError = new Error(
+                `Broadcast returned unexpected ${crypto} transaction hash: expected ${signedTransaction.txid}`
+              )
+              mismatchError.keepPending = true
+              throw mismatchError
+            }
+          }
+
+          // Always commit and return the locally computed txid once broadcast succeeds
           if (session.isActive()) {
             context.commit('transactions', [
               {
-                hash,
+                hash: signedTransaction.txid,
                 senderId: sender,
                 recipientId: address,
                 amount,
@@ -276,12 +330,44 @@ function createActions(options) {
             ])
           }
 
-          return hash
+          return signedTransaction.txid
         } catch (error) {
-          if (session.isActive()) {
-            context.commit('transactions', [{ hash: signedTransaction.txid, status: 'REJECTED' }])
+          let knownOnChain = false
+          let lookupFailed = false
+
+          if (!error?.keepPending) {
+            try {
+              knownOnChain = Boolean(await senderApi.getTransaction(signedTransaction.txid))
+            } catch {
+              lookupFailed = true
+            }
           }
-          PendingTxStore.removeIfHash(crypto, signedTransaction.txid)
+
+          if (knownOnChain) {
+            if (session.isActive()) {
+              context.commit('transactions', [
+                {
+                  hash: signedTransaction.txid,
+                  senderId: sender,
+                  recipientId: address,
+                  amount,
+                  fee,
+                  status: 'PENDING'
+                }
+              ])
+            }
+            return signedTransaction.txid
+          }
+
+          const keepPending =
+            Boolean(error?.keepPending) || lookupFailed || isUncertainBroadcastError(error)
+
+          if (!keepPending) {
+            if (session.isActive()) {
+              context.commit('transactions', [{ hash: signedTransaction.txid, status: 'REJECTED' }])
+            }
+            PendingTxStore.removeIfHash(crypto, signedTransaction.txid, sender)
+          }
           throw error
         }
       })

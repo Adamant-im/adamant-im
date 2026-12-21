@@ -83,7 +83,9 @@ describe('btc-base sendTokens', () => {
   ])('is abandoned when the account changes while %s', async (_name, step, result) => {
     const response = deferred()
     coinApis[0][step].mockReturnValueOnce(response.promise)
-    if (step === 'getTransaction') PendingTxStore.save('DOGE', { id: 'old', hash: 'old' })
+    if (step === 'getTransaction') {
+      PendingTxStore.save('DOGE', { id: 'old', hash: 'old', senderId: context.state.address })
+    }
 
     const sending = actions.sendTokens(context, transfer)
     await flush()
@@ -100,7 +102,7 @@ describe('btc-base sendTokens', () => {
     // The payment of one account must never be signed with the key of another one
     expect(coinApis[1].createTransaction).not.toHaveBeenCalled()
     expect(coinApis[1].sendTransaction).not.toHaveBeenCalled()
-    expect(PendingTxStore.get('DOGE')).toBeNull()
+    expect(PendingTxStore.get('DOGE', context.state.address)).toBeNull()
   })
 
   it('does not broadcast when the account changes during the ADM notification', async () => {
@@ -117,7 +119,7 @@ describe('btc-base sendTokens', () => {
     await expect(sending).rejects.toMatchObject({ name: 'SessionChangedError' })
     expect(coinApis[0].sendTransaction).not.toHaveBeenCalled()
     expect(coinApis[1].sendTransaction).not.toHaveBeenCalled()
-    expect(PendingTxStore.get('DOGE')).toBeNull()
+    expect(PendingTxStore.get('DOGE', context.state.address)).toBeNull()
   })
 
   it('does not add a sent payment to the list of another account', async () => {

@@ -175,6 +175,10 @@ export default class BtcBaseApi {
       network: this._network
     })
     txb.setVersion(1)
+    if (this._crypto === 'BTC') {
+      // Bound BTC fee rate explicitly below bitcoinjs-lib's default 5,000 sat/vB ceiling.
+      txb.setMaximumFeeRate(1_000)
+    }
 
     const target = localAmount + heldFee
     let transferAmount = 0n

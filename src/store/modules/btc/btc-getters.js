@@ -3,7 +3,8 @@ import { BigNumber } from '@/lib/bignumber'
 import { CryptosInfo } from '@/lib/constants'
 
 const MULTIPLIER = 1e8
-export const MAX_BTC_FEE_RATE_SAT_PER_VBYTE = 10_000
+export const MAX_BTC_FEE_RATE_SAT_PER_VBYTE = 1_000
+const MAX_BTC_UTXO_COUNT = 250
 
 export default {
   ...baseGetters,
@@ -21,10 +22,15 @@ export default {
     const boundedFeeRate = Math.min(Number(state.feeRate), MAX_BTC_FEE_RATE_SAT_PER_VBYTE)
     const target = BigNumber(amount).times(MULTIPLIER).toNumber()
 
-    const calculation = state.utxo.reduce(
+    const calculation = state.utxo.slice(0, MAX_BTC_UTXO_COUNT).reduce(
       (res, item) => {
+        const utxoValue = Number(item?.value ?? item?.amount)
+        if (!Number.isFinite(utxoValue) || utxoValue <= 0) {
+          return res
+        }
+
         if (res.fee + target > res.total) {
-          res.total += item.amount
+          res.total += utxoValue
           res.count += 1
 
           // Estimated tx size is: ins * 180 + outs * 34 + 10 (https://news.bitcoin.com/how-to-calculate-bitcoin-transaction-fees-when-youre-in-a-hurry/)

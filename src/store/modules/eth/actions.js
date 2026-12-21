@@ -2,6 +2,7 @@ import * as utils from '@/lib/eth-utils'
 import createActions from '../eth-base/eth-base-actions'
 
 import { CryptosInfo, FetchStatus } from '@/lib/constants'
+import { createSessionGuard } from '@/lib/accountSession'
 import { storeCryptoAddress, validateStoredCryptoAddresses } from '@/lib/store-crypto-address'
 import shouldUpdate from '../../utils/coinUpdatesGuard'
 import { logger } from '@/utils/devTools/logger'
@@ -73,7 +74,7 @@ const initTransaction = async (
       estimatedGasLimit,
       reliabilityGasLimitPercent
     )
-    const computedGasLimit = BigInt(reliableGasLimit.integerValue().toString())
+    const computedGasLimit = BigInt(reliableGasLimit.integerValue().toFixed(0))
     if (computedGasLimit <= 0n || computedGasLimit > MAX_ETH_GAS_LIMIT) {
       throw new RangeError(`Estimated ETH gasLimit out of safe bounds: ${computedGasLimit}`)
     }
@@ -126,11 +127,16 @@ const createSpecificActions = (api) => ({
   initBalanceUpdate: {
     root: true,
     handler({ dispatch }) {
+      const session = createSessionGuard()
+
       function repeat() {
+        if (!session.isActive()) return
         validateStoredCryptoAddresses()
         dispatch('updateBalance')
           .catch((err) => logger.log('eth-actions', 'warn', err))
           .then(() => {
+            if (!session.isActive()) return
+            clearTimeout(interval)
             interval = setTimeout(() => {
               repeat()
             }, CryptosInfo.ETH.balanceCheckInterval)

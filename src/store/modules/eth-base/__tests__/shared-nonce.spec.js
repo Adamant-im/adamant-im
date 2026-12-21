@@ -32,6 +32,7 @@ vi.mock('@/lib/store-crypto-address', () => ({
 }))
 
 import createActions from '../eth-base-actions'
+import { setEthAccountSecrets } from '../eth-key-vault'
 import { signTransaction } from 'web3-eth-accounts'
 import { startNewSession } from '@/lib/accountSession'
 import { PendingTxStore } from '@/lib/pending-transactions'
@@ -50,7 +51,7 @@ const { sendTokens } = createActions({
 })
 
 const createContext = (crypto) => ({
-  state: { crypto, address: SENDER, privateKey: '0x01', transactions: {} },
+  state: { crypto, address: SENDER, privateKey: '', transactions: {} },
   getters: {},
   commit: vi.fn(),
   dispatch: vi.fn(() => Promise.resolve(true))
@@ -72,6 +73,7 @@ const flush = () => new Promise((resolve) => setTimeout(resolve))
 describe('shared nonce of ETH and ERC-20 transfers', () => {
   beforeEach(() => {
     PendingTxStore.clear()
+    setEthAccountSecrets(SENDER, { privateKey: '0x01' })
     ethMock.sendSignedTransaction.mockReset().mockResolvedValue(sentHash)
     ethMock.getNonce.mockReset().mockResolvedValue(7n)
     ethMock.isTransactionKnown.mockReset().mockResolvedValue(false)
@@ -164,6 +166,7 @@ describe('shared nonce of ETH and ERC-20 transfers', () => {
 describe('account change while a transfer is being prepared', () => {
   beforeEach(() => {
     PendingTxStore.clear()
+    setEthAccountSecrets(SENDER, { privateKey: '0x01' })
     ethMock.sendSignedTransaction.mockReset().mockResolvedValue(sentHash)
     ethMock.getNonce.mockReset().mockResolvedValue(7n)
     signTransaction.mockClear()

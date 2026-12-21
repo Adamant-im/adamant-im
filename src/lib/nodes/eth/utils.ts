@@ -43,6 +43,9 @@ function getReceiptOutcome(receipt: TransactionReceipt): ReceiptOutcome {
   return value === 0 ? 'reverted' : 'unknown'
 }
 
+const HEX_32_BYTE_PATTERN = /^0x[0-9a-fA-F]{64}$/
+const INDEXED_ADDRESS_TOPIC_PATTERN = /^0x0{24}[0-9a-fA-F]{40}$/
+
 /**
  * Returns the receipt only if it belongs to this very transaction in this very block. The two come
  * from separate requests, so a faulty node or a chain reorganization can make them disagree.
@@ -51,7 +54,11 @@ function getMatchingReceipt({ transaction, receipt }: Params): TransactionReceip
   if (!receipt) return undefined
 
   const isSameHash = (a: unknown, b: unknown) =>
-    typeof a === 'string' && typeof b === 'string' && isStringEqualCI(a, b)
+    typeof a === 'string' &&
+    typeof b === 'string' &&
+    HEX_32_BYTE_PATTERN.test(a) &&
+    HEX_32_BYTE_PATTERN.test(b) &&
+    isStringEqualCI(a, b)
 
   return isSameHash(receipt.transactionHash, transaction.hash) &&
     isSameHash(receipt.blockHash, transaction.blockHash)
@@ -75,7 +82,7 @@ function computeConfirmations(
 }
 
 function extractIndexedAddress(topic: unknown): string {
-  if (typeof topic !== 'string' || !/^0x[0-9a-fA-F]{64}$/.test(topic)) {
+  if (typeof topic !== 'string' || !INDEXED_ADDRESS_TOPIC_PATTERN.test(topic)) {
     return ''
   }
 
@@ -102,8 +109,9 @@ function hasMatchingTransferLog(
 
   return receipt.logs.some((log) => {
     if (!log || typeof log !== 'object') return false
+    if ((log as { removed?: boolean }).removed === true) return false
     if (typeof log.address !== 'string' || !isStringEqualCI(log.address, contractId)) return false
-    if (!Array.isArray(log.topics) || log.topics.length < 3) return false
+    if (!Array.isArray(log.topics) || log.topics.length !== 3) return false
     if (
       typeof log.topics[0] !== 'string' ||
       !isStringEqualCI(log.topics[0], ERC20_TRANSFER_EVENT_TOPIC)
@@ -117,7 +125,7 @@ function hasMatchingTransferLog(
       return false
     }
 
-    if (typeof log.data !== 'string' || !/^0x[0-9a-fA-F]+$/.test(log.data)) {
+    if (typeof log.data !== 'string' || !HEX_32_BYTE_PATTERN.test(log.data)) {
       return false
     }
 
@@ -215,7 +223,12 @@ export function normalizeErc20Transaction(
   let rawValue = ''
 
   if (isContractMatched) {
-    const decoded = abiDecoder.decodeMethod(transaction.input)
+    let decoded
+    try {
+      decoded = abiDecoder.decodeMethod(transaction.input)
+    } catch {
+      decoded = undefined
+    }
     if (decoded?.name === 'transfer') {
       decoded.params.forEach((x) => {
         if (x.name === '_to') recipientId = x.value as string

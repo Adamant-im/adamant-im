@@ -15,6 +15,7 @@ const { ethApiMock, admNodeMock, pendingTransactionsMock } = vi.hoisted(() => ({
     assertAnyNodeOnline: vi.fn()
   },
   pendingTransactionsMock: {
+    ETH_SHARED_NONCE_LOCK_KEY: 'ETH_SHARED_NONCE',
     assertNoPendingTransaction: vi.fn(),
     invalidatePendingTransaction: vi.fn(),
     createPendingTransaction: vi.fn((value) => value),
@@ -84,6 +85,7 @@ import getters from './getters'
 import erc20Module from '../erc20'
 import { CryptosInfo } from '@/lib/constants'
 import { toWei } from '@/lib/eth-utils'
+import { setEthAccountSecrets } from '../eth-base/eth-key-vault'
 
 const TEST_PRIVATE_KEY = '0x4c0883a6910395b37d6231471b5dbb6204fe5129617082790f5ad3cbebd0c6f4'
 const ETH_RECIPIENT = '0x000000000000000000000000000000000000dEaD'
@@ -143,6 +145,10 @@ describe('offline ethereum-like send pipelines', () => {
     const estimatedTransactions = []
     const fromTxDataSpy = vi.spyOn(TransactionFactory, 'fromTxData')
 
+    setEthAccountSecrets(account.address, {
+      privateKey: account.privateKey,
+      web3Account: account.web3Account
+    })
     mutations.account(state, account)
     createUseClientMock(21_000n, estimatedTransactions)
 
@@ -190,7 +196,8 @@ describe('offline ethereum-like send pipelines', () => {
         senderId: state.address,
         recipientId: ETH_RECIPIENT,
         nonce: 7
-      })
+      }),
+      state.address
     )
     expect(commits).toContainEqual(
       expect.objectContaining({
@@ -209,6 +216,10 @@ describe('offline ethereum-like send pipelines', () => {
     const estimatedTransactions = []
     const fromTxDataSpy = vi.spyOn(TransactionFactory, 'fromTxData')
 
+    setEthAccountSecrets(account.address, {
+      privateKey: account.privateKey,
+      web3Account: account.web3Account
+    })
     usdtModule.mutations.account(state, account)
     createUseClientMock(65_000n, estimatedTransactions)
 
@@ -262,7 +273,8 @@ describe('offline ethereum-like send pipelines', () => {
         senderId: state.address,
         recipientId: ETH_RECIPIENT,
         nonce: 7
-      })
+      }),
+      state.address
     )
 
     fromTxDataSpy.mockRestore()

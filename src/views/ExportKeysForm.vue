@@ -166,12 +166,22 @@ import {
 
 function getBtcKey(crypto, passphrase, asWif) {
   const keyPair = getBtcAccount(crypto, passphrase).keyPair
-  const key = asWif ? keyPair.toWIF() : keyPair.privateKey.toString('hex')
+  try {
+    const key = asWif ? keyPair.toWIF() : keyPair.privateKey.toString('hex')
 
-  return {
-    crypto: crypto,
-    cryptoName: CryptosInfo[crypto].name,
-    key
+    return {
+      crypto: crypto,
+      cryptoName: CryptosInfo[crypto].name,
+      key
+    }
+  } finally {
+    if (keyPair?.privateKey instanceof Uint8Array) {
+      try {
+        keyPair.privateKey.fill(0)
+      } catch {
+        // ignore non-writable buffers
+      }
+    }
   }
 }
 
@@ -189,6 +199,7 @@ export default defineComponent({
     const keys = ref([])
     const revealedKeys = ref({})
     const className = 'export-keys-form'
+    let revealTimer = null
 
     const onDetectQrcode = (passphrase) => {
       onScanQrcode(passphrase)
@@ -217,16 +228,23 @@ export default defineComponent({
 
       // Keys generation will block the UI thread for a couple of seconds, so we'll use setTimeout
       // to let the UI changes happen first
-      setTimeout(() => {
+      clearTimeout(revealTimer)
+      const currentPassphrase = passphrase.value
+      revealTimer = setTimeout(() => {
+        revealTimer = null
+        if (!currentPassphrase || passphrase.value !== currentPassphrase) return
+
         const eth = {
           crypto: Cryptos.ETH,
           cryptoName: t('options.export_keys.eth'),
-          key: (getEthAccount(passphrase.value).privateKey || '').substr(2)
+          key: (
+            getEthAccount(currentPassphrase, undefined, { cacheSeed: false }).privateKey || ''
+          ).substr(2)
         }
 
-        const bitcoin = getBtcKey(Cryptos.BTC, passphrase.value, true)
-        const dash = getBtcKey(Cryptos.DASH, passphrase.value, true)
-        const doge = getBtcKey(Cryptos.DOGE, passphrase.value, true)
+        const bitcoin = getBtcKey(Cryptos.BTC, currentPassphrase, true)
+        const dash = getBtcKey(Cryptos.DASH, currentPassphrase, true)
+        const doge = getBtcKey(Cryptos.DOGE, currentPassphrase, true)
 
         keys.value = [bitcoin, eth, doge, dash]
       }, 0)
@@ -255,6 +273,8 @@ export default defineComponent({
     }
 
     onBeforeUnmount(() => {
+      clearTimeout(revealTimer)
+      revealTimer = null
       passphrase.value = ''
       keys.value = []
       revealedKeys.value = {}

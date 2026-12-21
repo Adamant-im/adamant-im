@@ -1,5 +1,4 @@
 import { isStringEqualCI } from '@/lib/textHelpers'
-import { setEthAccountSecrets } from './eth-key-vault'
 
 export default {
   /** Set ETH balance */
@@ -19,19 +18,12 @@ export default {
     state.balanceActualUntil = value
   },
 
-  /** Set ETH account (keep private key and web3Account outside reactive Vuex state) */
+  /** Set public ETH account metadata (secrets are held exclusively in `eth-key-vault.ts`) */
   account(state, account) {
     state.address = account.address
     state.publicKey = account.publicKey
     state.privateKey = ''
     state.web3Account = undefined
-
-    if (account.privateKey) {
-      setEthAccountSecrets(account.address, {
-        privateKey: account.privateKey,
-        web3Account: account.web3Account
-      })
-    }
   },
 
   /** Sets a flag, indicating that the oldest transaction has been retrieved for this account */

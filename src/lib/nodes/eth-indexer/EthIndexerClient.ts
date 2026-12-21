@@ -6,7 +6,11 @@ import { GetTimestampGroupParams } from './types/client/get-timestamp-group-para
 import { GetTransactionsRequest } from './types/api/get-transactions/get-transactions.request'
 import { Endpoints } from './types/api/endpoints'
 import { EthIndexer } from './EthIndexer'
-import { isStatementTimeoutError, normalizeTransaction } from './utils'
+import {
+  isMatchingIndexedTransaction,
+  isStatementTimeoutError,
+  normalizeTransaction
+} from './utils'
 import { Transaction } from './types/api/get-transactions/transaction'
 import { Client } from '../abstract.client'
 import { NodeOfflineError } from '../utils/errors'
@@ -270,7 +274,8 @@ export class EthIndexerClient extends Client<EthIndexer> {
           : b.time - a.time || compareHashes(b.txhash, a.txhash)
       )
       .slice(0, effectiveLimit)
-      .map((transaction) => normalizeTransaction(transaction, address, decimals))
+      .filter((transaction) => isMatchingIndexedTransaction(transaction, address, contract))
+      .map((transaction) => normalizeTransaction(transaction, address, decimals, contract))
   }
 
   /**
@@ -307,6 +312,8 @@ export class EthIndexerClient extends Client<EthIndexer> {
       offset
     })
 
-    return transactions.map((transaction) => normalizeTransaction(transaction, address, decimals))
+    return transactions
+      .filter((transaction) => isMatchingIndexedTransaction(transaction, address, contract))
+      .map((transaction) => normalizeTransaction(transaction, address, decimals, contract))
   }
 }

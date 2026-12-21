@@ -50,7 +50,7 @@ describe('Security hardening: wallets, ETH/ERC-20, UTXO, fee bounds & transport'
     const revertedEth = normalizeEthTransaction(
       {
         transaction: {
-          hash: '0xeth1',
+          hash: `0x${'1'.repeat(64)}`,
           from: SENDER,
           to: RECIPIENT,
           value: '1000000000000000000',
@@ -60,7 +60,7 @@ describe('Security hardening: wallets, ETH/ERC-20, UTXO, fee bounds & transport'
           blockHash: BLOCK_HASH
         } as any,
         receipt: {
-          transactionHash: '0xeth1',
+          transactionHash: `0x${'1'.repeat(64)}`,
           blockHash: BLOCK_HASH,
           status: 0n,
           blockNumber: 100n,
@@ -80,7 +80,7 @@ describe('Security hardening: wallets, ETH/ERC-20, UTXO, fee bounds & transport'
       Cryptos.USDT,
       {
         transaction: {
-          hash: '0xerc20-spoof',
+          hash: `0x${'2'.repeat(64)}`,
           from: SENDER,
           to: FAKE_CONTRACT,
           input: validInput,
@@ -89,7 +89,7 @@ describe('Security hardening: wallets, ETH/ERC-20, UTXO, fee bounds & transport'
           blockHash: BLOCK_HASH
         } as any,
         receipt: {
-          transactionHash: '0xerc20-spoof',
+          transactionHash: `0x${'2'.repeat(64)}`,
           blockHash: BLOCK_HASH,
           status: 1n,
           blockNumber: 100n,
@@ -116,7 +116,7 @@ describe('Security hardening: wallets, ETH/ERC-20, UTXO, fee bounds & transport'
       Cryptos.USDT,
       {
         transaction: {
-          hash: '0xerc20-nolog',
+          hash: `0x${'3'.repeat(64)}`,
           from: SENDER,
           to: usdtContract,
           input: validInput,
@@ -125,7 +125,7 @@ describe('Security hardening: wallets, ETH/ERC-20, UTXO, fee bounds & transport'
           blockHash: BLOCK_HASH
         } as any,
         receipt: {
-          transactionHash: '0xerc20-nolog',
+          transactionHash: `0x${'3'.repeat(64)}`,
           blockHash: BLOCK_HASH,
           status: 1n,
           blockNumber: 100n,
@@ -144,7 +144,7 @@ describe('Security hardening: wallets, ETH/ERC-20, UTXO, fee bounds & transport'
       Cryptos.USDT,
       {
         transaction: {
-          hash: '0xerc20-ok',
+          hash: `0x${'4'.repeat(64)}`,
           from: SENDER,
           to: usdtContract,
           input: validInput,
@@ -153,7 +153,7 @@ describe('Security hardening: wallets, ETH/ERC-20, UTXO, fee bounds & transport'
           blockHash: BLOCK_HASH
         } as any,
         receipt: {
-          transactionHash: '0xerc20-ok',
+          transactionHash: `0x${'4'.repeat(64)}`,
           blockHash: BLOCK_HASH,
           status: 1n,
           blockNumber: 100n,
