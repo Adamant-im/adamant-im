@@ -39,7 +39,8 @@ describe('getChats pagination', () => {
     await expect(getChats()).resolves.toEqual({
       messages: [visibleTransaction],
       lastMessageHeight: 11,
-      nodeTimestamp: 102
+      nodeTimestamp: 102,
+      fetchedCount: 2
     })
     expect(getChatsRequest.mock.calls).toEqual([
       [0, 0, 'asc'],

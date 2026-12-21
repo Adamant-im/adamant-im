@@ -7,6 +7,7 @@ import { DecodedChatMessageTransaction, decodeTransaction } from '@/lib/adamant-
 import * as admApi from '@/lib/adamant-api'
 import { createSessionGuard, getSessionId } from '@/lib/accountSession'
 import { Cryptos, TransactionStatus, TransactionStatusType } from '@/lib/constants'
+import { isStringEqualCI } from '@/lib/textHelpers'
 import { UseTransactionQueryParams } from './types'
 
 /** How many times an included but uncorroborated transfer is checked at the usual rate */
@@ -20,6 +21,13 @@ const fetchTransaction = async (transactionId: string, currentUserAdmAddress: st
   if (!rawTransaction.id) throw new Error('Invalid transaction response: missing ID')
 
   const transaction = decodeTransaction(rawTransaction, currentUserAdmAddress)
+  if (
+    !currentUserAdmAddress ||
+    (!isStringEqualCI(transaction.senderId, currentUserAdmAddress) &&
+      !isStringEqualCI(transaction.recipientId, currentUserAdmAddress))
+  ) {
+    throw new Error('Transaction does not belong to the current account')
+  }
   const status =
     transaction.isInclusionCorroborated === true && transaction.confirmations >= 1
       ? TransactionStatus.CONFIRMED
@@ -65,8 +73,8 @@ export function useAdmTransactionQuery(
       session.assertActive()
       return transaction
     },
-    retry: retryFactory(Cryptos.ADM, unref(transactionId)),
-    retryDelay: retryDelayFactory(Cryptos.ADM, unref(transactionId)),
+    retry: retryFactory(Cryptos.ADM, transactionId, () => store.state.address),
+    retryDelay: retryDelayFactory(Cryptos.ADM, transactionId, () => store.state.address),
     refetchInterval: ({ state }) => {
       const interval = refetchIntervalFactory(
         Cryptos.ADM,

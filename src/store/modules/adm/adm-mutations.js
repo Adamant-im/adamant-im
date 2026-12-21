@@ -72,10 +72,15 @@ export default {
 
     if (Number.isSafeInteger(minHeight) && minHeight > 0 && minHeight < state.minHeight) {
       state.minHeight = minHeight
+      state.oldOffset = 0
     }
     if (Number.isSafeInteger(maxHeight) && maxHeight > state.maxHeight) {
       state.maxHeight = maxHeight
     }
+  },
+
+  setOldOffset(state, offset) {
+    state.oldOffset = offset
   },
 
   /**

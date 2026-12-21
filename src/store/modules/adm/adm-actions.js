@@ -32,57 +32,71 @@ export default {
   },
 
   /**
-   * Retrieves new transactions: those that follow the most recently retrieved one.
+   * Retrieves new transactions by walking descending offset pages until overlapping already-loaded
+   * history. Never uses a single node's unsigned `height` as a `fromHeight` skip cursor, so an
+   * inflated height claim cannot jump past intervening payments.
    * @param {any} context Vuex action context
    */
-  async getNewTransactions(context, { page = 0 } = {}) {
+  async getNewTransactions(context) {
     const session = createSessionGuard()
-    const options = {}
-    options.minAmount = 1
     // Magic here helps to refresh Tx list when browser deletes it
     if (Object.keys(context.state.transactions).length < context.state.transactionsCount) {
       context.state.transactionsCount = 0
       context.state.maxHeight = -1
       context.state.minHeight = Infinity
+      context.commit('setOldOffset', 0)
       context.commit('bottom', false)
     }
-    const previousMaxHeight = context.state.maxHeight
-    if (previousMaxHeight > 0) {
-      options.fromHeight = previousMaxHeight + 1
-      options.orderBy = 'timestamp:asc'
-    } else {
-      // First time we fetch txs — get newest
-      options.orderBy = 'timestamp:desc'
-    }
+
+    const knownIds = new Set(Object.keys(context.state.transactions))
+    const seenIds = new Set()
 
     context.commit('areRecentLoading', true)
 
     try {
-      const response = await admApi.getTransactions(options)
-      if (!session.isActive()) return
+      for (let page = 0; page < MAX_ADM_HISTORY_PAGES; page++) {
+        const options = {
+          minAmount: 1,
+          orderBy: 'timestamp:desc'
+        }
+        if (page > 0) {
+          options.offset = page * admApi.TX_CHUNK_SIZE
+        }
 
-      if (response) {
+        const response = await admApi.getTransactions(options)
+        if (!session.isActive()) return
+
+        if (!response) break
+
+        const verifiedTransactions = Array.isArray(response.transactions)
+          ? response.transactions
+          : []
+
         context.commit('transactions', {
-          transactions: response.transactions,
+          transactions: verifiedTransactions,
           minHeight: response.minHeight,
           maxHeight: response.maxHeight,
           updateTimestamps: true
         })
-        const nextMaxHeight = context.state.maxHeight
-        const cursorAdvanced =
-          Number.isSafeInteger(response.maxHeight) &&
-          response.maxHeight >= (options.fromHeight ?? 1) &&
-          nextMaxHeight > previousMaxHeight
 
-        // Get new transactions until we fetch the newest one, bounded and requiring forward cursor progress
-        if (
-          options.fromHeight &&
-          response.fetchedCount === admApi.TX_CHUNK_SIZE &&
-          cursorAdvanced &&
-          page + 1 < MAX_ADM_HISTORY_PAGES
-        ) {
-          void this.dispatch('adm/getNewTransactions', { page: page + 1 })
+        // Initial load fetches one newest page (older pages load on scroll via getOldTransactions)
+        if (knownIds.size === 0) break
+
+        // Short page means no newer unread records remain
+        if ((response.fetchedCount ?? verifiedTransactions.length) < admApi.TX_CHUNK_SIZE) break
+
+        // Stop as soon as we overlap an already-known transaction ID
+        if (verifiedTransactions.some((tx) => knownIds.has(tx.id))) break
+
+        // Guard against a misbehaving node repeating the exact same verified IDs
+        let addedFreshId = false
+        for (const tx of verifiedTransactions) {
+          if (tx?.id && !seenIds.has(tx.id)) {
+            seenIds.add(tx.id)
+            addedFreshId = true
+          }
         }
+        if (verifiedTransactions.length > 0 && !addedFreshId) break
       }
     } finally {
       if (session.isActive()) {
@@ -105,11 +119,15 @@ export default {
     if (context.state.minHeight < Infinity) {
       options.toHeight = context.state.minHeight - 1
     }
+    if (context.state.oldOffset > 0) {
+      options.offset = context.state.oldOffset
+    }
     options.orderBy = 'timestamp:desc'
 
     context.commit('areOlderLoading', true)
 
     try {
+      const previousMinHeight = context.state.minHeight
       const response = await admApi.getTransactions(options)
       if (!session.isActive()) return
 
@@ -122,6 +140,12 @@ export default {
             maxHeight: response.maxHeight,
             updateTimestamps: true
           })
+
+          // When an entire page fails verification (`minHeight` does not advance), paginate by
+          // offset instead of collapsing `minHeight` from untrusted rows or repeating page 0.
+          if (context.state.minHeight === previousMinHeight) {
+            context.commit('setOldOffset', (context.state.oldOffset || 0) + response.fetchedCount)
+          }
         }
         // Successful but empty response means, that the oldest transaction for the current
         // address has been received already

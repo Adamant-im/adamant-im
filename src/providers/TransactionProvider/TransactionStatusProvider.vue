@@ -105,6 +105,12 @@ export default defineComponent({
           hash: props.transaction.hash,
           status: status.value,
           confirmations: resolvedLiveTransaction.confirmations,
+          isInclusionCorroborated:
+            crypto.value === Cryptos.ADM &&
+            status.value === TransactionStatus.CONFIRMED &&
+            resolvedLiveTransaction.isInclusionCorroborated === true
+              ? true
+              : undefined,
           instantlock:
             'instantlock' in resolvedLiveTransaction
               ? resolvedLiveTransaction.instantlock

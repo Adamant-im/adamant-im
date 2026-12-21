@@ -12,7 +12,7 @@ import {
   isAllNodesOfflineError,
   isNodeOfflineError
 } from '@/lib/nodes/utils/errors'
-import { SessionChangedError } from '@/lib/accountSession'
+import { createSessionGuard, SessionChangedError } from '@/lib/accountSession'
 import { i18n } from '@/i18n'
 import store from '@/store'
 import { isStringEqualCI } from '@/lib/textHelpers'
@@ -84,7 +84,7 @@ function sanitizeBoundedHeight(rawHeight) {
   return height
 }
 
-function isTransactionParticipant(transaction, address) {
+export function isTransactionParticipant(transaction, address) {
   if (!transaction || !address) return false
 
   return (
@@ -93,7 +93,7 @@ function isTransactionParticipant(transaction, address) {
   )
 }
 
-function isTransactionBetweenPair(transaction, address1, address2) {
+export function isTransactionBetweenPair(transaction, address1, address2) {
   if (!transaction || !address1 || !address2) return false
 
   return (
@@ -102,6 +102,33 @@ function isTransactionBetweenPair(transaction, address1, address2) {
     (isStringEqualCI(transaction.senderId, address2) &&
       isStringEqualCI(transaction.recipientId, address1))
   )
+}
+
+async function corroborateTransactionHeight(transaction) {
+  if (!transaction?.id) return 0
+
+  const boundedHeight = sanitizeBoundedHeight(transaction.height)
+  if (boundedHeight === null) return 0
+
+  if (typeof client.getTransactionWithCorroboration !== 'function') {
+    return boundedHeight
+  }
+
+  const isRequestedTransaction = (tx) =>
+    String(tx?.id) === String(transaction.id) && isTransactionSignatureValid(tx)
+
+  try {
+    const { transaction: corroborated, isInclusionCorroborated } =
+      await client.getTransactionWithCorroboration(String(transaction.id), isRequestedTransaction)
+
+    if (!isInclusionCorroborated || !corroborated) {
+      return 0
+    }
+
+    return sanitizeBoundedHeight(corroborated.height) ?? 0
+  } catch {
+    return 0
+  }
 }
 
 /**
@@ -137,6 +164,9 @@ export function unlock(passphrase) {
   const hash = utils.createPassphraseHash(passphrase)
   myKeypair = utils.makeKeypair(hash)
   myAddress = utils.getAddressFromPublicKey(myKeypair.publicKey)
+  Object.keys(pendingAddresses).forEach((key) => {
+    delete pendingAddresses[key]
+  })
   return myAddress
 }
 
@@ -434,7 +464,11 @@ function tryDecodeStoredValue(value, { requireEncrypted = false } = {}) {
     typeof json.message === 'string'
   ) {
     try {
-      return utils.decodeValue(json.message, myKeypair.privateKey, json.nonce)
+      const decoded = utils.decodeValue(json.message, myKeypair.privateKey, json.nonce)
+      if (requireEncrypted && (decoded === null || decoded === undefined)) {
+        throw new Error('Failed to decrypt KVS payload')
+      }
+      return decoded
     } catch (e) {
       // Never log JSON.parse error text, which can echo snippets of decrypted KVS data.
       logger.log('index.js', 'warn', 'Failed to parse encoded value', e?.name || 'Error')
@@ -552,8 +586,15 @@ export function getStored(
         // Return only cryptographically verified KVS transactions
         return verifiedTransactions
       } else {
+        if (verifiedTransactions.length === 0) {
+          return null
+        }
+
         const tx = verifiedTransactions[0]
-        const storedValue = tx && tx.asset && tx.asset.state && tx.asset.state.value
+        const storedValue = tx?.asset?.state?.value
+        if (requireEncrypted && (storedValue === null || storedValue === undefined)) {
+          throw new Error(`Encrypted KVS record for ${key} is missing its payload`)
+        }
         return tryDecodeStoredValue(storedValue, { requireEncrypted })
       }
     }
@@ -642,17 +683,18 @@ export function storeCryptoAddress(crypto, address) {
   const key = `${crypto.toLowerCase()}:address`
   pendingAddresses[crypto] = true
 
-  // capture the current ADM address to avoid unintended behavior if the global
-  // variable changes later (e.g. when logging into another account)
+  // Capture both the active session and ADM address so logout or a same-address re-login
+  // cannot leak an in-flight publish or clear the new session's pending marker.
+  const session = createSessionGuard()
   const localMyAddress = myAddress
 
   // Don't store crypto address twice, check it first in KVS.
   // Require a verified KVS read so an unavailable/malicious response never triggers a paid write.
   return getStored(key, myAddress, 20, { throwOnUnavailable: true })
     .then((stored) => {
-      if (myAddress !== localMyAddress) {
+      if (!session.isActive() || myAddress !== localMyAddress) {
         return Promise.reject(
-          'Reason: Logged into another account while the getStored() request was pending'
+          'Reason: Account session changed while the getStored() request was pending'
         )
       }
       // It may be empty array: no addresses stored yet for this crypto
@@ -665,12 +707,16 @@ export function storeCryptoAddress(crypto, address) {
     })
     .then(
       (success) => {
-        delete pendingAddresses[crypto]
-        return success
+        if (session.isActive()) {
+          delete pendingAddresses[crypto]
+        }
+        return session.isActive() ? success : false
       },
       (error) => {
         logger.log('index.js', 'warn', `Failed to store crypto address for ${key}.`, error)
-        delete pendingAddresses[crypto]
+        if (session.isActive()) {
+          delete pendingAddresses[crypto]
+        }
         return false
       }
     )
@@ -679,10 +725,11 @@ export function storeCryptoAddress(crypto, address) {
 /**
  * Retrieves ADM transactions.
  *
- * Transactions that fail verification are dropped. `fetchedCount`, `minHeight` and `maxHeight`
- * describe the page as the node returned it, so a dropped transaction neither ends the
- * pagination early nor makes it request the same page again.
- * @param {{type: number, from: number, to: number}} options specifies height range
+ * Transactions that fail verification are dropped. `fetchedCount` reflects the raw page occupancy
+ * so callers can advance offset pagination if an entire page fails verification, while `minHeight`
+ * and `maxHeight` are derived strictly from verified rows so a malicious unverifiable row cannot
+ * collapse the lower bound or latch `bottomReached`.
+ * @param {{type?: number, fromHeight?: number, toHeight?: number, minAmount?: number, orderBy?: string, offset?: number}} options
  * @returns {Promise<{success: boolean, transactions: Array, fetchedCount: number, minHeight: number, maxHeight: number}>}
  */
 export function getTransactions(options = {}) {
@@ -709,6 +756,9 @@ export function getTransactions(options = {}) {
   if (options.orderBy) {
     query.orderBy = options.orderBy
   }
+  if (options.offset) {
+    query.offset = options.offset
+  }
 
   return client.get('/api/transactions', query).then((response) => {
     if (response && Array.isArray(response.transactions)) {
@@ -718,10 +768,6 @@ export function getTransactions(options = {}) {
         )
         .map((tx) => omitLocalTransactionFields(tx))
 
-      const rawBoundedHeights = response.transactions
-        .map((tx) => sanitizeBoundedHeight(tx?.height))
-        .filter((height) => height !== null)
-
       const verifiedHeights = verifiedTransactions
         .map((tx) => sanitizeBoundedHeight(tx?.height))
         .filter((height) => height !== null)
@@ -730,7 +776,7 @@ export function getTransactions(options = {}) {
         ...response,
         transactions: verifiedTransactions,
         fetchedCount: response.transactions.length,
-        minHeight: rawBoundedHeights.length > 0 ? Math.min(...rawBoundedHeights) : Infinity,
+        minHeight: verifiedHeights.length > 0 ? Math.min(...verifiedHeights) : Infinity,
         maxHeight: verifiedHeights.length > 0 ? Math.max(...verifiedHeights) : -1
       }
     }
@@ -789,11 +835,13 @@ export function getChats(from = 0, offset = 0, orderBy = 'desc') {
     const rawTransactions = Array.isArray(transactions) ? transactions : []
     const fetchedCount = rawTransactions.length
 
-    let lastProcessedHeight = 0
+    let highestCandidateHeight = 0
+    let highestCandidateTx = null
     const recordVerifiedHeight = (tx) => {
       const height = sanitizeBoundedHeight(tx?.height)
-      if (height !== null && height > lastProcessedHeight) {
-        lastProcessedHeight = height
+      if (height !== null && height > highestCandidateHeight) {
+        highestCandidateHeight = height
+        highestCandidateTx = tx
       }
     }
 
@@ -861,13 +909,26 @@ export function getChats(from = 0, offset = 0, orderBy = 'desc') {
         })
     })
 
-    return Promise.all(promises).then((decoded) => ({
-      count,
-      transactions: decoded.filter((v) => v),
-      nodeTimestamp,
-      fetchedCount,
-      lastProcessedHeight
-    }))
+    return Promise.all(promises).then(async (decoded) => {
+      let lastProcessedHeight = 0
+      if (highestCandidateTx && highestCandidateHeight > 0) {
+        // Height is not covered by the ADM signature, so do not advance the skip cursor from
+        // a single node's claim. Corroborate the watermark transaction's inclusion height with
+        // independent peer nodes whenever the candidate would move past `from`.
+        lastProcessedHeight =
+          from > 0 && highestCandidateHeight <= from
+            ? highestCandidateHeight
+            : await corroborateTransactionHeight(highestCandidateTx)
+      }
+
+      return {
+        count,
+        transactions: decoded.filter((v) => v),
+        nodeTimestamp,
+        fetchedCount,
+        lastProcessedHeight
+      }
+    })
   })
 }
 
@@ -980,6 +1041,10 @@ export function getVerifiedCounterpartyPublicKey(transaction, address) {
 export function decodeTransaction(transaction, address) {
   if (!isTransactionSignatureValid(transaction)) {
     throw new Error(`Invalid transaction signature or ID for tx ${transaction?.id}`)
+  }
+
+  if (address && !isTransactionParticipant(transaction, address)) {
+    throw new Error(`Transaction ${transaction?.id} does not belong to account ${address}`)
   }
 
   const sanitized = {
@@ -1231,9 +1296,11 @@ export async function getChatRooms(address, params) {
       return []
     }
   })
-  // This watermark drives the account-wide getChats() poll. It must not advance past a room
-  // transaction that was hidden, rejected, or outside the synced height range.
+  // Never derive a poll watermark from unsigned `/api/chatrooms/{address}` previews.
   const lastMessageHeight = messages.reduce((highest, message) => {
+    if (message.isSignatureVerified !== true) {
+      return highest
+    }
     const height = sanitizeBoundedHeight(message.height)
     return height !== null ? Math.max(highest, height) : highest
   }, 0)

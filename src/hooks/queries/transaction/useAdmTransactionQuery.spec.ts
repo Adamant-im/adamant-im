@@ -99,6 +99,8 @@ describe('useAdmTransactionQuery', () => {
   it('derives live ADM statuses using independent inclusion corroboration', async () => {
     const corroboratedTransaction = {
       id: 'confirmed-adm-tx',
+      senderId: 'U123456789',
+      recipientId: 'U999999999',
       height: 42,
       confirmations: 3,
       isInclusionCorroborated: true,
@@ -121,6 +123,8 @@ describe('useAdmTransactionQuery', () => {
 
     const singleNodeTransaction = {
       id: 'single-node-adm-tx',
+      senderId: 'U999999999',
+      recipientId: 'U123456789',
       height: 42,
       confirmations: 3,
       isInclusionCorroborated: false,
@@ -138,6 +142,26 @@ describe('useAdmTransactionQuery', () => {
       amount: 1,
       fee: 0.5
     })
+  })
+
+  it('rejects a signed ADM transfer between two unrelated third-party accounts', async () => {
+    const unrelatedTransaction = {
+      id: 'unrelated-adm-tx',
+      senderId: 'U111111111',
+      recipientId: 'U222222222',
+      height: 42,
+      confirmations: 3,
+      isInclusionCorroborated: true,
+      amount: 100_000_000,
+      fee: 50_000_000
+    }
+    vi.mocked(admApi.getTransaction).mockResolvedValueOnce(unrelatedTransaction as any)
+    vi.mocked(admApi.decodeTransaction).mockReturnValueOnce(unrelatedTransaction as any)
+
+    useAdmTransactionQuery('unrelated-adm-tx')
+    const query = useQueryMock.mock.calls[0]?.[0]
+
+    await expect(query.queryFn()).rejects.toThrow('does not belong to the current account')
   })
 
   it('keeps asking about an included transfer until a second node confirms it', () => {

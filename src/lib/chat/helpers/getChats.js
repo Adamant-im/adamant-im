@@ -7,11 +7,13 @@ export const MAX_GET_CHATS_PAGES = 50
  * @param {number} startHeight
  * @param {number} startOffset
  * @param {boolean} recursive
- * @returns {Promise<{messages: Message[], lastMessageHeight: number}>} Array of messages
+ * @param {'asc' | 'desc'} orderBy
+ * @returns {Promise<{messages: Message[], lastMessageHeight: number, nodeTimestamp?: number, fetchedCount: number}>}
  */
-export function getChats(startHeight = 0, startOffset = 0, recursive = true) {
+export function getChats(startHeight = 0, startOffset = 0, recursive = true, orderBy = 'asc') {
   let allTransactions = []
   let lastMessageHeight = 0
+  let totalFetchedCount = 0
   const seenIds = new Set()
 
   function loadMessages(height = 0, offset = 0, page = 0) {
@@ -19,11 +21,12 @@ export function getChats(startHeight = 0, startOffset = 0, recursive = true) {
       return Promise.resolve({ transactions: allTransactions, nodeTimestamp: undefined })
     }
 
-    return admApi.getChats(height, offset, 'asc').then((result) => {
+    return admApi.getChats(height, offset, orderBy).then((result) => {
       const { transactions, nodeTimestamp } = result
       const safeTransactions = Array.isArray(transactions) ? transactions : []
       const length = safeTransactions.length
       const fetchedCount = result.fetchedCount ?? length
+      totalFetchedCount += fetchedCount
 
       // if no more messages
       if (fetchedCount <= 0) {
@@ -65,6 +68,7 @@ export function getChats(startHeight = 0, startOffset = 0, recursive = true) {
   return loadMessages(startHeight, startOffset, 0).then(({ transactions, nodeTimestamp }) => ({
     messages: transactions,
     lastMessageHeight: lastMessageHeight,
-    nodeTimestamp
+    nodeTimestamp,
+    fetchedCount: totalFetchedCount
   }))
 }

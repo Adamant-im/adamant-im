@@ -81,17 +81,48 @@ describe('PR #1064 Round 2 security and reliability regressions', () => {
       ).toString(10)
       tx.id = expectedNodeId
 
-      return { tx, expectedNodeId }
+      return {
+        tx,
+        expectedNodeId,
+        secondPublicKeyHex: Buffer.from(secondKp.publicKey).toString('hex')
+      }
     }
 
-    it('matches Node ID and verifies both single-signature and second-signature type-0 payments', () => {
+    it('matches Node ID and requires a matching secondPublicKey whenever signSignature is present', () => {
       const single = buildNodeCompatiblePayment(false)
       expect(adamant.getTransactionId(single.tx)).toBe(single.expectedNodeId)
       expect(adamant.verifyTransaction(single.tx)).toBe(true)
 
       const secondSigned = buildNodeCompatiblePayment(true)
       expect(adamant.getTransactionId(secondSigned.tx)).toBe(secondSigned.expectedNodeId)
-      expect(adamant.verifyTransaction(secondSigned.tx)).toBe(true)
+      // Reject when signSignature is present without a trusted secondPublicKey to verify it
+      expect(adamant.verifyTransaction(secondSigned.tx)).toBe(false)
+      // Verify when the matching secondPublicKey is supplied
+      expect(
+        adamant.verifyTransaction(secondSigned.tx, {
+          secondPublicKey: secondSigned.secondPublicKeyHex
+        })
+      ).toBe(true)
+
+      // Attaching a forged well-formed signSignature and recomputing ID on a genuine signed tx must fail
+      const forgedKeypair = nacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(9))
+      const forgedSignSignature = Buffer.from(
+        nacl.sign.detached(
+          new Uint8Array(adamant.getHash(single.tx, false, true)),
+          forgedKeypair.secretKey
+        )
+      ).toString('hex')
+      const forgedSecondSigned: Record<string, any> = {
+        ...single.tx,
+        signSignature: forgedSignSignature
+      }
+      forgedSecondSigned.id = adamant.getTransactionId(forgedSecondSigned)
+      expect(adamant.verifyTransaction(forgedSecondSigned)).toBe(false)
+      expect(
+        adamant.verifyTransaction(forgedSecondSigned, {
+          secondPublicKey: secondSigned.secondPublicKeyHex
+        })
+      ).toBe(false)
 
       // Tampering signSignature must change the transaction ID and fail verification
       const tampered = {
@@ -99,7 +130,9 @@ describe('PR #1064 Round 2 security and reliability regressions', () => {
         signSignature: `${secondSigned.tx.signSignature.slice(0, -2)}ff`
       }
       expect(adamant.getTransactionId(tampered)).not.toBe(secondSigned.expectedNodeId)
-      expect(adamant.verifyTransaction(tampered)).toBe(false)
+      expect(
+        adamant.verifyTransaction(tampered, { secondPublicKey: secondSigned.secondPublicKeyHex })
+      ).toBe(false)
     })
   })
 

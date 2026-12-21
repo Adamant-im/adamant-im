@@ -140,7 +140,7 @@ export function storeCryptoAddress(crypto: CryptoSymbol, address: string): Promi
 
 type GetTransactionsOptions = Pick<
   TransactionsApiGetTransactionsRequest,
-  'minAmount' | 'toHeight' | 'fromHeight' | 'type' | 'orderBy'
+  'minAmount' | 'toHeight' | 'fromHeight' | 'type' | 'orderBy' | 'offset'
 >
 export function getTransactions(
   options: GetTransactionsOptions
@@ -185,6 +185,14 @@ export function getVerifiedCounterpartyPublicKey(
 ): string
 
 export function isPublicKeyBoundToAddress(address: string, publicKey: string): boolean
+
+export function isTransactionParticipant(transaction: unknown, address: string): boolean
+
+export function isTransactionBetweenPair(
+  transaction: unknown,
+  address1: string,
+  address2: string
+): boolean
 
 export function isTransactionSignatureValid(transaction: unknown): boolean
 

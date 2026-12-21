@@ -165,6 +165,9 @@ export default {
       })
       .then((cl) => {
         if (!session.isActive()) return
+        if (cl !== null && (typeof cl !== 'object' || Array.isArray(cl))) {
+          throw new Error('Invalid contact list payload')
+        }
         lastFailedFetchAt = 0
         context.commit('contactList', cl)
       })

@@ -1395,7 +1395,6 @@ describe('Store: chat.js', () => {
 
         expect(commit.args).toEqual([
           ['setFulfilled', false],
-          ['setHeight', 100],
           ['setOffset', 12],
           ['setInitialChatListEmpty', false],
           ['setFulfilled', true]

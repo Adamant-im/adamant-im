@@ -49,6 +49,8 @@ export let interval
 let pollingSessionId = 0
 let loadChatsRetryTimer = null
 const activeUploadControllers = new Set()
+/** Tracks state instances that have completed at least one signed `/api/chats/get` poll */
+const signedPollBaselineStates = new WeakSet()
 
 const SOCKET_ENABLED_TIMEOUT = 10000
 const SOCKET_DISABLED_TIMEOUT = 3000
@@ -653,7 +655,17 @@ const mutations = {
 
   updateCryptoTransferMessage(
     state,
-    { partnerId, id, hash, status, confirmations, instantlock, instantlock_internal, instantsend }
+    {
+      partnerId,
+      id,
+      hash,
+      status,
+      confirmations,
+      instantlock,
+      instantlock_internal,
+      instantsend,
+      isInclusionCorroborated
+    }
   ) {
     const chat = state.chats[partnerId]
 
@@ -690,6 +702,55 @@ const mutations = {
     if (typeof instantsend === 'boolean') {
       message.instantsend = instantsend
     }
+    if (typeof isInclusionCorroborated === 'boolean') {
+      message.isInclusionCorroborated = isInclusionCorroborated
+    }
+  },
+
+  /**
+   * Removes unconfirmed unsigned `/api/chatrooms/{address}` preview rows once signed history
+   * covering the room or polling window has arrived.
+   */
+  pruneUnverifiedPreviews(
+    state,
+    { contactId, partnerIds = [], minConfirmedTimestamp, allHistoryCovered = false } = {}
+  ) {
+    const pruneChat = (partnerId) => {
+      const chat = state.chats?.[partnerId]
+      if (!chat || !Array.isArray(chat.messages)) return
+
+      const beforeLength = chat.messages.length
+      chat.messages = chat.messages.filter((msg) => {
+        if (msg?.isSignatureVerified !== false) return true
+        if (contactId || allHistoryCovered) return false
+        if (partnerIds.some((id) => isStringEqualCI(id, partnerId))) return false
+        if (
+          typeof minConfirmedTimestamp === 'number' &&
+          Number.isFinite(minConfirmedTimestamp) &&
+          typeof msg.timestamp === 'number' &&
+          msg.timestamp >= minConfirmedTimestamp
+        ) {
+          return false
+        }
+        return true
+      })
+
+      if (
+        beforeLength > 0 &&
+        chat.messages.length === 0 &&
+        !state.newChats?.[partnerId] &&
+        !isVirtualChat(partnerId)
+      ) {
+        delete state.chats[partnerId]
+      }
+    }
+
+    if (contactId) {
+      pruneChat(contactId)
+      return
+    }
+
+    Object.keys(state.chats || {}).forEach(pruneChat)
   },
 
   /**
@@ -744,6 +805,7 @@ const mutations = {
 
   reset(state) {
     pollingSessionId++
+    signedPollBaselineStates.delete(state)
     clearTimeout(interval)
     interval = null
     clearTimeout(loadChatsRetryTimer)
@@ -839,14 +901,13 @@ const actions = {
       .then((result) => {
         if (!session.isActive()) return
 
-        const { messages, lastMessageHeight, fetchedCount = 0 } = result
+        const { messages, fetchedCount = 0 } = result
 
         dispatch('pushMessages', messages)
 
-        if (lastMessageHeight > 0) {
-          commit('setHeight', lastMessageHeight)
-        }
-
+        // Do not advance `lastMessageHeight` from `/api/chatrooms/{address}` previews:
+        // previews are unsigned single-node snapshots and must stay separate from the signed
+        // `/api/chats/get` polling watermark.
         if (fetchedCount > 0) {
           commit('setOffset', fetchedCount)
         }
@@ -913,6 +974,7 @@ const actions = {
       return Promise.reject(new Error('No more messages'))
     }
 
+    const isInitialPage = offset === 0
     const session = createSessionGuard()
 
     return admApi
@@ -921,6 +983,14 @@ const actions = {
         if (!session.isActive()) return
 
         dispatch('unshiftMessages', messages)
+        if (isInitialPage) {
+          const roomMessages =
+            typeof getters?.messages === 'function' ? getters.messages(contactId) : []
+          const hasUnverifiedInRoom = roomMessages.some((msg) => msg?.isSignatureVerified === false)
+          if (hasUnverifiedInRoom) {
+            commit('pruneUnverifiedPreviews', { contactId })
+          }
+        }
 
         if (messages.length <= 0) {
           commit('setChatOffset', { contactId, offset: -1 }) // no more messages
@@ -935,7 +1005,7 @@ const actions = {
         if (!session.isActive()) {
           throw new SessionChangedError()
         }
-        if (getters.isNoNodesDialogAllowed(err)) {
+        if (getters?.isNoNodesDialogAllowed?.(err)) {
           commit('setNoActiveNodesDialog', { value: true })
         }
         throw err
@@ -981,30 +1051,71 @@ const actions = {
    * This is a temporary solution until the sockets are implemented.
    * @returns {Promise}
    */
-  getNewMessages({ getters, state, commit, dispatch }) {
+  getNewMessages({ getters, state, rootState, commit, dispatch }) {
     if (!state.isFulfilled) {
       return Promise.reject(new Error('Chat is not fulfilled'))
     }
 
     const session = createSessionGuard()
+    const isBaselineRecentWindow = !(state.lastMessageHeight > 0)
+    const pollPromise = isBaselineRecentWindow
+      ? getChats(0, 0, false, 'desc')
+      : getChats(state.lastMessageHeight)
 
-    return getChats(state.lastMessageHeight).then((result) => {
+    return pollPromise.then((result) => {
       if (!session.isActive()) return
 
-      const { messages, lastMessageHeight, nodeTimestamp } = result
+      const { messages, lastMessageHeight, nodeTimestamp, fetchedCount } = result
       const chatsActualInterval = getters.chatsActualityTimeout
 
       // `offset` is not a baseline: paging an empty chat list moves it to -1 before the first
       // transfer of a new account arrives
-      const hasReliableUnreadBaseline = state.lastMessageHeight > 0 || state.isInitialChatListEmpty
+      const hasReliableUnreadBaseline =
+        state.lastMessageHeight > 0 ||
+        state.isInitialChatListEmpty ||
+        signedPollBaselineStates.has(state)
       dispatch(hasReliableUnreadBaseline ? 'pushNewMessages' : 'pushMessages', messages)
+      signedPollBaselineStates.add(state)
+
+      const hasUnverifiedPreviews = Object.values(state.chats || {}).some((chat) =>
+        chat?.messages?.some((msg) => msg?.isSignatureVerified === false)
+      )
+      if (hasUnverifiedPreviews) {
+        const accountAddress = rootState?.address
+        const partnerIds = Array.isArray(messages)
+          ? messages
+              .map((msg) =>
+                accountAddress && isStringEqualCI(msg.senderId, accountAddress)
+                  ? msg.recipientId
+                  : msg.senderId
+              )
+              .filter(Boolean)
+          : []
+        const normalizedTimestamps = Array.isArray(messages)
+          ? safeNormalizeMessages(messages)
+              .map((msg) => msg.timestamp)
+              .filter((ts) => typeof ts === 'number' && Number.isFinite(ts))
+          : []
+        const minConfirmedTimestamp =
+          isBaselineRecentWindow && normalizedTimestamps.length > 0
+            ? Math.min(...normalizedTimestamps)
+            : undefined
+        const allHistoryCovered =
+          isBaselineRecentWindow && typeof fetchedCount === 'number' && fetchedCount < 25
+
+        commit('pruneUnverifiedPreviews', {
+          partnerIds,
+          minConfirmedTimestamp,
+          allHistoryCovered
+        })
+      }
 
       const validUntil =
         adamant.toTimestamp(nodeTimestamp) + chatsActualInterval + CHAT_ACTUALITY_BUFFER_MS
 
       commit('setChatsActualUntil', validUntil)
 
-      if (lastMessageHeight > 0) {
+      if (lastMessageHeight > 0 && lastMessageHeight >= state.lastMessageHeight) {
         commit('setHeight', lastMessageHeight)
       }
     })
@@ -1259,6 +1370,33 @@ const actions = {
 
         throw uploadData.error
       }
+
+      // Never queue/send the ADM message while IPFS upload is incomplete: keep the attachment
+      // pending for retry once IPFS recovers so the sender is not charged for missing files.
+      const timeout = setTimeout(() => {
+        if (!session.isActive()) return
+        dispatch('rejectPendingMessage', {
+          messageId: messageObject.id,
+          recipientId
+        })
+      }, Number(CryptosInfo.ADM.timeout.attachment))
+
+      commit('addPendingMessage', {
+        messageId: messageObject.id,
+        type: MessageType.RICH_CONTENT_MESSAGE,
+        cids: uploadData.newCids,
+        recipientId,
+        timeout,
+        files
+      })
+
+      commit('updateMessage', {
+        id: messageObject.id,
+        status: TS.PENDING,
+        partnerId: recipientId
+      })
+
+      throw uploadData.error
     }
 
     session.assertActive()
@@ -1446,6 +1584,30 @@ const actions = {
 
         throw err
       }
+
+      // Preserve any partially uploaded CIDs for the next retry, keep status PENDING,
+      // and exit before queuing the ADM message while IPFS is still offline.
+      if (uploadData?.newCids) {
+        const partialAsset = message.isReply
+          ? {
+              replyto_id: message.asset.replyto_id,
+              reply_message: attachmentAsset(files, message.message, uploadData.newCids)
+            }
+          : attachmentAsset(files, message.message, uploadData.newCids)
+
+        commit('updateMessage', {
+          id: messageId,
+          asset: partialAsset,
+          partnerId: recipientId
+        })
+
+        commit('updatePendingMessage', {
+          cids: uploadData.newCids,
+          messageId
+        })
+      }
+
+      throw err
     }
 
     session.assertActive()

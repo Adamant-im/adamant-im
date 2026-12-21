@@ -10,6 +10,7 @@ export default () => {
     validatedCryptos: {},
     maxHeight: -1,
     minHeight: Infinity,
+    oldOffset: 0,
     bottomReached: false
   }
 }

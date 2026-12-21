@@ -46,7 +46,10 @@ export function normalizeMessage(abstract) {
     transaction.isSignatureVerified = false
   }
   transaction.i18n = !!abstract.i18n
-  transaction.amount = abstract.amount ? abstract.amount : 0
+  const isUnsignedPreview = abstract.isSignatureVerified === false
+  // Unsigned `/api/chatrooms/{address}` previews must never act as ADM payment evidence or show
+  // an unverified ADM amount; rich encrypted transfer messages still derive their amount below.
+  transaction.amount = isUnsignedPreview ? 0 : abstract.amount ? abstract.amount : 0
   transaction.message = ''
   transaction.height = abstract.height
   transaction.asset = {}
@@ -76,7 +79,7 @@ export function normalizeMessage(abstract) {
       transaction.message = replyMessage || ''
       transaction.hash = abstract.id
 
-      if (abstract.amount > 0) {
+      if (abstract.amount > 0 && !isUnsignedPreview) {
         transaction.type = 'ADM'
       } else {
         transaction.type = 'message'
@@ -150,7 +153,7 @@ export function normalizeMessage(abstract) {
     transaction.message = abstract.type === Transactions.SEND ? '' : asString(msg)
     transaction.hash = abstract.id // adm transaction id (hash)
 
-    transaction.type = abstract.amount > 0 ? 'ADM' : 'message'
+    transaction.type = abstract.amount > 0 && !isUnsignedPreview ? 'ADM' : 'message'
   } else if (isObjectMessage && isFileList(msg.files)) {
     transaction.recipientPublicKey = abstract.recipientPublicKey
     transaction.senderPublicKey = abstract.senderPublicKey
@@ -172,12 +175,14 @@ export function normalizeMessage(abstract) {
   if (transaction.type === 'ADM' && Number(abstract.amount) > 0) {
     // A single node's `confirmations` count is advisory. Reserve CONFIRMED for independently
     // corroborated inclusion; keep single-node and unsigned preview transfers provisional (REGISTERED).
-    transaction.status =
+    const isCorroborated =
       abstract.isSignatureVerified !== false &&
       abstract.isInclusionCorroborated === true &&
       Number(abstract.confirmations) >= 1
-        ? TS.CONFIRMED
-        : TS.REGISTERED
+    transaction.status = isCorroborated ? TS.CONFIRMED : TS.REGISTERED
+    if (isCorroborated) {
+      transaction.isInclusionCorroborated = true
+    }
   }
 
   return transaction

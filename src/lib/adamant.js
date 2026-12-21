@@ -395,11 +395,18 @@ adamant.transactionSign = function (trs, keypair) {
 
 /**
  * Verifies a signed ADM transaction offline: sender public key <-> senderId binding,
- * Ed25519 signature over unsigned transaction bytes, and recomputed transaction ID.
+ * Ed25519 signature over unsigned transaction bytes, optional second signature verification
+ * against an explicitly provided trusted `secondPublicKey`, and recomputed transaction ID.
+ *
+ * Transactions with an unverifiable `signSignature` or unsupported `requesterPublicKey` are
+ * rejected: the primary signature does not cover `signSignature`, while `getTransactionId()`
+ * hashes it, so accepting an unverified `signSignature` would allow a node to mint forged IDs
+ * from any genuine signed transaction.
  * @param {object} transaction
+ * @param {{ secondPublicKey?: string | Uint8Array }} [options]
  * @returns {boolean}
  */
-adamant.verifyTransaction = function (transaction) {
+adamant.verifyTransaction = function (transaction, options = {}) {
   if (!transaction || typeof transaction !== 'object') return false
   if (typeof transaction.signature !== 'string' || transaction.signature.length !== 128) {
     return false
@@ -407,6 +414,13 @@ adamant.verifyTransaction = function (transaction) {
   if (
     typeof transaction.senderPublicKey !== 'string' ||
     transaction.senderPublicKey.length !== 64
+  ) {
+    return false
+  }
+  if (
+    transaction.requesterPublicKey !== undefined &&
+    transaction.requesterPublicKey !== null &&
+    transaction.requesterPublicKey !== ''
   ) {
     return false
   }
@@ -444,6 +458,8 @@ adamant.verifyTransaction = function (transaction) {
       normalizeCryptoBytes(transaction.senderPublicKey, 'Sender public key')
     )
 
+    if (!isValidSignature) return false
+
     if (
       transaction.signSignature !== undefined &&
       transaction.signSignature !== null &&
@@ -452,15 +468,30 @@ adamant.verifyTransaction = function (transaction) {
       if (
         typeof transaction.signSignature !== 'string' ||
         !/^[0-9a-fA-F]{128}$/.test(transaction.signSignature) ||
-        !hasCanonicalEd25519Scalar(
-          normalizeCryptoBytes(transaction.signSignature, 'Second signature')
-        )
+        !options?.secondPublicKey
       ) {
         return false
       }
-    }
 
-    if (!isValidSignature) return false
+      const secondPublicKeyBytes = normalizeCryptoBytes(
+        options.secondPublicKey,
+        'Second public key'
+      )
+      if (secondPublicKeyBytes.length !== ED25519_PUBLIC_KEY_BYTE_LENGTH) {
+        return false
+      }
+
+      // Per ADAMANT node (`logic/transaction.js#verifySecondSignature`), `signSignature`
+      // signs the transaction bytes with `signature` included and `signSignature` excluded.
+      const secondSignatureHash = this.getHash(transaction, false, true)
+      const isValidSecondSignature = this.verify(
+        secondSignatureHash,
+        normalizeCryptoBytes(transaction.signSignature, 'Second signature'),
+        secondPublicKeyBytes
+      )
+
+      if (!isValidSecondSignature) return false
+    }
 
     return this.getTransactionId(transaction) === String(transaction.id)
   } catch {

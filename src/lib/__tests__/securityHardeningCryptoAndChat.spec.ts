@@ -390,8 +390,9 @@ describe('Security hardening: ADM crypto, KVS, chat authenticity, account bindin
     expect(response.transactions.map((tx: any) => tx.id)).toEqual([withComment.id])
     expect(response.transactions[0].status).toBeUndefined()
     expect(response.transactions[0].isInclusionCorroborated).toBeUndefined()
-    // The dropped record still counts for the pagination
-    expect(response).toMatchObject({ fetchedCount: 2, minHeight: 200, maxHeight: 300 })
+    // `fetchedCount` reflects raw page occupancy while `minHeight` and `maxHeight` come strictly
+    // from verified rows so dropped rows cannot collapse lower pagination bounds.
+    expect(response).toMatchObject({ fetchedCount: 2, minHeight: 300, maxHeight: 300 })
   })
 
   it('isolates malformed Type-2 messages and deduplicates transfer hashes case-insensitively within a chat', () => {
