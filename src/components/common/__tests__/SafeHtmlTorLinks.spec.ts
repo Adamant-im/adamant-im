@@ -9,29 +9,43 @@ import { i18n } from '@/i18n'
 import { renderMarkdown } from '@/lib/markdown'
 import SafeHtml from '../SafeHtml'
 
-/** @returns whether the browser is allowed to follow the link */
-function activate(anchor: Element, event: MouseEvent) {
+/** @returns whether the browser is allowed to follow the link natively */
+function activate(anchor: Element, event: Event) {
   return anchor.dispatchEvent(event)
 }
 
-/** Enter on a focused link is delivered as a click without a pressed mouse button */
 const click = () => new MouseEvent('click', { bubbles: true, cancelable: true, detail: 0 })
 const auxClick = (button: number) =>
   new MouseEvent('auxclick', { bubbles: true, cancelable: true, button })
+const enterKey = () =>
+  new KeyboardEvent('keydown', { bubbles: true, cancelable: true, key: 'Enter' })
 
-const renderLink = (url: string) => {
+const renderLink = (url: string, { expectDirectHref = false } = {}) => {
   const anchor = mount(SafeHtml, { props: { html: renderMarkdown(`see ${url} here`) } }).find('a')
-  expect(anchor.attributes('href')).toContain(url)
+
+  if (expectDirectHref) {
+    expect(anchor.attributes('href')).toContain(url)
+    expect(anchor.attributes('data-external-href')).toBeUndefined()
+  } else {
+    // Clearnet links in Tor mode omit `href` so browser context-menu actions
+    // ("Open Link in New Tab/Window") cannot bypass the confirmation dialog.
+    expect(anchor.attributes('href')).toBeUndefined()
+    expect(anchor.attributes('data-external-href')).toContain(url)
+    expect(anchor.attributes('role')).toBe('link')
+    expect(anchor.attributes('tabindex')).toBe('0')
+  }
 
   return anchor.element
 }
 
 describe('links in messages', () => {
   let confirm: ReturnType<typeof vi.spyOn>
+  let open: ReturnType<typeof vi.spyOn>
 
   beforeEach(() => {
     isTorMode.mockReturnValue(true)
     confirm = vi.spyOn(window, 'confirm').mockReturnValue(false)
+    open = vi.spyOn(window, 'open').mockReturnValue(null)
     // jsdom cannot open pages
     document.addEventListener('click', preventNavigation)
   })
@@ -42,46 +56,63 @@ describe('links in messages', () => {
   const preventNavigation = (event: Event) => event.preventDefault()
 
   it.each([
-    ['a click or Enter', click()],
-    ['the middle button', auxClick(1)]
+    ['a click', click()],
+    ['the middle button', auxClick(1)],
+    ['Enter key', enterKey()]
   ])('are not opened by %s if the user of the Tor version refuses', (_name, event) => {
     expect(activate(renderLink('https://example.com/path'), event)).toBe(false)
     expect(confirm).toHaveBeenCalledTimes(1)
     expect(String(confirm.mock.calls[0][0])).toContain('https://example.com')
+    expect(open).not.toHaveBeenCalled()
   })
 
   it.each([
-    ['a click or Enter', click()],
-    ['the middle button', auxClick(1)]
-  ])('are opened by %s if the user agrees', (_name, event) => {
+    ['a click', click()],
+    ['the middle button', auxClick(1)],
+    ['Enter key', enterKey()]
+  ])('are opened via openExternalLink by %s if the user agrees', (_name, event) => {
     confirm.mockReturnValue(true)
 
-    expect(activate(renderLink('https://example.com/'), event)).toBe(true)
+    expect(activate(renderLink('https://example.com/'), event)).toBe(false)
     expect(confirm).toHaveBeenCalledTimes(1)
+    expect(open).toHaveBeenCalledWith(
+      'https://example.com/',
+      '_blank',
+      'resizable,scrollbars,status,noopener,noreferrer'
+    )
   })
 
-  it('do not ask anything when the context menu is opened', () => {
-    expect(activate(renderLink('https://example.com/'), auxClick(2))).toBe(true)
+  it('do not expose a directly navigable href on right-click and do not prompt on context menu', () => {
+    const anchor = renderLink('https://example.com/')
+    expect(anchor.getAttribute('href')).toBeNull()
+    expect(activate(anchor, auxClick(2))).toBe(true)
+    expect(confirm).not.toHaveBeenCalled()
+    expect(open).not.toHaveBeenCalled()
+  })
+
+  it('open onion addresses natively without a question', () => {
+    expect(activate(renderLink('http://example.onion/', { expectDirectHref: true }), click())).toBe(
+      true
+    )
     expect(confirm).not.toHaveBeenCalled()
   })
 
-  it('open onion addresses without a question', () => {
-    expect(activate(renderLink('http://example.onion/'), click())).toBe(true)
-    expect(confirm).not.toHaveBeenCalled()
-  })
-
-  it('ask about a lookalike of an onion address', () => {
+  it('guard a lookalike of an onion address without exposing href', () => {
     expect(activate(renderLink('https://example.onion.com/'), click())).toBe(false)
+    expect(confirm).toHaveBeenCalledTimes(1)
+    expect(open).not.toHaveBeenCalled()
   })
 
-  it('open without a question in the other versions', () => {
+  it('keep native href and open without a question in non-Tor versions', () => {
     isTorMode.mockReturnValue(false)
 
-    expect(activate(renderLink('https://example.com/'), click())).toBe(true)
+    expect(activate(renderLink('https://example.com/', { expectDirectHref: true }), click())).toBe(
+      true
+    )
     expect(confirm).not.toHaveBeenCalled()
   })
 
-  it('are checked in the delegate details as well', () => {
+  it('are guarded without direct href in the delegate details as well', () => {
     const wrapper = mount(DelegateDetailsExpander, {
       props: { delegate: { address: 'U1', productivity: 1, forged: 1, link: '', description: '' } },
       global: {
@@ -96,8 +127,12 @@ describe('links in messages', () => {
     })
     const anchor = wrapper.find('a').element
 
+    expect(anchor.getAttribute('href')).toBeNull()
+    expect(anchor.getAttribute('data-external-href')).toContain('U1')
     expect(activate(anchor, click())).toBe(false)
     expect(activate(anchor, auxClick(1))).toBe(false)
-    expect(confirm).toHaveBeenCalledTimes(2)
+    expect(activate(anchor, enterKey())).toBe(false)
+    expect(confirm).toHaveBeenCalledTimes(3)
+    expect(open).not.toHaveBeenCalled()
   })
 })

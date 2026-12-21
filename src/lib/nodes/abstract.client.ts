@@ -2,10 +2,20 @@ import type { HealthcheckInterval, NodeKind, NodeType } from '@/lib/nodes/types'
 import { TNodeLabel } from '@/lib/nodes/constants'
 import { AllNodesDisabledError, AllNodesOfflineError, isNodeOfflineError } from './utils/errors'
 import { filterSyncedNodes } from './utils/filterSyncedNodes'
+import { getConnectionAwareTimeout } from '@/lib/network/connection'
 import { Node } from './abstract.node'
 import { nodesStorage } from './storage'
 
 const INITIAL_HEALTHCHECK_SYNC_THRESHOLD = 0.3
+/** Overall ceiling for a single retried request across failover nodes (#962) */
+const DEFAULT_OVERALL_REQUEST_DEADLINE_MS = 45_000
+
+class OverallDeadlineExceededError extends Error {
+  constructor() {
+    super('Overall request deadline exceeded')
+    this.name = 'OverallDeadlineExceededError'
+  }
+}
 
 export abstract class Client<N extends Node> {
   /**
@@ -43,6 +53,8 @@ export abstract class Client<N extends Node> {
   ready: Promise<void>
   resolve = () => {}
   initialized = false
+  /** Base overall retry deadline (ms), scaled by `getConnectionAwareTimeout()` */
+  protected overallRequestDeadlineMs = DEFAULT_OVERALL_REQUEST_DEADLINE_MS
 
   constructor(type: NodeType, kind: NodeKind, label: TNodeLabel) {
     this.type = type
@@ -308,17 +320,53 @@ export abstract class Client<N extends Node> {
     }
   }
 
+  private raceWithDeadline<T>(promise: Promise<T>, remainingMs: number): Promise<T> {
+    if (remainingMs <= 0) {
+      promise.catch(() => {})
+      return Promise.reject(new OverallDeadlineExceededError())
+    }
+
+    let timer: ReturnType<typeof setTimeout> | undefined
+    const timeoutPromise = new Promise<never>((_resolve, reject) => {
+      timer = setTimeout(() => {
+        // Silence any late rejection from the abandoned request after the deadline fires.
+        promise.catch(() => {})
+        reject(new OverallDeadlineExceededError())
+      }, remainingMs)
+    })
+
+    return Promise.race([promise, timeoutPromise]).finally(() => {
+      if (timer !== undefined) {
+        clearTimeout(timer)
+      }
+    })
+  }
+
   protected async requestWithRetry<T>(request: (node: N) => Promise<T> | T): Promise<T> {
     await this.ready
 
+    const deadlineAt = Date.now() + getConnectionAwareTimeout(this.overallRequestDeadlineMs)
     const triedNodes = new Set<string>()
 
     while (true) {
+      const remainingMs = deadlineAt - Date.now()
+      if (remainingMs <= 0) {
+        this.checkHealth()
+        throw new AllNodesOfflineError(this.type)
+      }
+
       const node = this.getNode(triedNodes)
 
       try {
-        return await Promise.resolve(request(node))
+        return await this.raceWithDeadline(Promise.resolve(request(node)), remainingMs)
       } catch (error) {
+        if (error instanceof OverallDeadlineExceededError) {
+          // Do not permanently disable `node` solely because the shared overall deadline cut
+          // its turn short; fail the caller promptly and trigger a background healthcheck.
+          this.checkHealth()
+          throw new AllNodesOfflineError(this.type)
+        }
+
         if (!this.isNodeUnavailableError(error)) {
           throw error
         }
@@ -344,15 +392,27 @@ export abstract class Client<N extends Node> {
   ): Promise<T> {
     await this.ready
 
+    const deadlineAt = Date.now() + getConnectionAwareTimeout(this.overallRequestDeadlineMs)
     const triedNodes = new Set<string>()
 
     while (true) {
+      const remainingMs = deadlineAt - Date.now()
+      if (remainingMs <= 0) {
+        this.checkHealth()
+        throw new AllNodesOfflineError(this.type)
+      }
+
       const node = this.getHistoryNode(triedNodes)
       const generation = this.historySessionGeneration
 
       try {
-        return await Promise.resolve(request(node, generation))
+        return await this.raceWithDeadline(Promise.resolve(request(node, generation)), remainingMs)
       } catch (error) {
+        if (error instanceof OverallDeadlineExceededError) {
+          this.checkHealth()
+          throw new AllNodesOfflineError(this.type)
+        }
+
         if (!this.isNodeUnavailableError(error)) {
           throw error
         }

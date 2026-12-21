@@ -30,8 +30,8 @@ const getStatus = (transaction: object, status: unknown) =>
   normalizeTransaction({ ...transaction, status } as any, OWNER, 6).status
 
 describe('status of an ETH indexer record', () => {
-  it('confirms only a native transfer with an explicit success', () => {
-    expect(getStatus(native, true)).toBe(TransactionStatus.CONFIRMED)
+  it('keeps native ETH indexer transfers provisional so RPC verifies ownership and receipt', () => {
+    expect(getStatus(native, true)).toBe(TransactionStatus.REGISTERED)
   })
 
   it('leaves a token transfer to the receipt check', () => {

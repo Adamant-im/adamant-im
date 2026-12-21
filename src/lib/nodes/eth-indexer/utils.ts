@@ -47,20 +47,15 @@ function parseContractValueToDecimalString(rawValue: string): string {
 }
 
 /**
- * The indexer proves only the outcome of a native transfer. A successful call of a token contract
- * is not yet a transfer: that takes a `Transfer` event, which the indexer does not return. Such
- * records, as well as those with an unknown outcome, stay `REGISTERED`, so the interface checks
- * them against the receipt from a node.
+ * An indexer row is never final confirmation evidence on its own: a compromised indexer could
+ * fabricate a successful incoming native ETH or ERC-20 transfer. Keep non-reverted indexed rows
+ * provisional (`REGISTERED`) so the interface verifies ownership and receipt/status through an
+ * independent ETH RPC node before promoting them to `CONFIRMED`.
  */
-function getIndexedStatus(transaction: Transaction, isTokenQuery: boolean): TransactionStatusType {
+function getIndexedStatus(transaction: Transaction): TransactionStatusType {
   if (transaction.status === false) return TransactionStatus.REJECTED
 
-  const isTokenTransfer =
-    isTokenQuery || Boolean(transaction.contract_to || transaction.contract_value)
-
-  return transaction.status === true && !isTokenTransfer
-    ? TransactionStatus.CONFIRMED
-    : TransactionStatus.REGISTERED
+  return TransactionStatus.REGISTERED
 }
 
 /**
@@ -128,7 +123,7 @@ export function normalizeTransaction(
     : transaction.contract_value
       ? parseContractValueToDecimalString(transaction.contract_value)
       : String(transaction.value ?? '0')
-  const status = getIndexedStatus(transaction, Boolean(contract))
+  const status = getIndexedStatus(transaction)
 
   return {
     id: hash,

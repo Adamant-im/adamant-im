@@ -4,11 +4,15 @@
       <v-list-item :class="classes.listItem">
         <v-list-item-title :class="classes.address">
           <a
-            :href="getExplorerDelegateUrl(delegate.address)"
-            target="_blank"
-            rel="noopener noreferrer"
+            :href="useGuardedTorLink ? undefined : delegateExplorerUrl"
+            :target="useGuardedTorLink ? undefined : '_blank'"
+            :rel="useGuardedTorLink ? undefined : 'noopener noreferrer'"
+            :role="useGuardedTorLink ? 'link' : undefined"
+            :tabindex="useGuardedTorLink ? '0' : undefined"
+            :data-external-href="useGuardedTorLink ? delegateExplorerUrl : undefined"
             @click="guardExternalLink"
             @auxclick="guardExternalLink"
+            @keydown="guardExternalLink"
           >
             {{ delegate.address }}
           </a>
@@ -38,7 +42,7 @@ import { useI18n } from 'vue-i18n'
 
 import { getExplorerDelegateUrl } from '@/config/utils'
 import numberFormat from '@/filters/numberFormat'
-import { guardExternalLink } from '@/lib/openExternalLink'
+import { guardExternalLink, requiresTorClearnetConfirmation } from '@/lib/openExternalLink'
 
 export default defineComponent({
   props: {
@@ -60,6 +64,10 @@ export default defineComponent({
     }
 
     const { t } = useI18n()
+    const delegateExplorerUrl = computed(() => getExplorerDelegateUrl(delegate.value.address))
+    const useGuardedTorLink = computed(() =>
+      requiresTorClearnetConfirmation(delegateExplorerUrl.value)
+    )
 
     const delegateDetails = computed(() => [
       {
@@ -83,6 +91,8 @@ export default defineComponent({
     return {
       classes,
       delegateDetails,
+      delegateExplorerUrl,
+      useGuardedTorLink,
       getExplorerDelegateUrl,
       guardExternalLink
     }
@@ -107,6 +117,7 @@ export default defineComponent({
   &__address {
     a {
       @include mixins.a-text-active();
+      cursor: pointer;
     }
   }
 

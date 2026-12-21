@@ -1,6 +1,6 @@
 import { defineComponent, h, type PropType, type VNode, type VNodeArrayChildren } from 'vue'
 
-import { guardExternalLink } from '@/lib/openExternalLink'
+import { guardExternalLink, requiresTorClearnetConfirmation } from '@/lib/openExternalLink'
 import { hasAllowedUriScheme } from '@/lib/uriSchemes'
 
 /**
@@ -133,9 +133,17 @@ function buildProps(element: Element, profile: Profile): Record<string, string> 
     // never sees something that looks like a link but silently does nothing.
     if (!isSafeHref(href)) return null
 
-    props.href = href
-    props.target = '_blank'
-    props.rel = 'noopener noreferrer'
+    if (requiresTorClearnetConfirmation(href)) {
+      // Omit a directly navigable `href` in Tor mode so browser context-menu actions
+      // ("Open Link in New Tab/Window") cannot bypass the clearnet warning.
+      props.role = 'link'
+      props.tabindex = '0'
+      props['data-external-href'] = href
+    } else {
+      props.href = href
+      props.target = '_blank'
+      props.rel = 'noopener noreferrer'
+    }
   }
 
   return props
@@ -175,9 +183,14 @@ function toVNodes(nodes: NodeListOf<ChildNode>, profile: Profile): VNodeArrayChi
       return
     }
 
-    const listeners = props.href
-      ? { onClick: guardExternalLink, onAuxclick: guardExternalLink }
-      : undefined
+    const listeners =
+      props.href || props['data-external-href']
+        ? {
+            onClick: guardExternalLink,
+            onAuxclick: guardExternalLink,
+            onKeydown: guardExternalLink
+          }
+        : undefined
     const rendered = h(tag, { ...props, ...listeners }, toVNodes(element.childNodes, profile))
 
     if (tag === 'table') {

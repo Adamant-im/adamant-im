@@ -41,11 +41,25 @@ describe('isMailtoAddress', () => {
       'mailto:alice\u0000@example.com',
       'mailto:alice@example.com\u0000',
       'mailto:alice@example.com\u007f',
+      'mailto:alice%0d%0aBcc:evil@example.com',
+      'mailto:alice@example.com?bcc=evil%40attacker.com',
+      'mailto:alice%40bob@example.com',
+      'mailto:alice@example.com?subject=hi%00there',
+      'mailto:alice@example.com?subject=hi%0d%0aBcc:evil',
+      'mailto:alice@example.com?subject=hi%09there',
+      'mailto:alice%20bob@example.com',
+      'mailto:alice%zz@example.com',
+      'mailto:alice%40example.com',
       'https://example.com',
       'alice@example.com'
     ]) {
       expect(isMailtoAddress(href), href).toBe(false)
     }
+
+    expect(renderMarkdown('[click](mailto:alice%0d%0aBcc:evil@example.com)')).not.toContain('<a')
+    expect(
+      renderMarkdown('[click](mailto:alice@example.com?bcc=evil%40attacker.com)')
+    ).not.toContain('<a')
   })
 
   it('evaluates dot-heavy targets in linear time (#1053)', () => {

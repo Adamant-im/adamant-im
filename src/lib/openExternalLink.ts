@@ -3,6 +3,27 @@ import { ALLOWED_URI_PROTOCOLS } from '@/lib/uriSchemes'
 import { isTorMode } from '@/lib/uri'
 import { i18n } from '@/i18n'
 
+function isOnionHttpTarget({ protocol, hostname }: Pick<URL, 'protocol' | 'hostname'>): boolean {
+  return (protocol === 'http:' || protocol === 'https:') && hostname.endsWith('.onion')
+}
+
+/**
+ * Whether opening `url` in the current build leaves the Tor network and therefore requires an
+ * explicit confirmation prompt. Used by link renderers to omit a directly navigable `href` on
+ * clearnet links in Tor mode so browser context-menu actions ("Open Link in New Tab/Window")
+ * cannot bypass the warning.
+ */
+export function requiresTorClearnetConfirmation(url: string | undefined | null): boolean {
+  if (!url || !isTorMode()) return false
+
+  try {
+    const parsed = new URL(url, window.location.href)
+    return !isOnionHttpTarget(parsed)
+  } catch {
+    return true
+  }
+}
+
 /**
  * Asks the user before leaving the Tor network. Always allows the links that do not leave it, and
  * every link in the other versions of the app.
@@ -14,9 +35,7 @@ function confirmClearnetLink({
   origin,
   href
 }: Pick<URL, 'protocol' | 'hostname' | 'origin' | 'href'>): boolean {
-  const isOnionHttp = (protocol === 'http:' || protocol === 'https:') && hostname.endsWith('.onion')
-
-  if (!isTorMode() || isOnionHttp) return true
+  if (!isTorMode() || isOnionHttpTarget({ protocol, hostname })) return true
   if (typeof window.confirm !== 'function') return false
 
   const target = origin && origin !== 'null' ? origin : href
@@ -24,15 +43,36 @@ function confirmClearnetLink({
 }
 
 /**
- * Click handler for a plain `<a href>`, which the browser opens by itself, past
- * `openExternalLink()`. Must be set for both `click`, which also covers the keyboard, and
- * `auxclick`, which is fired by the middle button.
+ * Activation handler for rendered external links (`click`, `auxclick`, and keyboard `keydown`).
+ *
+ * In Tor mode, clearnet anchors omit `href` and carry `data-external-href` instead so the
+ * browser's native context menu cannot open them directly; this handler routes every activation
+ * through `openExternalLink()`. Plain `<a href>` links (clearnet builds and `.onion` targets)
+ * keep native navigation with `confirmClearnetLink()` as a backstop.
  */
-export function guardExternalLink(event: MouseEvent): void {
-  const isRightButton = event.type === 'auxclick' && event.button !== 1
-  if (isRightButton) return
+export function guardExternalLink(event: MouseEvent | KeyboardEvent): void {
+  if (event.type === 'keydown') {
+    const keyboardEvent = event as KeyboardEvent
+    if (keyboardEvent.key !== 'Enter') return
+  } else {
+    const mouseEvent = event as MouseEvent
+    const isRightButton = mouseEvent.type === 'auxclick' && mouseEvent.button !== 1
+    if (isRightButton) return
+  }
 
-  if (!confirmClearnetLink(event.currentTarget as HTMLAnchorElement)) {
+  const target = event.currentTarget as HTMLElement | null
+  if (!target) return
+
+  const hrefAttr = target.getAttribute('href')
+  const externalHref = target.dataset?.externalHref
+
+  if (!hrefAttr && externalHref) {
+    event.preventDefault()
+    openExternalLink(externalHref)
+    return
+  }
+
+  if (hrefAttr && !confirmClearnetLink(target as HTMLAnchorElement)) {
     event.preventDefault()
   }
 }

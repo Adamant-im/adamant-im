@@ -1,6 +1,16 @@
 import { isAddress as isEthAddress, isHexStrict } from 'web3-validator'
 import process from 'process'
-import { Cryptos, CryptosInfo } from './constants'
+import { Cryptos, CryptosInfo, isErc20 } from './constants'
+
+const SCHEME_TO_CRYPTO = new Map(
+  Object.entries(CryptosInfo)
+    .filter(
+      ([symbol, info]) =>
+        typeof info?.qqPrefix === 'string' && info.qqPrefix.length > 0 && !isErc20(symbol)
+    )
+    .map(([symbol, info]) => [info.qqPrefix.toLowerCase(), symbol])
+)
+SCHEME_TO_CRYPTO.set('ethereum', Cryptos.ETH)
 
 /**
  * Get an ADAMANT URI from the address bar or argv[]
@@ -82,15 +92,18 @@ export function parseURIasAIP(uri = getAddressBarURI()) {
   if (query) params = formQueryParamsObject(query)
 
   if (origin.includes(':')) {
-    ;[protocol, address] = origin.split(':')
-    if (protocol === 'ethereum') {
-      crypto = Cryptos.ETH
-    } else if (/^https?$/.test(protocol) || /^app$/.test(protocol)) {
+    const colonIndex = origin.indexOf(':')
+    const rawProtocol = origin.slice(0, colonIndex)
+    protocol = rawProtocol.trim().toLowerCase()
+    address = origin.slice(colonIndex + 1)
+    if (protocol === 'http' || protocol === 'https' || protocol === 'app') {
       crypto = Cryptos.ADM
       address = params.address
       delete params.address
     } else if (Object.prototype.hasOwnProperty.call(Cryptos, protocol.toUpperCase())) {
       crypto = protocol.toUpperCase()
+    } else if (SCHEME_TO_CRYPTO.has(protocol)) {
+      crypto = SCHEME_TO_CRYPTO.get(protocol)
     }
   } else {
     address = origin

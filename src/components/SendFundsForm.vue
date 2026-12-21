@@ -963,9 +963,15 @@ export default {
      */
     onPasteURIAddress(e) {
       const data = e.clipboardData.getData('text')
-      const address = parseURI(data).address
+      const { address, crypto, protocol } = parseURI(data)
+      const isCompatibleErc20AddressUri = crypto === Cryptos.ETH && isErc20(this.currency)
+      const hasUnrecognizedScheme = Boolean(protocol && !crypto)
+      const hasIncompatibleScheme = Boolean(
+        hasUnrecognizedScheme ||
+        (crypto && crypto !== this.currency && !isCompatibleErc20AddressUri)
+      )
 
-      if (validateAddress(this.currency, address)) {
+      if (!hasIncompatibleScheme && validateAddress(this.currency, address)) {
         e.preventDefault()
         this.cryptoAddress = address
       } else {
@@ -993,11 +999,13 @@ export default {
      */
     onScanQrcode(uri) {
       const recipient = parseURI(uri)
-      const { params, address, crypto } = recipient
+      const { params, address, crypto, protocol } = recipient
       const isCompatibleErc20AddressUri = crypto === Cryptos.ETH && isErc20(this.currency)
       const hasEthSpecificPaymentParams =
         isCompatibleErc20AddressUri && (params.amount !== undefined || params.value !== undefined)
+      const hasUnrecognizedScheme = Boolean(protocol && !crypto)
       if (
+        hasUnrecognizedScheme ||
         hasEthSpecificPaymentParams ||
         (crypto && crypto !== this.currency && !isCompatibleErc20AddressUri)
       ) {
