@@ -10,7 +10,7 @@ const CONVERTED_MIME_TYPES = new Set([
   'image/tiff',
   'image/bmp'
 ])
-/** Browsers leave `File.type` empty for formats they do not know, most often HEIC */
+/** Browsers leave `File.type` empty or generic for formats they do not know, most often HEIC/RAW */
 const MIME_TYPE_BY_EXTENSION: Record<string, string> = {
   heic: 'image/heic',
   heif: 'image/heif',
@@ -22,16 +22,52 @@ const MIME_TYPE_BY_EXTENSION: Record<string, string> = {
   webp: 'image/webp',
   jpg: 'image/jpeg',
   jpeg: 'image/jpeg',
-  png: 'image/png'
+  jpe: 'image/jpeg',
+  jfif: 'image/jpeg',
+  pjpeg: 'image/jpeg',
+  png: 'image/png',
+  jxl: 'image/jxl',
+  dng: 'image/x-adobe-dng',
+  cr2: 'image/x-canon-cr2',
+  nef: 'image/x-nikon-nef',
+  arw: 'image/x-sony-arw'
 }
 const JPEG_QUALITY = 0.92
 const PNG_SIGNATURE = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a])
 /** GIF application extensions that control the animation. Any other may carry metadata. */
 const GIF_ANIMATION_EXTENSIONS = new Set(['NETSCAPE2.0', 'ANIMEXTS1.0'])
-const PNG_METADATA_CHUNKS = new Set(['eXIf', 'tEXt', 'iTXt', 'zTXt', 'tIME'])
+/**
+ * Strict allowlist of visual/structural PNG chunks.
+ * Drops eXIf, tEXt, iTXt, zTXt, tIME, caBX, dSIG, iCCP, pHYs, and any unknown private/ancillary chunks.
+ */
+const PNG_ALLOWED_CHUNKS = new Set([
+  'IHDR',
+  'PLTE',
+  'IDAT',
+  'IEND',
+  'tRNS',
+  'gAMA',
+  'cHRM',
+  'sRGB',
+  'sBIT',
+  'bKGD',
+  'hIST',
+  'sPLT',
+  'acTL',
+  'fcTL',
+  'fdAT'
+])
+/**
+ * Strict allowlist of visual/structural WebP chunks.
+ * Drops EXIF, XMP, ICCP, JUMB/C2PA Content Credentials, and any unknown metadata chunks.
+ */
+const WEBP_ALLOWED_CHUNKS = new Set(['VP8 ', 'VP8L', 'VP8X', 'ANIM', 'ANMF', 'ALPH'])
+const HEIC_ISOBMFF_BRANDS = new Set(['heic', 'heix', 'heim', 'heis', 'mif1', 'msf1'])
+const AVIF_ISOBMFF_BRANDS = new Set(['avif', 'avis'])
 
 /**
  * Strips EXIF/GPS/XMP/IPTC/comment segments from JPEG bytes without recompressing pixels.
+ * Scans across all progressive SOS scans and truncates cleanly at EOI (dropping post-EOI trailers).
  */
 export function stripJpegMetadataBytes(bytes: Uint8Array): Uint8Array {
   if (bytes.length < 4 || bytes[0] !== 0xff || bytes[1] !== 0xd8) {
@@ -43,8 +79,7 @@ export function stripJpegMetadataBytes(bytes: Uint8Array): Uint8Array {
 
   while (offset + 1 < bytes.length) {
     if (bytes[offset] !== 0xff) {
-      parts.push(bytes.subarray(offset))
-      break
+      throw new ImageMetadataError('Malformed JPEG file')
     }
 
     // Skip fill bytes (0xFF padding)
@@ -52,14 +87,16 @@ export function stripJpegMetadataBytes(bytes: Uint8Array): Uint8Array {
       offset += 1
     }
 
-    if (offset + 1 >= bytes.length) break
+    if (offset + 1 >= bytes.length) {
+      throw new ImageMetadataError('Malformed JPEG file')
+    }
 
     const marker = bytes[offset + 1]
 
-    // Start of Scan (SOS) or End of Image (EOI): copy remainder verbatim
-    if (marker === 0xda || marker === 0xd9) {
-      parts.push(bytes.subarray(offset))
-      break
+    // End of Image (EOI): emit marker and drop any post-EOI trailer (e.g. Motion Photo MP4)
+    if (marker === 0xd9) {
+      parts.push(bytes.subarray(offset, offset + 2))
+      return concatBytes(parts)
     }
 
     // Standalone markers without length field (RST0..RST7, TEM)
@@ -70,8 +107,7 @@ export function stripJpegMetadataBytes(bytes: Uint8Array): Uint8Array {
     }
 
     if (offset + 3 >= bytes.length) {
-      parts.push(bytes.subarray(offset))
-      break
+      throw new ImageMetadataError('Malformed JPEG file')
     }
 
     const segmentLength = (bytes[offset + 2] << 8) | bytes[offset + 3]
@@ -80,6 +116,48 @@ export function stripJpegMetadataBytes(bytes: Uint8Array): Uint8Array {
     }
 
     const segmentEnd = offset + 2 + segmentLength
+
+    // Start of Scan (SOS): copy SOS header and scan through entropy-coded data until next marker
+    if (marker === 0xda) {
+      parts.push(bytes.subarray(offset, segmentEnd))
+      let scanPos = segmentEnd
+      let nextMarkerOffset = -1
+
+      while (scanPos < bytes.length) {
+        if (bytes[scanPos] !== 0xff) {
+          scanPos += 1
+          continue
+        }
+
+        if (scanPos + 1 >= bytes.length) {
+          throw new ImageMetadataError('Malformed JPEG file')
+        }
+
+        const nextByte = bytes[scanPos + 1]
+        if (nextByte === 0x00 || (nextByte >= 0xd0 && nextByte <= 0xd7)) {
+          // Byte-stuffed 0xFF literal or restart marker inside entropy data
+          scanPos += 2
+          continue
+        }
+
+        if (nextByte === 0xff) {
+          scanPos += 1
+          continue
+        }
+
+        nextMarkerOffset = scanPos
+        break
+      }
+
+      if (nextMarkerOffset === -1) {
+        throw new ImageMetadataError('Malformed JPEG file')
+      }
+
+      parts.push(bytes.subarray(segmentEnd, nextMarkerOffset))
+      offset = nextMarkerOffset
+      continue
+    }
+
     // Drop APP1..APP15 (EXIF/GPS/XMP/IPTC/ICC/Adobe metadata) and COM (comments)
     const isMetadataSegment = (marker >= 0xe1 && marker <= 0xef) || marker === 0xfe
 
@@ -90,19 +168,20 @@ export function stripJpegMetadataBytes(bytes: Uint8Array): Uint8Array {
     offset = segmentEnd
   }
 
-  return concatBytes(parts)
+  throw new ImageMetadataError('Malformed JPEG file')
 }
 
 /**
- * Strips EXIF, text, and timestamp chunks from PNG bytes.
+ * Strips non-visual metadata chunks from PNG bytes using a strict chunk allowlist.
  */
 export function stripPngMetadataBytes(bytes: Uint8Array): Uint8Array {
-  if (PNG_SIGNATURE.some((byte, index) => bytes[index] !== byte)) {
+  if (bytes.length < 8 || PNG_SIGNATURE.some((byte, index) => bytes[index] !== byte)) {
     throw new ImageMetadataError('Not a PNG file')
   }
 
   const parts: Uint8Array[] = [bytes.subarray(0, 8)]
   let offset = 8
+  let sawIend = false
 
   while (offset + 12 <= bytes.length) {
     const length =
@@ -123,22 +202,30 @@ export function stripPngMetadataBytes(bytes: Uint8Array): Uint8Array {
       bytes[offset + 7]
     )
 
-    if (!PNG_METADATA_CHUNKS.has(type)) {
+    if (PNG_ALLOWED_CHUNKS.has(type)) {
       parts.push(bytes.subarray(offset, chunkEnd))
     }
 
     offset = chunkEnd
-    if (type === 'IEND') break
+    if (type === 'IEND') {
+      sawIend = true
+      break
+    }
+  }
+
+  if (!sawIend) {
+    throw new ImageMetadataError('Malformed PNG file')
   }
 
   return concatBytes(parts)
 }
 
 /**
- * Strips EXIF and XMP chunks from WebP bytes. Keeps the animation, unlike canvas re-encoding.
+ * Strips non-visual metadata chunks (EXIF, XMP, ICCP, JUMB/C2PA, etc.) from WebP bytes.
+ * Keeps animations intact, unlike canvas re-encoding.
  */
 export function stripWebpMetadataBytes(bytes: Uint8Array): Uint8Array {
-  if (readAscii(bytes, 0, 4) !== 'RIFF' || readAscii(bytes, 8, 4) !== 'WEBP') {
+  if (bytes.length < 12 || readAscii(bytes, 0, 4) !== 'RIFF' || readAscii(bytes, 8, 4) !== 'WEBP') {
     throw new ImageMetadataError('Not a WebP file')
   }
 
@@ -156,10 +243,10 @@ export function stripWebpMetadataBytes(bytes: Uint8Array): Uint8Array {
       throw new ImageMetadataError('Malformed WebP file')
     }
 
-    if (type !== 'EXIF' && type !== 'XMP ') {
+    if (WEBP_ALLOWED_CHUNKS.has(type)) {
       const chunk = bytes.slice(offset, Math.min(chunkEnd, end))
-      if (type === 'VP8X') {
-        chunk[8] &= ~0x0c // the flags announcing EXIF and XMP chunks
+      if (type === 'VP8X' && chunk.length > 8) {
+        chunk[8] &= ~0x2c // clear ICCP (0x20), EXIF (0x08), and XMP (0x04) flags
       }
       parts.push(chunk)
     }
@@ -174,7 +261,7 @@ export function stripWebpMetadataBytes(bytes: Uint8Array): Uint8Array {
 }
 
 /**
- * Strips comments and application data, XMP included, from GIF bytes. Keeps the animation.
+ * Strips comments, plain-text extensions, and non-animation application data from GIF bytes.
  */
 export function stripGifMetadataBytes(bytes: Uint8Array): Uint8Array {
   if (!['GIF87a', 'GIF89a'].includes(readAscii(bytes, 0, 6)) || bytes.length < 13) {
@@ -192,6 +279,9 @@ export function stripGifMetadataBytes(bytes: Uint8Array): Uint8Array {
   }
 
   let offset = 13 + colorTableSize(bytes[10])
+  if (offset > bytes.length) {
+    throw new ImageMetadataError('Malformed GIF file')
+  }
   const parts: Uint8Array[] = [bytes.subarray(0, offset)]
 
   while (offset < bytes.length) {
@@ -204,21 +294,28 @@ export function stripGifMetadataBytes(bytes: Uint8Array): Uint8Array {
       return concatBytes(parts)
     }
 
-    let isMetadata = false
+    let keepBlock = true
     if (blockType === 0x2c) {
+      if (offset + 10 >= bytes.length) break
       offset = skipSubBlocks(offset + 10 + colorTableSize(bytes[offset + 9]) + 1)
     } else if (blockType === 0x21) {
+      if (offset + 2 >= bytes.length) break
       const label = bytes[offset + 1]
-      isMetadata =
-        label === 0xfe ||
-        (label === 0xff && !GIF_ANIMATION_EXTENSIONS.has(readAscii(bytes, offset + 3, 11)))
+      const isGraphicControl = label === 0xf9
+      const isAllowedAnimationExtension =
+        label === 0xff &&
+        bytes[offset + 2] === 11 &&
+        offset + 14 <= bytes.length &&
+        GIF_ANIMATION_EXTENSIONS.has(readAscii(bytes, offset + 3, 11))
+
+      keepBlock = isGraphicControl || isAllowedAnimationExtension
       offset = skipSubBlocks(offset + 2)
     } else {
       break
     }
 
     if (offset > bytes.length) break
-    if (!isMetadata) parts.push(bytes.subarray(start, offset))
+    if (keepBlock) parts.push(bytes.subarray(start, offset))
   }
 
   throw new ImageMetadataError('Malformed GIF file')
@@ -248,14 +345,102 @@ export class ImageMetadataError extends Error {
 }
 
 /**
- * Returns the MIME type of an image, including the formats the browser does not recognize.
- * @returns an empty string if the file is not an image
+ * Detects an image MIME type from magic-byte file headers.
+ */
+export function detectImageMimeFromBytes(bytes: Uint8Array): string {
+  if (bytes.length >= 3 && bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff) {
+    return 'image/jpeg'
+  }
+  if (bytes.length >= 8 && PNG_SIGNATURE.every((byte, index) => bytes[index] === byte)) {
+    return 'image/png'
+  }
+  if (bytes.length >= 6 && ['GIF87a', 'GIF89a'].includes(readAscii(bytes, 0, 6))) {
+    return 'image/gif'
+  }
+  if (
+    bytes.length >= 12 &&
+    readAscii(bytes, 0, 4) === 'RIFF' &&
+    readAscii(bytes, 8, 4) === 'WEBP'
+  ) {
+    return 'image/webp'
+  }
+  if (bytes.length >= 2 && bytes[0] === 0x42 && bytes[1] === 0x4d) {
+    return 'image/bmp'
+  }
+  if (
+    bytes.length >= 4 &&
+    ((bytes[0] === 0x49 && bytes[1] === 0x49 && bytes[2] === 0x2a && bytes[3] === 0x00) ||
+      (bytes[0] === 0x4d && bytes[1] === 0x4d && bytes[2] === 0x00 && bytes[3] === 0x2a))
+  ) {
+    return 'image/tiff'
+  }
+  if (
+    (bytes.length >= 2 && bytes[0] === 0xff && bytes[1] === 0x0a) ||
+    (bytes.length >= 12 &&
+      bytes[0] === 0x00 &&
+      bytes[1] === 0x00 &&
+      bytes[2] === 0x00 &&
+      bytes[3] === 0x0c &&
+      readAscii(bytes, 4, 4) === 'JXL ' &&
+      bytes[8] === 0x0d &&
+      bytes[9] === 0x0a &&
+      bytes[10] === 0x87 &&
+      bytes[11] === 0x0a)
+  ) {
+    return 'image/jxl'
+  }
+  if (bytes.length >= 12 && readAscii(bytes, 4, 4) === 'ftyp') {
+    const majorBrand = readAscii(bytes, 8, 4).toLowerCase()
+    if (HEIC_ISOBMFF_BRANDS.has(majorBrand)) return 'image/heic'
+    if (majorBrand === 'heif') return 'image/heif'
+    if (AVIF_ISOBMFF_BRANDS.has(majorBrand)) return 'image/avif'
+  }
+
+  return ''
+}
+
+/**
+ * Returns the MIME type of an image, including the formats the browser does not recognize
+ * or reports as generic `application/octet-stream`.
+ * @returns an empty string if the file is not recognized as an image by type or extension
  */
 export function getImageMimeType(file: File): string {
-  if (file.type) return file.type.startsWith('image/') ? file.type : ''
+  const normalizedType = file.type ? file.type.split(';')[0].trim().toLowerCase() : ''
 
-  const extension = extractFileExtension(file.name)?.toLowerCase() ?? ''
-  return Object.hasOwn(MIME_TYPE_BY_EXTENSION, extension) ? MIME_TYPE_BY_EXTENSION[extension] : ''
+  if (normalizedType.startsWith('image/')) {
+    if (normalizedType === 'image/jpg' || normalizedType === 'image/pjpeg') {
+      return 'image/jpeg'
+    }
+    return normalizedType
+  }
+
+  if (!normalizedType || normalizedType === 'application/octet-stream') {
+    const extension = extractFileExtension(file.name)?.toLowerCase() ?? ''
+    return Object.hasOwn(MIME_TYPE_BY_EXTENSION, extension) ? MIME_TYPE_BY_EXTENSION[extension] : ''
+  }
+
+  return ''
+}
+
+/**
+ * Detects an image MIME type using `File.type`, extension, and magic-byte header fallback
+ * (covers extensionless images or pickers sending `application/octet-stream`).
+ */
+export async function detectImageMimeType(file: File): Promise<string> {
+  const byTypeOrExt = getImageMimeType(file)
+  if (byTypeOrExt) return byTypeOrExt
+
+  const normalizedType = file.type ? file.type.split(';')[0].trim().toLowerCase() : ''
+  if (normalizedType && normalizedType !== 'application/octet-stream') {
+    return ''
+  }
+
+  try {
+    const header = new Uint8Array(await file.slice(0, 32).arrayBuffer())
+    return detectImageMimeFromBytes(header)
+  } catch {
+    return ''
+  }
 }
 
 /**
@@ -317,7 +502,7 @@ function reencodeImage(imageFile: File, type: string): Promise<Blob> {
  * @throws {ImageMetadataError} if the metadata could not be removed
  */
 export async function stripImageMetadata(imageFile: File): Promise<File> {
-  const type = getImageMimeType(imageFile)
+  const type = await detectImageMimeType(imageFile)
   const createFile = (content: BlobPart, name = imageFile.name, fileType = type) =>
     new File([content], name, { type: fileType, lastModified: 0 })
 

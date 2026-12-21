@@ -14,9 +14,9 @@ export default {
   /**
    * Sets partner display name
    * @param {object} state current state
-   * @param {{partner: string, displayName: string}} payload partner address and display name
+   * @param {{partner: string, displayName: string, persist?: boolean}} payload partner address and display name
    */
-  displayName(state, { partner, displayName }) {
+  displayName(state, { partner, displayName, persist = true }) {
     if (UNSAFE_OBJECT_KEYS.has(partner)) return
 
     if (Object.prototype.hasOwnProperty.call(state.list, partner)) {
@@ -25,7 +25,9 @@ export default {
       // if partner is not in the list, add
       state.list[partner] = { displayName }
     }
-    state.lastChange = Date.now()
+    if (persist !== false) {
+      state.lastChange = Date.now()
+    }
   },
 
   /**

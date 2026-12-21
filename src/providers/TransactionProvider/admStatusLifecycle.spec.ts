@@ -3,6 +3,7 @@ import { computed, defineComponent, h, nextTick } from 'vue'
 import { flushPromises, mount } from '@vue/test-utils'
 import { createStore } from 'vuex'
 import { QueryClient, VueQueryPlugin } from '@tanstack/vue-query'
+import { getSessionId } from '@/lib/accountSession'
 import * as admApi from '@/lib/adamant-api'
 import { normalizeMessage } from '@/lib/chat/helpers/normalizeMessage'
 import TransactionStatusProvider from './TransactionStatusProvider.vue'
@@ -187,7 +188,7 @@ describe('ADM status lifecycle with real query observers', () => {
       expect(message.status).toBe('REGISTERED')
       expect(wrapper.find('[data-reason]').attributes('data-reason')).toBe('')
 
-      queryClient.setQueryData(['transaction', 'ADM', 'adm-transfer'], {
+      queryClient.setQueryData(['transaction', 'ADM', getSessionId(), 'adm-transfer'], {
         ...raw(type),
         amount: 0.1,
         fee: 0.5,

@@ -94,7 +94,7 @@ async function fallBackToPassphraseLogin(store, warning) {
   }
 
   await store.dispatch('removePassword')
-  store.commit('reset')
+  await store.dispatch('logout')
   return router.push('/')
 }
 

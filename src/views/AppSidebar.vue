@@ -37,7 +37,7 @@
             draggable="false"
           />
           <router-view v-slot="{ Component }">
-            <keep-alive :include="cachedChildComponentNames">
+            <keep-alive :key="sessionId" :include="cachedChildComponentNames">
               <component
                 :is="Component"
                 v-if="!showLogo && Component && shouldCacheChildComponent(Component)"
@@ -65,8 +65,10 @@ import { filterRouteParams } from '@/router/filterRouteParams'
 import { getSafeChatsRedirect } from '@/router/safeRedirect'
 import { useChatStateStore } from '@/stores/modal-state'
 import { storeToRefs } from 'pinia'
+import { useSessionId } from '@/lib/accountSession'
 
 const store = useStore()
+const sessionId = useSessionId()
 const chatStateStore = useChatStateStore()
 const route = useRoute()
 const router = useRouter()

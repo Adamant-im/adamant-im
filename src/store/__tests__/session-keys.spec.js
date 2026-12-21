@@ -187,7 +187,7 @@ describe('account keys in memory', () => {
     expect(store.state.chat.chats).toHaveProperty('U42')
   })
 
-  it('stay when the account is unlocked without any node available', async () => {
+  it('stay when the account is unlocked without any node available and finish local setup', async () => {
     admGet.mockRejectedValue(new AllNodesOfflineError('adm'))
 
     await expect(store.dispatch('loginViaPassword', 'password')).rejects.toMatchObject({
@@ -195,6 +195,57 @@ describe('account keys in memory', () => {
     })
 
     expect(admApi.isReady()).toBe(true)
+    expect(store.state.IDBReady).toBe(true)
+    expect(store.state.address).toBe(ADDRESS)
     expect(store.state.chat.chats).toHaveProperty('U42')
+    expect(coinKeys).toHaveLength(3)
+    expect(getEthPrivateKey(store.state.eth.address)).not.toBe('')
+  })
+
+  it('invalidates an in-flight login on logout and prevents overlapping logins from corrupting the active session', async () => {
+    const PASSPHRASE_B =
+      'legal winner thank year wave sausage worth useful legal winner thank yellow'
+    const ADDRESS_B = utils.getAddressFromPublicKey(
+      utils.makeKeypair(utils.createPassphraseHash(PASSPHRASE_B)).publicKey
+    )
+
+    let resolveA
+    let rejectA
+    admGet.mockImplementationOnce(
+      () =>
+        new Promise((resolve, reject) => {
+          resolveA = resolve
+          rejectA = reject
+        })
+    )
+
+    const loginA = store.dispatch('login', PASSPHRASE)
+    await store.dispatch('logout')
+    resolveA({ success: true, account })
+
+    await expect(loginA).rejects.toMatchObject({ name: 'SessionChangedError' })
+    expectNoSession()
+    expect(coinKeys).toHaveLength(0)
+
+    // Overlapping logins: A fails late after B succeeds -> must not lock B's session
+    admGet.mockImplementationOnce(
+      () =>
+        new Promise((_resolve, reject) => {
+          rejectA = reject
+        })
+    )
+    admGet.mockResolvedValueOnce({
+      success: true,
+      account: { address: ADDRESS_B, balance: '0', unconfirmedBalance: '0' }
+    })
+
+    const slowLoginA = store.dispatch('login', PASSPHRASE)
+    await store.dispatch('login', PASSPHRASE_B)
+    expect(store.state.address).toBe(ADDRESS_B)
+
+    rejectA(new Error('late failure from A'))
+    await expect(slowLoginA).rejects.toThrow('late failure from A')
+    expect(admApi.isReady()).toBe(true)
+    expect(store.state.address).toBe(ADDRESS_B)
   })
 })

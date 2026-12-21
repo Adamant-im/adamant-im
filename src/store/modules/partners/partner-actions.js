@@ -3,6 +3,7 @@ import { ADAMANT_CHATS_META } from '@/lib/chat/meta/chat-meta'
 import { isErc20, Cryptos } from '../../../lib/constants'
 import { parseCryptoAddressesKVStxs } from '../../../lib/store-crypto-address'
 import { isAllNodesDisabledError, isAllNodesOfflineError } from '@/lib/nodes/utils/errors.js'
+import { createSessionGuard } from '@/lib/accountSession'
 import { logger } from '@/utils/devTools/logger'
 
 const CONTACT_LIST_KEY = 'contact_list'
@@ -80,9 +81,12 @@ export default {
       }
     }
 
+    const session = createSessionGuard()
     const key = `${crypto}:address`.toLowerCase()
     return admApi.getStored(key, payload.partner, MAXIMUM_ADDRESSES).then(
       (txs) => {
+        if (!session.isActive()) return false
+
         if (Array.isArray(txs) && txs.length > 0) {
           const addresses = parseCryptoAddressesKVStxs(txs, crypto)
           if (addresses) {
@@ -139,10 +143,17 @@ export default {
     // Check if it's time to update
     if (Date.now() - lastUpdate < UPDATE_TIMEOUT) return
 
+    const session = createSessionGuard()
+
     return admApi
       .getStored(CONTACT_LIST_KEY, undefined, 1, { requireEncrypted: true })
-      .then((cl) => context.commit('contactList', cl))
-      .catch((err) => logger.log('partner-actions', 'warn', 'Failed to fetch contact list', err))
+      .then((cl) => {
+        if (!session.isActive()) return
+        context.commit('contactList', cl)
+      })
+      .catch((err) =>
+        logger.log('partner-actions', 'warn', 'Failed to fetch contact list', err?.name || 'Error')
+      )
   },
 
   /**
@@ -152,8 +163,12 @@ export default {
   saveContactsList(context) {
     const lastChange = context.state.lastChange
 
+    // Do not broadcast a full overwrite before the existing on-chain contact list has been loaded
+    if (!(context.state.lastUpdate > 0)) return
+
     // Check if it's time to save (and there are changes to save)
     if (!lastChange || Date.now() - lastChange < SAVE_TIMEOUT) return
+    const session = createSessionGuard()
     // Setting `lastChange` to 0 guards against redundant call while save transaction is being processed
     context.state.lastChange = 0
 
@@ -177,9 +192,11 @@ export default {
         }
       })
       .catch((err) => {
-        logger.log('partner-actions', 'warn', 'Failed to save contact list', err)
-        // Re-mark state as dirty to save on the next tick
-        context.state.lastChange = lastChange
+        logger.log('partner-actions', 'warn', 'Failed to save contact list', err?.name || 'Error')
+        // Re-mark state as dirty only if the same account session is still active
+        if (session.isActive()) {
+          context.state.lastChange = lastChange
+        }
       })
   },
 

@@ -25,6 +25,8 @@ export default {
       const db = await dbPromise
       const tx = db.transaction(storeName, 'readwrite')
 
+      tx.objectStore(storeName).clear()
+
       modules.forEach(({ name, value }) => {
         tx.objectStore(storeName).put({
           name: name,

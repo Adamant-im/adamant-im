@@ -147,7 +147,7 @@ describe('Navigation UI style contract', () => {
     expect(content).toContain(
       "const cachedChildComponentNames = ['Options', 'Transactions', 'SendFunds']"
     )
-    expect(content).toContain('<keep-alive :include="cachedChildComponentNames">')
+    expect(content).toContain('<keep-alive :key="sessionId" :include="cachedChildComponentNames">')
     expect(content).toContain('const getComponentName = (component: unknown) => {')
     expect(content).toContain('const shouldCacheChildComponent = (component: unknown) => {')
     expect(content).toContain('const hasActiveOverlay = () => {')
@@ -179,7 +179,7 @@ describe('Navigation UI style contract', () => {
 
     expect(content).toContain("const cachedRootComponentNames = ['AppSidebar']")
     expect(content).toContain('<router-view v-slot="{ Component }">')
-    expect(content).toContain('<keep-alive :include="cachedRootComponentNames">')
+    expect(content).toContain('<keep-alive :key="sessionId" :include="cachedRootComponentNames">')
     expect(content).toContain('const getComponentName = (component: unknown) => {')
     expect(content).toContain('const shouldCacheRootComponent = (component: unknown) => {')
     expect(content).toContain(':is="Component"')

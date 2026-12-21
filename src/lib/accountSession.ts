@@ -1,3 +1,5 @@
+import { readonly, ref } from 'vue'
+
 /**
  * Identifies the period between a login and the following logout.
  *
@@ -5,7 +7,7 @@
  * addresses is not enough to tell that such an operation belongs to a finished session: the user
  * may log out and log in to the same account again.
  */
-let sessionId = 0
+const sessionIdRef = ref(0)
 
 export class SessionChangedError extends Error {
   constructor() {
@@ -15,18 +17,22 @@ export class SessionChangedError extends Error {
 }
 
 export function getSessionId(): number {
-  return sessionId
+  return sessionIdRef.value
+}
+
+export function useSessionId() {
+  return readonly(sessionIdRef)
 }
 
 /** Must be called every time the account data is reset */
 export function startNewSession(): void {
-  sessionId += 1
+  sessionIdRef.value += 1
 }
 
 /** Remembers the current session, so that it can be checked after every asynchronous step */
 export function createSessionGuard() {
-  const initialSessionId = sessionId
-  const isActive = () => sessionId === initialSessionId
+  const initialSessionId = sessionIdRef.value
+  const isActive = () => sessionIdRef.value === initialSessionId
 
   return {
     isActive,

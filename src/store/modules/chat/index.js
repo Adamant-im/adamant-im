@@ -36,6 +36,7 @@ import {
 import adamant from '@/lib/adamant'
 import { useConsiderOffline } from '@/hooks/useConsiderOffline.js'
 import { getConnectionAwareTimeout } from '@/lib/network/connection'
+import { createSessionGuard, SessionChangedError } from '@/lib/accountSession'
 import { logger } from '@/utils/devTools/logger'
 import { isVirtualChat } from '@/lib/chat/meta/utils'
 
@@ -46,6 +47,8 @@ export let interval
  * when user logs out or polling restarts.
  */
 let pollingSessionId = 0
+let loadChatsRetryTimer = null
+const activeUploadControllers = new Set()
 
 const SOCKET_ENABLED_TIMEOUT = 10000
 const SOCKET_DISABLED_TIMEOUT = 3000
@@ -489,25 +492,49 @@ const mutations = {
     // Match native ADM transfers by ID across chats: a changed sender/recipient must be reported
     // against the original record, not inserted into a second chat as an unrelated transfer.
     let existingAdmTransfer
+    let existingAdmTransferChat
+    let existingAdmTransferIndex = -1
     Object.values(state.chats).some((chat) => {
-      existingAdmTransfer = chat.messages.find(
+      const idx = chat.messages.findIndex(
         (localMessage) => localMessage.type === Cryptos.ADM && localMessage.id === message.id
       )
-      return !!existingAdmTransfer
+      if (idx !== -1) {
+        existingAdmTransfer = chat.messages[idx]
+        existingAdmTransferChat = chat
+        existingAdmTransferIndex = idx
+        return true
+      }
+      return false
     })
     if (existingAdmTransfer) {
-      const hasMismatch =
-        message.type !== Cryptos.ADM ||
-        !isNumeric(existingAdmTransfer.amount) ||
-        !isNumeric(message.amount) ||
-        !new BigNumber(existingAdmTransfer.amount).isEqualTo(message.amount) ||
-        !isStringEqualCI(existingAdmTransfer.senderId, message.senderId) ||
-        !isStringEqualCI(existingAdmTransfer.recipientId, message.recipientId)
+      // Never let an unverified /api/chatrooms preview overwrite or downgrade a verified record
+      if (
+        message.isSignatureVerified === false &&
+        existingAdmTransfer.isSignatureVerified !== false
+      ) {
+        return
+      }
 
-      existingAdmTransfer.status = hasMismatch ? TS.INVALID : message.status
-      existingAdmTransfer.height = message.height
-      existingAdmTransfer.confirmations = message.confirmations
-      return
+      // Replace an unverified preview completely when the real signature-verified record arrives
+      if (
+        existingAdmTransfer.isSignatureVerified === false &&
+        message.isSignatureVerified !== false
+      ) {
+        existingAdmTransferChat.messages.splice(existingAdmTransferIndex, 1)
+      } else {
+        const hasMismatch =
+          message.type !== Cryptos.ADM ||
+          !isNumeric(existingAdmTransfer.amount) ||
+          !isNumeric(message.amount) ||
+          !new BigNumber(existingAdmTransfer.amount).isEqualTo(message.amount) ||
+          !isStringEqualCI(existingAdmTransfer.senderId, message.senderId) ||
+          !isStringEqualCI(existingAdmTransfer.recipientId, message.recipientId)
+
+        existingAdmTransfer.status = hasMismatch ? TS.INVALID : message.status
+        existingAdmTransfer.height = message.height
+        existingAdmTransfer.confirmations = message.confirmations
+        return
+      }
     }
 
     // Create chat if not exists
@@ -518,8 +545,19 @@ const mutations = {
     const chat = state.chats[partnerId]
 
     // Shouldn't duplicate local messages added directly or received through the socket.
-    const localMessage = chat.messages.find((localMessage) => localMessage.id === message.id)
-    if (localMessage) {
+    const localMessageIndex = chat.messages.findIndex(
+      (localMessage) => localMessage.id === message.id
+    )
+    if (localMessageIndex !== -1) {
+      const localMessage = chat.messages[localMessageIndex]
+      if (localMessage.isSignatureVerified === false && message.isSignatureVerified !== false) {
+        // Replace unverified chatroom preview with the full signature-verified message
+        chat.messages[localMessageIndex] = message
+        return
+      }
+      if (message.isSignatureVerified === false && localMessage.isSignatureVerified !== false) {
+        return
+      }
       localMessage.status = message.status
       localMessage.height = message.height
       localMessage.confirmations = message.confirmations
@@ -528,13 +566,14 @@ const mutations = {
 
     // Shouldn't duplicate third-party crypto transactions within the chat.
     // The hash is public and says nothing about who sent the message, so a repeated hash in
-    // another chat must not hide either message: the sender, recipient and amount check
-    // (`getInconsistentStatus`) marks the one that does not match the payment.
+    // another chat — or claimed by a different sender in the same chat — must not hide the real
+    // sender's transfer: `getInconsistentStatus` marks the forged one invalid.
     if (isCryptoTransferMessage(message)) {
       const hash = message.hash.trim()
       const isDuplicateTransfer = chat.messages.some(
         (localTransaction) =>
           localTransaction.type === message.type &&
+          isStringEqualCI(localTransaction.senderId, message.senderId) &&
           typeof localTransaction.hash === 'string' &&
           isStringEqualCI(localTransaction.hash.trim(), hash)
       )
@@ -704,6 +743,17 @@ const mutations = {
   },
 
   reset(state) {
+    pollingSessionId++
+    clearTimeout(interval)
+    interval = null
+    clearTimeout(loadChatsRetryTimer)
+    loadChatsRetryTimer = null
+
+    for (const controller of activeUploadControllers) {
+      controller.abort()
+    }
+    activeUploadControllers.clear()
+
     Object.values(state.pendingMessages || {}).forEach((entry) => {
       if (entry?.timeout) {
         clearTimeout(entry.timeout)
@@ -756,7 +806,10 @@ function commitMessages({ commit, rootState, dispatch }, messages, { markAsUnrea
   normalizedMessages.forEach((message) => {
     const { recipientId, senderId } = message
 
-    if (recipientId === rootState.address || senderId === rootState.address) {
+    if (
+      isStringEqualCI(recipientId, rootState.address) ||
+      isStringEqualCI(senderId, rootState.address)
+    ) {
       commit('pushMessage', {
         message,
         userId: rootState.address,
@@ -776,11 +829,16 @@ const actions = {
    * @returns {Promise}
    */
   loadChats({ commit, dispatch, rootState, getters }, { perPage = 25 } = {}) {
+    const session = createSessionGuard()
+    clearTimeout(loadChatsRetryTimer)
+    loadChatsRetryTimer = null
     commit('setFulfilled', false)
 
     return admApi
       .getChatRooms(rootState.address, { limit: perPage })
       .then((result) => {
+        if (!session.isActive()) return
+
         const { messages, lastMessageHeight, fetchedCount = 0 } = result
 
         dispatch('pushMessages', messages)
@@ -797,9 +855,16 @@ const actions = {
         commit('setFulfilled', true)
       })
       .catch((err) => {
+        if (!session.isActive()) return
+
         if (getters.isNoNodesDialogAllowed(err)) {
           commit('setNoActiveNodesDialog', { value: true })
-          setTimeout(() => dispatch('loadChats'), 5000) // retry in 5 seconds
+          loadChatsRetryTimer = setTimeout(() => {
+            loadChatsRetryTimer = null
+            if (session.isActive()) {
+              dispatch('loadChats')
+            }
+          }, 5000) // retry in 5 seconds
         }
       })
   },
@@ -811,9 +876,13 @@ const actions = {
       return Promise.reject(new Error('No more chats'))
     }
 
+    const session = createSessionGuard()
+
     return admApi
       .getChatRooms(rootState.address, { offset, limit: perPage })
       .then(({ messages, fetchedCount = 0 }) => {
+        if (!session.isActive()) return
+
         dispatch('pushMessages', messages)
 
         if (fetchedCount <= 0) {
@@ -844,9 +913,13 @@ const actions = {
       return Promise.reject(new Error('No more messages'))
     }
 
+    const session = createSessionGuard()
+
     return admApi
       .getChatRoomMessages(rootState.address, contactId, { offset, limit: perPage }, true)
       .then(({ messages, lastOffset }) => {
+        if (!session.isActive()) return
+
         dispatch('unshiftMessages', messages)
 
         if (messages.length <= 0) {
@@ -859,6 +932,9 @@ const actions = {
         }
       })
       .catch((err) => {
+        if (!session.isActive()) {
+          throw new SessionChangedError()
+        }
         if (getters.isNoNodesDialogAllowed(err)) {
           commit('setNoActiveNodesDialog', { value: true })
         }
@@ -886,12 +962,17 @@ const actions = {
     const normalizedMessages = safeNormalizeMessages(messages)
     dispatch('botCommands/reInitCommands', normalizedMessages, { root: true })
     normalizedMessages.forEach((message) => {
-      commit('pushMessage', {
-        message: message,
-        userId: rootState.address,
+      if (
+        isStringEqualCI(message.recipientId, rootState.address) ||
+        isStringEqualCI(message.senderId, rootState.address)
+      ) {
+        commit('pushMessage', {
+          message: message,
+          userId: rootState.address,
 
-        unshift: true
-      })
+          unshift: true
+        })
+      }
     })
   },
 
@@ -905,7 +986,11 @@ const actions = {
       return Promise.reject(new Error('Chat is not fulfilled'))
     }
 
+    const session = createSessionGuard()
+
     return getChats(state.lastMessageHeight).then((result) => {
+      if (!session.isActive()) return
+
       const { messages, lastMessageHeight, nodeTimestamp } = result
       const chatsActualInterval = getters.chatsActualityTimeout
 
@@ -935,14 +1020,17 @@ const actions = {
    *
    * @todo Do I need to save the partner public key in state?
    */
-  createChat({ commit, rootGetters }, { partnerId, partnerName = '' }) {
+  createChat({ commit, rootGetters }, { partnerId, partnerName = '', persistPartnerName = true }) {
     if (!validateAddress('ADM', partnerId)) {
       return Promise.reject(new Error('Invalid user address'))
     }
 
+    const session = createSessionGuard()
+
     return admApi
       .getPublicKey(partnerId)
       .then((key) => {
+        session.assertActive()
         // @todo this check must be performed on the server and return error 400 instead of 200
         if (!key) {
           throw new Error('Account not found')
@@ -951,6 +1039,7 @@ const actions = {
         return key
       })
       .then((key) => {
+        session.assertActive()
         // Do not silently overwrite an existing partner display name from deep-link labels
         const existingName = rootGetters?.['partners/displayName']?.(partnerId)
         if (partnerName && !existingName) {
@@ -958,7 +1047,8 @@ const actions = {
             'partners/displayName',
             {
               partner: partnerId,
-              displayName: partnerName
+              displayName: partnerName,
+              ...(persistPartnerName === false ? { persist: false } : {})
             },
             { root: true }
           )
@@ -981,6 +1071,7 @@ const actions = {
    * @returns {Promise}
    */
   async sendMessage({ commit, rootState, dispatch, getters }, { message, recipientId, replyToId }) {
+    const session = createSessionGuard()
     let id
     try {
       const type = replyToId
@@ -1016,6 +1107,7 @@ const actions = {
       })
 
       const transaction = await queueSignedMessage(signedTransaction)
+      session.assertActive()
 
       if (!transaction.success) {
         throw new Error(i18n.global.t('chats.message_rejected'))
@@ -1027,12 +1119,17 @@ const actions = {
         partnerId: recipientId
       })
     } catch (error) {
+      if (!session.isActive()) {
+        throw error
+      }
+
       if (isAllNodesOfflineError(error)) {
         // if the error is caused by connection we keep the message in PENDING status
         // and try to resend it after the connection is restored
 
         // timeout for self deleting out of pending messages
         const timeout = setTimeout(() => {
+          if (!session.isActive()) return
           dispatch('rejectPendingMessage', {
             messageId: id,
             recipientId
@@ -1083,8 +1180,10 @@ const actions = {
     { commit, rootState, dispatch, rootGetters, getters },
     { files, message, recipientId, replyToId }
   ) {
+    const session = createSessionGuard()
     const recipientPublicKey = await getPublicKey(recipientId)
     const senderPublicKey = await getPublicKey(rootState.address)
+    session.assertActive()
 
     let messageObject = createAttachment({
       message,
@@ -1125,6 +1224,7 @@ const actions = {
       files,
       cids
     })
+    session.assertActive()
 
     // Heisenbug: After uploading an MP4 file, the CID returned by the IPFS node differs from the locally computed one.
     // So we update the CIDs one more time, just to be sure.
@@ -1161,8 +1261,11 @@ const actions = {
       }
     }
 
+    session.assertActive()
     return queueMessage(newAsset, recipientId, MessageType.RICH_CONTENT_MESSAGE)
       .then((res) => {
+        session.assertActive()
+
         if (isAllNodesOfflineError(res)) {
           throw new AllNodesOfflineError('adm')
         }
@@ -1187,6 +1290,10 @@ const actions = {
         return res
       })
       .catch((err) => {
+        if (!session.isActive()) {
+          throw err
+        }
+
         // update `message.status` to 'REJECTED' if the error is not caused by connection
         if (!isAllNodesOfflineError(err)) {
           if (getters.isNoNodesDialogAllowed(err)) {
@@ -1204,6 +1311,7 @@ const actions = {
 
           // timeout for self deleting out of pending messages
           const timeout = setTimeout(() => {
+            if (!session.isActive()) return
             dispatch('rejectPendingMessage', {
               messageId: messageObject.id,
               recipientId
@@ -1238,6 +1346,7 @@ const actions = {
    * @returns {Promise}
    */
   resendMessage({ getters, commit, dispatch }, { recipientId, messageId }) {
+    const session = createSessionGuard()
     const message = getters.partnerMessageById(recipientId, messageId)
 
     // update message status from `rejected` to `sent`
@@ -1261,6 +1370,7 @@ const actions = {
 
       return queueMessage(messageAsset, recipientId, type)
         .then((res) => {
+          session.assertActive()
           if (!res.success) {
             throw new Error(i18n.global.t('chats.message_rejected'))
           }
@@ -1274,6 +1384,9 @@ const actions = {
           return res
         })
         .catch((error) => {
+          if (!session.isActive()) {
+            throw error
+          }
           if (!isAllNodesOfflineError(error)) {
             dispatch('rejectPendingMessage', {
               messageId,
@@ -1297,6 +1410,7 @@ const actions = {
    * @returns {Promise}
    */
   async resendAttachment({ getters, commit, dispatch }, { recipientId, messageId, files, cids }) {
+    const session = createSessionGuard()
     const message = getters.partnerMessageById(recipientId, messageId)
     if (!message) {
       return Promise.reject(new Error('Message not found in history'))
@@ -1315,11 +1429,15 @@ const actions = {
         files,
         cids
       })
+      session.assertActive()
 
       if (uploadData.error) {
         throw uploadData.error
       }
     } catch (err) {
+      if (!session.isActive()) {
+        throw err
+      }
       if (!isAllNodesOfflineError(err)) {
         dispatch('rejectPendingMessage', {
           messageId,
@@ -1330,6 +1448,7 @@ const actions = {
       }
     }
 
+    session.assertActive()
     const newAsset = message.isReply
       ? {
           replyto_id: message.asset.replyto_id,
@@ -1350,6 +1469,7 @@ const actions = {
 
     return queueMessage(newAsset, recipientId, MessageType.RICH_CONTENT_MESSAGE)
       .then((res) => {
+        session.assertActive()
         if (!res.success) {
           throw new Error(i18n.global.t('chats.message_rejected'))
         }
@@ -1361,6 +1481,9 @@ const actions = {
         return res
       })
       .catch((err) => {
+        if (!session.isActive()) {
+          throw err
+        }
         if (!isAllNodesOfflineError(err)) {
           dispatch('rejectPendingMessage', {
             messageId,
@@ -1373,11 +1496,13 @@ const actions = {
   },
 
   async uploadConsistently({ commit, rootGetters }, { files, cids }) {
+    const session = createSessionGuard()
     const { subscribeOffline } = useConsiderOffline({ getters: rootGetters })
 
     const getProgress = (cid) => rootGetters['attachment/getUploadProgress'](cid)
 
     const setUploadProgress = (cid, progress) => {
+      if (!session.isActive()) return
       commit('attachment/setUploadProgress', { cid, progress }, { root: true })
     }
 
@@ -1389,6 +1514,13 @@ const actions = {
     const uploaded = []
 
     for (const [cid, previewCid] of cids) {
+      if (!session.isActive()) {
+        return {
+          newCids: uploaded.concat(cids.slice(uploaded.length)),
+          error: new SessionChangedError()
+        }
+      }
+
       if (getProgress(cid) === 100) {
         uploaded.push([cid, previewCid])
         continue
@@ -1397,6 +1529,7 @@ const actions = {
       setUploadProgress(cid, 0)
 
       const controller = new AbortController()
+      activeUploadControllers.add(controller)
       const unsubscribe = subscribeOffline(() => {
         controller.abort()
       })
@@ -1408,14 +1541,24 @@ const actions = {
           controller.signal
         )
 
+        if (!session.isActive()) {
+          return {
+            newCids: uploaded.concat(cids.slice(uploaded.length)),
+            error: new SessionChangedError()
+          }
+        }
+
         commit('attachment/resetUploadProgress', { cid }, { root: true })
         uploaded.push(newCids)
       } catch (error) {
-        setUploadProgress(cid, 0)
+        if (session.isActive()) {
+          setUploadProgress(cid, 0)
+        }
 
         const fallback = uploaded.concat(cids.slice(uploaded.length))
-        const errorToThrow =
-          controller.signal.aborted || isAllNodesOfflineError(error)
+        const errorToThrow = !session.isActive()
+          ? new SessionChangedError()
+          : controller.signal.aborted || isAllNodesOfflineError(error)
             ? new AllNodesOfflineError('adm')
             : error
 
@@ -1424,6 +1567,7 @@ const actions = {
           error: errorToThrow
         }
       } finally {
+        activeUploadControllers.delete(controller)
         unsubscribe()
       }
     }
@@ -1462,6 +1606,7 @@ const actions = {
    * @returns {Promise}
    */
   sendReaction({ commit, rootState }, { recipientId, reactToId, reactMessage }) {
+    const session = createSessionGuard()
     const messageObject = createReaction({
       recipientId,
       senderId: rootState.address,
@@ -1477,6 +1622,7 @@ const actions = {
     const type = MessageType.RICH_CONTENT_MESSAGE
     return queueMessage(messageObject.asset, recipientId, type)
       .then((res) => {
+        session.assertActive()
         // @todo this check must be performed on the server
         if (!res.success) {
           throw new Error(i18n.global.t('chats.message_rejected'))
@@ -1494,6 +1640,9 @@ const actions = {
         return res
       })
       .catch((err) => {
+        if (!session.isActive()) {
+          throw err
+        }
         // update `message.status` to 'REJECTED'
         commit('updateMessage', {
           id: messageObject.id,

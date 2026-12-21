@@ -20,6 +20,7 @@ vi.mock('@/stores/attachments', () => ({ useAttachments: () => () => ({ list: []
 vi.mock('@/lib/files', () => ({
   computeCID: async (binary: Uint8Array) => `cid ${binary[0]}`,
   cropImage: async (file: File) => file,
+  detectImageMimeType: async () => 'image/png',
   getImageMimeType: () => 'image/png',
   readFileAsBuffer: async () => new Uint8Array([1]),
   readFileAsDataURL: async () => 'data:',

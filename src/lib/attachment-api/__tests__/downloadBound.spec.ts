@@ -27,18 +27,20 @@ const { AttachmentApi } = await import('../index')
 const api = new AttachmentApi('passphrase')
 const sampleBytes = new Uint8Array(8)
 const validCid = await computeCID(sampleBytes)
+const encodedUploadBytes = new Uint8Array([0, 127, 128, 255])
+const validUploadCid = await computeCID(encodedUploadBytes)
 
 beforeEach(() => {
   downloadFile.mockReset()
   downloadFile.mockResolvedValue(sampleBytes.slice().buffer)
   post.mockReset()
-  post.mockResolvedValue({ cids: [validCid] })
+  post.mockResolvedValue({ cids: [validUploadCid] })
 })
 
 describe('AttachmentApi.uploadFile encrypted payload', () => {
   it('uploads encrypted bytes as a binary blob without string coercion', async () => {
     await expect(api.uploadFile(new Uint8Array([1, 2, 3]), 'ab'.repeat(32))).resolves.toEqual({
-      cids: [validCid],
+      cids: [validUploadCid],
       nonce: 'nonce'
     })
 

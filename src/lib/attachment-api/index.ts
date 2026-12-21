@@ -62,9 +62,10 @@ export class AttachmentApi {
       hexToBytes(publicKey),
       this.myKeypair.privateKey
     )
+    const encryptedBytes = new Uint8Array(binary)
     formData.append(
       'file',
-      new Blob([new Uint8Array(binary)], { type: 'application/octet-stream' }),
+      new Blob([encryptedBytes], { type: 'application/octet-stream' }),
       'file'
     )
 
@@ -72,11 +73,15 @@ export class AttachmentApi {
       'Content-Type': 'multipart/form-data'
     })
 
-    if (!Array.isArray(cids) || cids.length === 0) {
+    if (!Array.isArray(cids) || cids.length !== 1) {
       throw new Error('IPFS node returned an invalid CID list')
     }
 
     const validatedCids = cids.map((cid) => parseAndValidateCid(cid).toString())
+    const isMatch = await verifyCidBytes(validatedCids[0], encryptedBytes)
+    if (!isMatch) {
+      throw new Error('IPFS node returned a CID that does not match the uploaded encrypted bytes')
+    }
 
     // The plaintext file bytes and the recipient public key are deliberately not logged:
     // the log level is persisted to localStorage, so a single setLevel('info') would arm

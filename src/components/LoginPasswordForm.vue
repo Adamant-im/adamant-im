@@ -68,6 +68,7 @@ import { logger } from '@/utils/devTools/logger'
 
 import { clearDb } from '@/lib/idb'
 import { isAllNodesDisabledError, isAllNodesOfflineError } from '@/lib/nodes/utils/errors'
+import { SessionChangedError } from '@/lib/accountSession'
 import { mdiEye, mdiEyeOff } from '@mdi/js'
 import { useSaveCursor } from '@/hooks/useSaveCursor'
 import { useConsiderOffline } from '@/hooks/useConsiderOffline'
@@ -132,6 +133,9 @@ const submit = () => {
       emit('login')
     })
     .catch((err) => {
+      if (err instanceof SessionChangedError) {
+        return
+      }
       const canEnterOffline = Boolean(err?.idbUnlocked)
 
       if (err?.message === 'Invalid password') {

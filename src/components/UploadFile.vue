@@ -17,7 +17,7 @@ import { logger } from '@/utils/devTools/logger'
 import {
   computeCID,
   cropImage,
-  getImageMimeType,
+  detectImageMimeType,
   readFileAsBuffer,
   readFileAsDataURL,
   stripImageMetadata,
@@ -73,7 +73,7 @@ export default defineComponent({
      * @returns `null` if the user chose not to send the file
      */
     const removeMetadata = async (file: File): Promise<File | null> => {
-      if (!getImageMimeType(file)) return file
+      if (!(await detectImageMimeType(file))) return file
 
       try {
         return await stripImageMetadata(file)

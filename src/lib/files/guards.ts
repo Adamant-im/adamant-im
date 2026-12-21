@@ -9,8 +9,22 @@ const isFilledString = (value: unknown) => typeof value === 'string' && value.le
 /** Other ADAMANT clients may send `null` for a field they leave out */
 const isMissing = (value: unknown) => value === undefined || value === null
 
+const MAX_IMAGE_RESOLUTION = 100_000
+
 const isOptional = (value: unknown, type: 'string' | 'number') =>
   isMissing(value) || typeof value === type
+
+const isOptionalNonNegativeNumber = (value: unknown) =>
+  isMissing(value) || (typeof value === 'number' && Number.isFinite(value) && value >= 0)
+
+const isValidResolution = (value: unknown) =>
+  isMissing(value) ||
+  (Array.isArray(value) &&
+    value.length === 2 &&
+    value.every(
+      (dim) =>
+        typeof dim === 'number' && Number.isFinite(dim) && dim >= 1 && dim <= MAX_IMAGE_RESOLUTION
+    ))
 
 export function isLocalFile(file: unknown): file is LocalFile {
   return isRecord(file) && isRecord(file.file) && file.file.file instanceof File
@@ -40,9 +54,9 @@ export function isFileAsset(file: unknown): file is FileAsset {
     isOptional(file.name, 'string') &&
     isOptional(file.extension, 'string') &&
     isOptional(file.mimeType, 'string') &&
-    isOptional(file.size, 'number') &&
-    isOptional(file.duration, 'number') &&
-    (isMissing(file.resolution) || Array.isArray(file.resolution)) &&
+    isOptionalNonNegativeNumber(file.size) &&
+    isOptionalNonNegativeNumber(file.duration) &&
+    isValidResolution(file.resolution) &&
     isPreviewValid
   )
 }

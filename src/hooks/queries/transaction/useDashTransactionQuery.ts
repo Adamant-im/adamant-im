@@ -1,6 +1,7 @@
 import { MaybeRef, unref } from 'vue'
 import { useStore } from 'vuex'
 import { useQuery } from '@tanstack/vue-query'
+import { getSessionId } from '@/lib/accountSession'
 import { Cryptos } from '@/lib/constants'
 import { dash } from '@/lib/nodes'
 import { DashTransaction } from '@/lib/nodes/types/transaction'
@@ -19,10 +20,10 @@ export function useDashTransactionQuery(
   const store = useStore()
 
   return useQuery<DashTransaction | PendingTransaction>({
-    queryKey: ['transaction', Cryptos.DASH, transactionId],
+    queryKey: ['transaction', Cryptos.DASH, getSessionId(), transactionId],
     queryFn: () => dash.getTransaction(unref(transactionId), store.state.dash.address),
     initialData: () => {
-      const pendingTransaction = PendingTxStore.get(Cryptos.DASH)
+      const pendingTransaction = PendingTxStore.get(Cryptos.DASH, store.state.dash.address)
       if (pendingTransaction?.id === unref(transactionId)) {
         return pendingTransaction
       }

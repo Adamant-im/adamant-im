@@ -5,6 +5,7 @@ import { refetchIntervalFactory, refetchOnMountFn, retryDelayFactory, retryFacto
 
 import { DecodedChatMessageTransaction, decodeTransaction } from '@/lib/adamant-api'
 import * as admApi from '@/lib/adamant-api'
+import { createSessionGuard, getSessionId } from '@/lib/accountSession'
 import { Cryptos, TransactionStatus, TransactionStatusType } from '@/lib/constants'
 import { UseTransactionQueryParams } from './types'
 
@@ -54,9 +55,16 @@ export function useAdmTransactionQuery(
     transaction?.isInclusionCorroborated !== true &&
     updateCount >= UNCORROBORATED_FAST_ATTEMPTS
 
+  const sessionId = getSessionId()
+
   return useQuery({
-    queryKey: ['transaction', Cryptos.ADM, transactionId],
-    queryFn: () => fetchTransaction(unref(transactionId), store.state.address),
+    queryKey: ['transaction', Cryptos.ADM, sessionId, transactionId],
+    queryFn: async () => {
+      const session = createSessionGuard()
+      const transaction = await fetchTransaction(unref(transactionId), store.state.address)
+      session.assertActive()
+      return transaction
+    },
     retry: retryFactory(Cryptos.ADM, unref(transactionId)),
     retryDelay: retryDelayFactory(Cryptos.ADM, unref(transactionId)),
     refetchInterval: ({ state }) => {

@@ -57,12 +57,22 @@ import cache from '@/store/cache'
 import rate from './modules/rate'
 import { cryptoTransferAsset, replyWithCryptoTransferAsset } from '@/lib/adamant-api/asset'
 import { PendingTxStore } from '@/lib/pending-transactions'
-import { startNewSession } from '@/lib/accountSession'
+import { createSessionGuard, SessionChangedError, startNewSession } from '@/lib/accountSession'
+import { clearQueryClient } from '@/plugins/vueQuery'
 import servicesModule from './modules/services'
 import servicesPlugin from './modules/services/services-plugin'
 import { logger } from '@/utils/devTools/logger'
 
 export let interval
+let loginAttemptId = 0
+
+function completePasswordLogin(commit, dispatch, account) {
+  commit('setAddress', account.address)
+  commit('setIDBReady', true)
+
+  // retrieve wallet data
+  dispatch('afterLogin', account.passphrase)
+}
 
 const {
   balanceCheckInterval: UPDATE_BALANCE_INTERVAL,
@@ -134,7 +144,9 @@ const store = {
       state.IDBReady = value
     },
     reset(state) {
+      loginAttemptId += 1
       startNewSession()
+      clearQueryClient()
       lock()
       resetKVSAddresses()
       state.address = ''
@@ -161,6 +173,9 @@ const store = {
       // First, clear previous account data, if it exists. Calls resetState(state, getInitialState()) also
       dispatch('reset')
 
+      const attemptId = ++loginAttemptId
+      const isAttemptActive = () => attemptId === loginAttemptId
+
       let expectedAddress = null
       try {
         expectedAddress = utils.getAddressFromPublicKey(
@@ -170,8 +185,12 @@ const store = {
         // Invalid mnemonics are rejected by loginOrRegister() as a rejected promise.
       }
 
-      return loginOrRegister(passphrase)
+      return loginOrRegister(passphrase, { isAttemptActive })
         .then((account) => {
+          if (!isAttemptActive()) {
+            throw new SessionChangedError()
+          }
+
           if (
             expectedAddress &&
             account?.address &&
@@ -191,24 +210,36 @@ const store = {
           dispatch('afterLogin', passphrase)
         })
         .catch((error) => {
-          // Locks the API client and clears the cached seed of the rejected passphrase
-          dispatch('reset')
+          // Only lock/reset if this attempt still owns the active login flow
+          if (isAttemptActive()) {
+            dispatch('reset')
+          }
           throw error
         })
     },
     loginViaPassword({ commit, dispatch }, password) {
-      return loginViaPassword(password, this)
-        .then((account) => {
-          // Derived locally from the decrypted passphrase, never taken from the node
-          commit('setAddress', account.address)
-          commit('setIDBReady', true)
+      const attemptId = ++loginAttemptId
+      const isAttemptActive = () => attemptId === loginAttemptId
 
-          // retrieve wallet data
-          dispatch('afterLogin', account.passphrase)
+      return loginViaPassword(password, this, { isAttemptActive })
+        .then((account) => {
+          if (!isAttemptActive()) {
+            throw new SessionChangedError()
+          }
+
+          // Derived locally from the decrypted passphrase, never taken from the node
+          completePasswordLogin(commit, dispatch, account)
         })
         .catch((error) => {
-          // An account unlocked offline stays open, any other failure must leave nothing behind
-          if (!error?.idbUnlocked) {
+          if (!isAttemptActive()) {
+            throw error
+          }
+
+          if (error?.idbUnlocked && error?.account) {
+            // Finish local initialization (IDB sync + wallet key setup) for offline unlock
+            completePasswordLogin(commit, dispatch, error.account)
+          } else if (!error?.idbUnlocked) {
+            // Any non-offline failure must leave nothing behind
             dispatch('reset')
           }
           throw error
@@ -236,11 +267,20 @@ const store = {
         }).catch(() => {})
       }
     },
-    unlock({ state, dispatch }) {
+    unlock({ state, commit, dispatch }) {
       // user updated an app, F5 or something
-      const passphrase = Base64.decode(state.passphrase)
+      const passphrase = Base64.decode(state.passphrase || '')
+      if (!passphrase) {
+        throw new Error('Restored session is missing passphrase')
+      }
 
-      unlock(passphrase)
+      const derivedAddress = unlock(passphrase)
+      if (state.address && !isStringEqualCI(state.address, derivedAddress)) {
+        throw new Error(
+          `Restored account address ${state.address} does not match derived ${derivedAddress}`
+        )
+      }
+      commit('setAddress', derivedAddress)
 
       // retrieve wallet data only if loginViaPassword, otherwise coin modules will be loaded twice
       if (state.password) {
@@ -291,12 +331,16 @@ const store = {
       }
     },
     updateBalance({ commit }, payload = {}) {
+      const session = createSessionGuard()
+
       if (payload.requestedByUser) {
         commit('setBalanceStatus', FetchStatus.Loading)
       }
 
       return getCurrentAccount()
         .then((account) => {
+          if (!session.isActive()) return
+
           commit('setBalance', account.balance)
           commit('setUnconfirmedBalance', account.unconfirmedBalance)
           commit('setBalanceStatus', FetchStatus.Success)
@@ -306,7 +350,9 @@ const store = {
           commit('setBalanceActualUntil', Date.now() + BALANCE_INVALID_TIMEOUT)
         })
         .catch((err) => {
-          commit('setBalanceStatus', FetchStatus.Error)
+          if (session.isActive()) {
+            commit('setBalanceStatus', FetchStatus.Error)
+          }
           throw err
         })
     },
@@ -314,19 +360,24 @@ const store = {
     startInterval: {
       root: true,
       handler({ dispatch, getters }) {
+        const session = createSessionGuard()
+        clearTimeout(interval)
+
         function repeat() {
+          if (!session.isActive()) return
+
           validateStoredCryptoAddresses()
           dispatch('updateBalance')
             .catch((err) => logger.log('store', 'warn', err))
-            .then(
-              () =>
-                (interval = setTimeout(
-                  repeat,
-                  getters.isAccountNew()
-                    ? UPDATE_BALANCE_INTERVAL_FOR_NEW_ACCOUNT
-                    : UPDATE_BALANCE_INTERVAL
-                ))
-            )
+            .then(() => {
+              if (!session.isActive()) return
+              interval = setTimeout(
+                repeat,
+                getters.isAccountNew()
+                  ? UPDATE_BALANCE_INTERVAL_FOR_NEW_ACCOUNT
+                  : UPDATE_BALANCE_INTERVAL
+              )
+            })
         }
         dispatch('initBalanceUpdate').catch((err) => logger.log('store', 'warn', err))
         repeat()
@@ -337,6 +388,7 @@ const store = {
       root: true,
       handler() {
         clearTimeout(interval)
+        interval = null
       }
     }
   },

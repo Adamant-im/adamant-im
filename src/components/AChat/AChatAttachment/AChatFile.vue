@@ -73,7 +73,10 @@ import { computed } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { NormalizedChatMessageTransaction } from '@/lib/chat/helpers'
 import { LocalFile, isLocalFile, formatBytes, extractFileExtension } from '@/lib/files'
-import { sanitizeAttachmentFileName } from '@/lib/files/nativeAttachmentPath'
+import {
+  sanitizeAttachmentExtension,
+  sanitizeAttachmentFileName
+} from '@/lib/files/nativeAttachmentPath'
 import { FileAsset } from '@/lib/adamant-api/asset'
 import { MAX_FILE_EXTENSION_DISPLAY_LENGTH } from '@/lib/constants'
 import IconFile from '@/components/icons/common/IconFile.vue'
@@ -128,7 +131,7 @@ const fileExtension = computed(() => {
   const rawExtension = isLocalFile(props.file)
     ? extractFileExtension(props.file.file.name)
     : props.file.extension
-  return rawExtension ? sanitizeAttachmentFileName(rawExtension, '') : undefined
+  return rawExtension ? sanitizeAttachmentExtension(rawExtension) || undefined : undefined
 })
 
 const fileExtensionDisplay = computed(() => {

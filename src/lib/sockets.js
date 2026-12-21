@@ -193,6 +193,9 @@ export class SocketClient extends EventEmitter {
    */
   init(address) {
     clearTimeout(this.interval)
+    if (this.adamantAddress && this.adamantAddress !== address) {
+      this.disconnect()
+    }
     this.setAdamantAddress(address)
     this.setSocketReady(true)
     this.reviseConnection()
@@ -200,7 +203,9 @@ export class SocketClient extends EventEmitter {
 
   destroy() {
     clearTimeout(this.interval)
+    this.interval = null
     this.setSocketReady(false)
+    this.adamantAddress = ''
     this.disconnect()
   }
 
@@ -232,7 +237,14 @@ export class SocketClient extends EventEmitter {
   }
 
   disconnect() {
-    return this.connection && this.connection.close()
+    const connection = this.connection
+    this.connection = null
+    this.currentNode = {}
+    if (!connection) return
+    if (typeof connection.removeAllListeners === 'function') {
+      connection.removeAllListeners()
+    }
+    return connection.close()
   }
 
   reviseConnection() {

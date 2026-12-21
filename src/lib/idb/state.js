@@ -4,11 +4,56 @@ import Chats from './stores/Chats'
 import Security from './stores/Security'
 import { Cryptos } from '@/lib/constants'
 import { cloneState } from '@/lib/cloneState'
+import utils from '@/lib/adamant'
+import { isStringEqualCI } from '@/lib/textHelpers'
 import { migratePersistedPartners } from '@/store/modules/partners/utils/migratePersistedPartners'
 import { logger } from '@/utils/devTools/logger'
 
 /** Modules that will be stored in IDB **/
 const modules = ['adm', 'eth', 'doge', 'bnb', 'dash', 'usds', 'res', 'partners', 'delegates']
+const ALLOWED_IDB_MODULES = new Set([...modules, 'chat'])
+const ALLOWED_IDB_SECURITY_KEYS = new Set(['passphrase', 'balance', 'address', 'publicKeys'])
+const UNSAFE_OBJECT_KEYS = new Set(['__proto__', 'constructor', 'prototype'])
+
+function isBoundPublicKey(address, publicKey) {
+  if (typeof address !== 'string' || typeof publicKey !== 'string' || !address || !publicKey) {
+    return false
+  }
+  try {
+    return isStringEqualCI(utils.getAddressFromPublicKey(publicKey), address)
+  } catch {
+    return false
+  }
+}
+
+function sanitizeRestoredModule(name, value) {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) {
+    return undefined
+  }
+
+  const sanitized = { ...value }
+  // Strip legacy signing keys persisted by older app versions before merging into reactive Vuex state
+  delete sanitized.privateKey
+  delete sanitized.web3Account
+
+  return name === 'partners' ? migratePersistedPartners(sanitized) : sanitized
+}
+
+function sanitizeRestoredPublicKeys(value) {
+  const sanitized = {}
+  if (!value || typeof value !== 'object' || Array.isArray(value)) {
+    return sanitized
+  }
+
+  Object.entries(value).forEach(([address, publicKey]) => {
+    if (UNSAFE_OBJECT_KEYS.has(address)) return
+    if (isBoundPublicKey(address, publicKey)) {
+      sanitized[address] = publicKey
+    }
+  })
+
+  return sanitized
+}
 
 /** Data of states and fields that must not be saved **/
 /** noActiveNodesDialog - we need it to be reinitialized with default value in order to gain proper work **/
@@ -186,9 +231,15 @@ async function readPersistedState(passwordOverride) {
   ])
   const persistedState = {}
 
-  // restore modules
+  // restore modules (strict allowlist + strip legacy privateKey/web3Account fields)
   modules.forEach(({ name, value }) => {
-    persistedState[name] = name === 'partners' ? migratePersistedPartners(value) : value
+    if (!ALLOWED_IDB_MODULES.has(name) || UNSAFE_OBJECT_KEYS.has(name)) {
+      return
+    }
+    const sanitized = sanitizeRestoredModule(name, value)
+    if (sanitized !== undefined) {
+      persistedState[name] = sanitized
+    }
   })
 
   // restore chats
@@ -197,12 +248,18 @@ async function readPersistedState(passwordOverride) {
   }
   persistedState.chat.chats = {} // add key chats to avoid undefined
   chats.forEach(({ name, value }) => {
+    if (typeof name !== 'string' || !name || UNSAFE_OBJECT_KEYS.has(name)) {
+      return
+    }
     persistedState.chat.chats[name] = value
   })
 
-  // restore security
+  // restore security (strict allowlist + cryptographic address-to-key verification for publicKeys)
   security.forEach(({ name, value }) => {
-    persistedState[name] = value
+    if (!ALLOWED_IDB_SECURITY_KEYS.has(name) || UNSAFE_OBJECT_KEYS.has(name)) {
+      return
+    }
+    persistedState[name] = name === 'publicKeys' ? sanitizeRestoredPublicKeys(value) : value
   })
 
   return persistedState

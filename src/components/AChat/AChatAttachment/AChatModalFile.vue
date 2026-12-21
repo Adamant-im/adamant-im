@@ -21,7 +21,10 @@ import { computed, defineComponent, PropType } from 'vue'
 import IconFile from '@/components/icons/common/IconFile.vue'
 import { FileAsset } from '@/lib/adamant-api/asset'
 import { formatBytes, formatFileExtension } from '@/lib/files'
-import { sanitizeAttachmentFileName } from '@/lib/files/nativeAttachmentPath'
+import {
+  buildSafeAttachmentFileName,
+  sanitizeAttachmentExtension
+} from '@/lib/files/nativeAttachmentPath'
 import {
   CHAT_MODAL_FILE_ICON_SIZE,
   CHAT_MODAL_FILE_MAX_HEIGHT,
@@ -47,16 +50,13 @@ export default defineComponent({
   setup(props) {
     const fileExtension = computed(() => {
       const sanitizedExt = props.file.extension
-        ? sanitizeAttachmentFileName(props.file.extension, '')
+        ? sanitizeAttachmentExtension(props.file.extension)
         : undefined
-      return formatFileExtension(sanitizedExt)
+      return formatFileExtension(sanitizedExt || undefined)
     })
 
     const fileName = computed(() => {
-      const { name = '', extension } = props.file
-      const rawName = extension ? `${name}.${extension}` : name
-
-      return sanitizeAttachmentFileName(rawName, 'UNNAMED')
+      return buildSafeAttachmentFileName(props.file.name, props.file.extension, 'UNNAMED')
     })
 
     const fileSize = computed(() => props.file.size)

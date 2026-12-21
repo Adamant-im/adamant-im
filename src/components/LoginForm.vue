@@ -68,6 +68,7 @@ import { useStore } from 'vuex'
 import { useRouter } from 'vue-router'
 import { isAxiosError } from 'axios'
 import { isAllNodesOfflineError, isAllNodesDisabledError } from '@/lib/nodes/utils/errors'
+import { SessionChangedError } from '@/lib/accountSession'
 import { mdiEye, mdiEyeOff } from '@mdi/js'
 import { useSaveCursor } from '@/hooks/useSaveCursor'
 import { logger } from '@/utils/devTools/logger'
@@ -135,6 +136,9 @@ const login = () => {
       emit('login')
     })
     .catch((err) => {
+      if (err instanceof SessionChangedError) {
+        return
+      }
       if (isAxiosError(err)) {
         emit('error', t('login.invalid_passphrase'))
       } else if (isAllNodesOfflineError(err)) {

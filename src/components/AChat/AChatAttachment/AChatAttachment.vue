@@ -113,7 +113,7 @@ import { FileAsset } from '@/lib/adamant-api/asset'
 import { NormalizedChatMessageTransaction } from '@/lib/chat/helpers'
 import { isFileAsset, isLocalFile, LocalFile } from '@/lib/files'
 import { downloadFile, isStringEqualCI } from '@/lib/textHelpers'
-import { TransactionStatus, tsIcon } from '@/lib/constants'
+import { TransactionStatus, tsIcon, UPLOAD_MAX_FILE_COUNT } from '@/lib/constants'
 import QuotedMessage from '../QuotedMessage.vue'
 import SafeHtml from '@/components/common/SafeHtml'
 import { useSwipeLeft } from '@/hooks/useSwipeLeft'
@@ -209,7 +209,7 @@ export default defineComponent({
     const assetFiles = computed<FileAsset[]>(() => {
       const files: unknown = props.transaction.asset?.files
 
-      return Array.isArray(files) ? files.filter(isFileAsset) : []
+      return Array.isArray(files) ? files.filter(isFileAsset).slice(0, UPLOAD_MAX_FILE_COUNT) : []
     })
 
     const files = computed<Array<FileAsset | LocalFile>>(() => {

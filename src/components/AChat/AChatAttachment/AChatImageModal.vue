@@ -71,8 +71,10 @@ import AChatModalFile from './AChatModalFile.vue'
 import { NormalizedChatMessageTransaction } from '@/lib/chat/helpers'
 import { FileAsset } from '@/lib/adamant-api/asset'
 import {
+  buildSafeAttachmentFileName,
   getNativeAttachmentPath,
   getSafeNativeMimeType,
+  isAllowedNativeAttachmentExtension,
   isBlockedNativeAttachmentExtension,
   sanitizeAttachmentFileName
 } from '@/lib/files/nativeAttachmentPath'
@@ -112,8 +114,11 @@ async function downloadFileByUrl(url: string, filename = 'unnamed') {
   const safeFilename = sanitizeAttachmentFileName(filename, 'unnamed')
 
   if (Capacitor.isNativePlatform()) {
-    if (isBlockedNativeAttachmentExtension(safeFilename)) {
-      throw new Error(`Opening executable or active attachment "${safeFilename}" is blocked`)
+    if (
+      isBlockedNativeAttachmentExtension(safeFilename) ||
+      !isAllowedNativeAttachmentExtension(safeFilename)
+    ) {
+      throw new Error(`Opening attachment "${safeFilename}" with an unallowlisted type is blocked`)
     }
 
     const fileResult = await downloadFileNatively(url, safeFilename)
@@ -409,9 +414,7 @@ export default {
           size: file.size
         })
 
-        const fileName = file.name
-          ? `${file.name}${file.extension ? '.' + file.extension : ''}`
-          : undefined
+        const fileName = buildSafeAttachmentFileName(file.name, file.extension, 'unnamed')
         await downloadFileByUrl(imageUrl, fileName)
       } catch {
         void store.dispatch('snackbar/show', {

@@ -38,6 +38,7 @@ vi.mock('@/lib/constants', () => ({
   }
 }))
 
+import { getSessionId } from '@/lib/accountSession'
 import { useAdmTransactionQuery } from './useAdmTransactionQuery'
 
 describe('useAdmTransactionQuery', () => {
@@ -57,7 +58,7 @@ describe('useAdmTransactionQuery', () => {
     const query = useQueryMock.mock.calls[0]?.[0]
 
     expect(useQueryMock).toHaveBeenCalledTimes(1)
-    expect(query.queryKey).toEqual(['transaction', 'ADM', 'adm-tx-id'])
+    expect(query.queryKey).toEqual(['transaction', 'ADM', getSessionId(), 'adm-tx-id'])
     expect(query.retry).toBe('retry-sentinel')
     expect(query.retryDelay).toBe('retry-delay-sentinel')
     expect(query.refetchOnWindowFocus).toBe(false)

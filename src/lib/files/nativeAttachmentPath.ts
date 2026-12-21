@@ -1,26 +1,33 @@
 export const NATIVE_ATTACHMENT_DIRECTORY = 'attachments'
 
-// Strip ASCII control chars, DEL, and Unicode directional override/isolate controls
-// (prevents RLO filename extension spoofing such as "report\u202Egpj.apk").
+// Strip ASCII control chars, DEL, and all Unicode Format characters (\p{Cf}, including bidi
+// overrides/isolates and zero-width characters such as \u200B-\u200F, \u202E, \u2060, \uFEFF).
 /* eslint-disable no-control-regex */
-const UNSAFE_FILENAME_CHARS_RE =
-  /[\u0000-\u001F\u007F\u061C\u200E\u200F\u202A-\u202E\u2066-\u2069]/g
+const UNSAFE_FILENAME_CHARS_RE = /[\u0000-\u001F\u007F\p{Cf}]/gu
 /* eslint-enable no-control-regex */
 
 export const BLOCKED_NATIVE_ATTACHMENT_EXTENSIONS = new Set([
   'apk',
   'apks',
+  'apkm',
   'xapk',
   'aab',
   'html',
   'htm',
+  'shtml',
   'xhtml',
+  'mht',
   'mhtml',
+  'hta',
   'svg',
+  'svgz',
   'xml',
   'js',
   'mjs',
   'cjs',
+  'ps1',
+  'vbs',
+  'wsf',
   'dex',
   'jar',
   'sh',
@@ -29,7 +36,10 @@ export const BLOCKED_NATIVE_ATTACHMENT_EXTENSIONS = new Set([
   'exe',
   'msi',
   'scr',
-  'pif'
+  'pif',
+  'lnk',
+  'dmg',
+  'mobileconfig'
 ])
 
 const SAFE_NATIVE_MIME_TYPES: Record<string, string> = {
@@ -56,12 +66,42 @@ export function sanitizeAttachmentFileName(filename: string, fallback = 'unnamed
   const cleaned = getBaseName(String(filename ?? ''))
     .replace(UNSAFE_FILENAME_CHARS_RE, '')
     .trim()
+    .replace(/[\s.]+$/, '')
 
   if (!cleaned || cleaned === '.' || cleaned === '..') {
     return fallback
   }
 
   return cleaned
+}
+
+export function sanitizeAttachmentExtension(extension: unknown): string {
+  const cleaned = String(extension ?? '')
+    .replace(UNSAFE_FILENAME_CHARS_RE, '')
+    .trim()
+    .replace(/^\.+/, '')
+    .replace(/[\s.]+$/, '')
+
+  if (!cleaned || /[/\\.]/.test(cleaned)) {
+    return ''
+  }
+
+  return cleaned
+}
+
+export function buildSafeAttachmentFileName(
+  name: unknown,
+  extension?: unknown,
+  fallback = 'unnamed'
+): string {
+  const safeName = sanitizeAttachmentFileName(String(name ?? ''), '')
+  const safeExt = sanitizeAttachmentExtension(extension)
+
+  if (!safeName) {
+    return safeExt ? `${fallback}.${safeExt}` : fallback
+  }
+
+  return safeExt ? `${safeName}.${safeExt}` : safeName
 }
 
 export function getAttachmentExtension(filename: string): string {
@@ -78,6 +118,7 @@ export function isBlockedNativeAttachmentExtension(filenameOrExt: string): boole
   const raw = String(filenameOrExt ?? '')
     .replace(UNSAFE_FILENAME_CHARS_RE, '')
     .trim()
+    .replace(/[\s.]+$/, '')
   if (!raw) return false
 
   const ext = raw.includes('.')
@@ -85,6 +126,24 @@ export function isBlockedNativeAttachmentExtension(filenameOrExt: string): boole
     : raw.replace(/^\.+/, '').toLowerCase()
 
   return BLOCKED_NATIVE_ATTACHMENT_EXTENSIONS.has(ext)
+}
+
+export function isAllowedNativeAttachmentExtension(filenameOrExt: string): boolean {
+  const raw = String(filenameOrExt ?? '')
+    .replace(UNSAFE_FILENAME_CHARS_RE, '')
+    .trim()
+    .replace(/[\s.]+$/, '')
+  if (!raw) return false
+
+  const ext = raw.includes('.')
+    ? getAttachmentExtension(raw)
+    : raw.replace(/^\.+/, '').toLowerCase()
+
+  if (!ext || BLOCKED_NATIVE_ATTACHMENT_EXTENSIONS.has(ext)) {
+    return false
+  }
+
+  return Object.prototype.hasOwnProperty.call(SAFE_NATIVE_MIME_TYPES, ext)
 }
 
 export function getSafeNativeMimeType(filename: string): string {

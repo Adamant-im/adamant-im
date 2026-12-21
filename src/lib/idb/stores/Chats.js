@@ -8,16 +8,61 @@ export default {
   async getAll(passwordOverride) {
     try {
       const db = await dbPromise
-      const chats = await db.transaction(storeName).objectStore(storeName).getAll()
+      const rows = await db.transaction(storeName).objectStore(storeName).getAll()
+      const resolvedByChatId = new Map()
+      const legacyKeysToRetire = []
 
-      return chats.map(({ name, chatId, value }) => {
-        return {
-          name: chatId
-            ? decrypt(chatId, passwordOverride)
-            : decrypt(hexToBytes(name), passwordOverride),
-          value: decrypt(value, passwordOverride)
+      for (const row of rows) {
+        const decryptedChatId = row.chatId
+          ? decrypt(row.chatId, passwordOverride)
+          : decrypt(hexToBytes(row.name), passwordOverride)
+        const decryptedValue = decrypt(row.value, passwordOverride)
+        const expectedKey = deriveStorageKey(storeName, decryptedChatId, passwordOverride)
+        const isCurrentRecord = Boolean(row.chatId) && row.name === expectedKey
+
+        if (!isCurrentRecord) {
+          legacyKeysToRetire.push(row.name)
         }
-      })
+
+        const existing = resolvedByChatId.get(decryptedChatId)
+        // Always give the current deterministic keyed record precedence over legacy entries,
+        // regardless of IndexedDB iteration order.
+        if (!existing || isCurrentRecord) {
+          resolvedByChatId.set(decryptedChatId, {
+            name: decryptedChatId,
+            value: decryptedValue,
+            expectedKey,
+            isCurrentRecord
+          })
+        }
+      }
+
+      if (legacyKeysToRetire.length > 0 && typeof db?.transaction === 'function') {
+        try {
+          const migrationTx = db.transaction(storeName, 'readwrite')
+          const objectStore = migrationTx.objectStore(storeName)
+
+          for (const entry of resolvedByChatId.values()) {
+            if (!entry.isCurrentRecord) {
+              objectStore.put({
+                name: entry.expectedKey,
+                chatId: encrypt(entry.name, passwordOverride),
+                value: encrypt(entry.value, passwordOverride)
+              })
+            }
+          }
+
+          for (const legacyKey of legacyKeysToRetire) {
+            objectStore.delete(legacyKey)
+          }
+
+          await migrationTx.done
+        } catch {
+          // Best-effort migration cleanup: decoded chat state is still returned accurately.
+        }
+      }
+
+      return Array.from(resolvedByChatId.values(), ({ name, value }) => ({ name, value }))
     } catch {
       throw new Error('Invalid password')
     }
