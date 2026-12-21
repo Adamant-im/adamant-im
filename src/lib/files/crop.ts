@@ -470,6 +470,8 @@ export function stripGifMetadataBytes(bytes: Uint8Array): Uint8Array {
     throw new ImageMetadataError('Malformed GIF file')
   }
   const parts: Uint8Array[] = [bytes.subarray(0, offset)]
+  let sawImageDescriptor = false
+  let aborted = false
 
   while (offset < bytes.length) {
     const start = offset
@@ -483,10 +485,21 @@ export function stripGifMetadataBytes(bytes: Uint8Array): Uint8Array {
 
     let keepBlock = true
     if (blockType === 0x2c) {
-      if (offset + 10 >= bytes.length) break
+      if (offset + 10 >= bytes.length) {
+        aborted = true
+        break
+      }
       offset = skipSubBlocks(offset + 10 + colorTableSize(bytes[offset + 9]) + 1)
+      if (offset > bytes.length) {
+        aborted = true
+        break
+      }
+      sawImageDescriptor = true
     } else if (blockType === 0x21) {
-      if (offset + 2 >= bytes.length) break
+      if (offset + 2 >= bytes.length) {
+        aborted = true
+        break
+      }
       const label = bytes[offset + 1]
       const isGraphicControl = label === 0xf9
       const isAllowedAnimationExtension =
@@ -497,12 +510,23 @@ export function stripGifMetadataBytes(bytes: Uint8Array): Uint8Array {
 
       keepBlock = isGraphicControl || isAllowedAnimationExtension
       offset = skipSubBlocks(offset + 2)
+      if (offset > bytes.length) {
+        aborted = true
+        break
+      }
     } else {
+      aborted = true
       break
     }
 
-    if (offset > bytes.length) break
     if (keepBlock) parts.push(bytes.subarray(start, offset))
+  }
+
+  // Some valid GIFs omit the trailing 0x3b trailer right after a complete block.
+  // Append the missing trailer so animation is preserved and metadata stays stripped.
+  if (!aborted && sawImageDescriptor && offset === bytes.length) {
+    parts.push(new Uint8Array([0x3b]))
+    return concatBytes(parts)
   }
 
   throw new ImageMetadataError('Malformed GIF file')
@@ -710,8 +734,17 @@ function reencodeImage(imageFile: File, type: string): Promise<Blob> {
     const img = new Image()
     const objectUrl = URL.createObjectURL(imageFile)
 
-    img.onload = () => {
-      URL.revokeObjectURL(objectUrl)
+    img.onload = async () => {
+      try {
+        if (typeof img.decode === 'function') {
+          await img.decode()
+        }
+      } catch {
+        reject(new Error('Failed to decode the image'))
+        return
+      } finally {
+        URL.revokeObjectURL(objectUrl)
+      }
 
       const canvas = document.createElement('canvas')
       const ctx = canvas.getContext('2d')
@@ -791,11 +824,13 @@ export async function stripImageMetadata(imageFile: File): Promise<File> {
   try {
     return createFile(strip(rawBytes).slice())
   } catch (stripError) {
-    if (isCanvasPixelExportTrusted()) {
-      const fallbackType = type === 'image/png' ? 'image/png' : 'image/jpeg'
+    // Only fall back to canvas re-encoding for non-animated JPEG/PNG when canvas export is trusted.
+    // Never flatten GIF or WebP through canvas, which drops animation/transparency or turns a
+    // cut-off WebP into a blank JPEG.
+    if ((type === 'image/jpeg' || type === 'image/png') && isCanvasPixelExportTrusted()) {
       try {
-        const blob = await reencodeImage(imageFile, fallbackType)
-        return createFile(blob, imageFile.name, fallbackType)
+        const blob = await reencodeImage(imageFile, type)
+        return createFile(blob, imageFile.name, type)
       } catch {
         // Fall through to throw the ImageMetadataError
       }
@@ -828,9 +863,24 @@ export async function cropImage(imageFile: File, maxSize = 500): Promise<File> {
     const img = new Image()
     const objectUrl = URL.createObjectURL(imageFile)
 
-    img.onload = () => {
+    img.onload = async () => {
+      try {
+        if (typeof img.decode === 'function') {
+          await img.decode()
+        }
+      } catch {
+        reject(new Error('Failed to decode the image'))
+        return
+      } finally {
+        URL.revokeObjectURL(objectUrl)
+      }
+
       const canvas = document.createElement('canvas')
       const ctx = canvas.getContext('2d')
+      if (!ctx) {
+        reject(new Error('Canvas 2D context unavailable'))
+        return
+      }
 
       // Define max size
       let width = img.width
@@ -854,7 +904,7 @@ export async function cropImage(imageFile: File, maxSize = 500): Promise<File> {
       canvas.height = height
 
       // Draw the resized image on the canvas
-      ctx!.drawImage(img, 0, 0, width, height)
+      ctx.drawImage(img, 0, 0, width, height)
 
       // Convert canvas to blob and create a new File
       canvas.toBlob((blob) => {
@@ -868,8 +918,6 @@ export async function cropImage(imageFile: File, maxSize = 500): Promise<File> {
           reject(new Error('Canvas conversion to blob failed'))
         }
       }, imageFile.type)
-
-      URL.revokeObjectURL(objectUrl) // clean up the Object URL once done
     }
 
     img.onerror = () => {

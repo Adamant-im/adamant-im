@@ -791,6 +791,183 @@ describe('PR #1064 Round 3 regressions', () => {
       )
       expect(cleanedTruncated.type).toBe('image/jpeg')
       expect(await cleanedTruncated.text()).toBe('CLEAN_REENCODED_JPEG')
+
+      // 4. If img.decode() rejects on a damaged JPEG, fallback must fail with ImageMetadataError
+      vi.spyOn(globalThis, 'Image').mockImplementation(function (this: any) {
+        this.naturalWidth = 100
+        this.naturalHeight = 80
+        this.decode = vi.fn().mockRejectedValue(new Error('decode failed'))
+        queueMicrotask(() => this.onload?.())
+        return this
+      } as any)
+      await expect(
+        stripImageMetadata(
+          new File([truncatedJpeg as BlobPart], 'broken.jpg', { type: 'image/jpeg' })
+        )
+      ).rejects.toBeInstanceOf(ImageMetadataError)
+    })
+
+    it('preserves animated GIFs missing the final 0x3b trailer and never falls back to canvas for cut-off GIF/WebP', async () => {
+      // Two-frame animated GIF with a comment extension and NO trailing 0x3b byte
+      const commentText = new TextEncoder().encode('GIF_COMMENT_SECRET')
+      const animatedGifNoTrailer = new Uint8Array([
+        0x47,
+        0x49,
+        0x46,
+        0x38,
+        0x39,
+        0x61, // GIF89a
+        0x01,
+        0x00,
+        0x01,
+        0x00,
+        0x00,
+        0x00,
+        0x00, // logical screen descriptor (no GCT)
+        // NETSCAPE2.0 animation loop extension
+        0x21,
+        0xff,
+        0x0b,
+        0x4e,
+        0x45,
+        0x54,
+        0x53,
+        0x43,
+        0x41,
+        0x50,
+        0x45,
+        0x32,
+        0x2e,
+        0x30,
+        0x03,
+        0x01,
+        0x00,
+        0x00,
+        0x00,
+        // Comment extension (must be stripped)
+        0x21,
+        0xfe,
+        commentText.length,
+        ...commentText,
+        0x00,
+        // Frame 1: Graphic Control + Image Descriptor + 1-byte LZW sub-block + terminator
+        0x21,
+        0xf9,
+        0x04,
+        0x00,
+        0x0a,
+        0x00,
+        0x00,
+        0x00,
+        0x2c,
+        0x00,
+        0x00,
+        0x00,
+        0x00,
+        0x01,
+        0x00,
+        0x01,
+        0x00,
+        0x00,
+        0x02,
+        0x01,
+        0x44,
+        0x00,
+        // Frame 2: Graphic Control + Image Descriptor + 1-byte LZW sub-block + terminator (NO 0x3b!)
+        0x21,
+        0xf9,
+        0x04,
+        0x00,
+        0x0a,
+        0x00,
+        0x00,
+        0x00,
+        0x2c,
+        0x00,
+        0x00,
+        0x00,
+        0x00,
+        0x01,
+        0x00,
+        0x01,
+        0x00,
+        0x00,
+        0x02,
+        0x01,
+        0x44,
+        0x00
+      ])
+
+      const cleanedGif = await stripImageMetadata(
+        new File([animatedGifNoTrailer as BlobPart], 'anim.gif', { type: 'image/gif' })
+      )
+      const cleanedGifBytes = new Uint8Array(await cleanedGif.arrayBuffer())
+      const cleanedGifText = new TextDecoder('latin1').decode(cleanedGifBytes)
+
+      expect(cleanedGif.type).toBe('image/gif')
+      expect(cleanedGifBytes[cleanedGifBytes.length - 1]).toBe(0x3b)
+      expect(cleanedGifText).toContain('NETSCAPE2.0')
+      expect(cleanedGifText).not.toContain('GIF_COMMENT_SECRET')
+      // Both frame descriptors (0x2c) remain intact
+      expect(cleanedGifBytes.filter((b) => b === 0x2c).length).toBeGreaterThanOrEqual(2)
+
+      // Even when canvas is trusted, a cut-off WebP or mid-block truncated GIF must throw
+      // ImageMetadataError instead of silently converting to a still/white JPEG
+      const exactProbePixels = new Uint8ClampedArray([
+        17, 134, 211, 255, 240, 51, 92, 255, 33, 199, 77, 255, 120, 64, 188, 255
+      ])
+      vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue({
+        fillStyle: '',
+        fillRect: vi.fn(),
+        drawImage: vi.fn(),
+        getImageData: vi.fn(() => ({ data: exactProbePixels }))
+      } as any)
+      const toBlobSpy = vi
+        .spyOn(HTMLCanvasElement.prototype, 'toBlob')
+        .mockImplementation((cb, type) => {
+          cb(new Blob(['SHOULD_NOT_BE_USED'], { type: type || 'image/jpeg' }))
+        })
+
+      // Cut-off WebP: chunk claims 20 bytes but file ends after 4 bytes
+      const cutOffWebp = new Uint8Array([
+        0x52,
+        0x49,
+        0x46,
+        0x46,
+        0x20,
+        0x00,
+        0x00,
+        0x00, // RIFF len=32
+        0x57,
+        0x45,
+        0x50,
+        0x50, // WEBP
+        0x56,
+        0x50,
+        0x38,
+        0x20,
+        0x14,
+        0x00,
+        0x00,
+        0x00, // VP8  size=20
+        0x01,
+        0x02,
+        0x03,
+        0x04 // cut off!
+      ])
+      await expect(
+        stripImageMetadata(
+          new File([cutOffWebp as BlobPart], 'cutoff.webp', { type: 'image/webp' })
+        )
+      ).rejects.toBeInstanceOf(ImageMetadataError)
+
+      // Mid-block truncated GIF (cut off inside frame sub-block)
+      const cutOffGif = animatedGifNoTrailer.subarray(0, animatedGifNoTrailer.length - 2)
+      await expect(
+        stripImageMetadata(new File([cutOffGif as BlobPart], 'cutoff.gif', { type: 'image/gif' }))
+      ).rejects.toBeInstanceOf(ImageMetadataError)
+
+      expect(toBlobSpy).not.toHaveBeenCalled()
     })
   })
 })
