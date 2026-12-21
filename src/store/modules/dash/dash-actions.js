@@ -3,7 +3,7 @@ import DashApi from '../../../lib/bitcoin/dash-api'
 import { CryptosInfo } from '@/lib/constants/index.js'
 
 /**
- * Fetches DASH transactions. Paging is not supported at the moment.
+ * Fetches bounded DASH transaction history pages.
  *
  * @param {DashApi} api API client
  * @param {*} context Vuex context
@@ -18,7 +18,7 @@ const getNewTransactions = async (api, context) => {
 
     if (result) {
       context.commit('transactions', result.items)
-      context.commit('bottom', true)
+      context.commit('bottom', !result.hasMore)
     }
   } finally {
     context.commit('areRecentLoading', false)
@@ -38,7 +38,7 @@ const getOldTransactions = async (api, context) => {
 
     if (result) {
       context.commit('transactions', result.items)
-      context.commit('bottom', true)
+      context.commit('bottom', !result.hasMore)
     }
   } finally {
     context.commit('areOlderLoading', false)

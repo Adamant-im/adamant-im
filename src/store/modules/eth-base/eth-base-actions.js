@@ -31,7 +31,7 @@ const MIN_ESTIMATED_GAS_LIMIT = 21_000
 const MAX_ESTIMATED_GAS_LIMIT = 1_000_000
 
 const UNCERTAIN_BROADCAST_MESSAGE_RE =
-  /timeout|timed out|network error|failed to fetch|abort|econnreset|etimedout|econnrefused|socket hang up|502|503|504/i
+  /timeout|timed out|network error|failed to fetch|abort|econnreset|etimedout|econnrefused|socket hang up|\bstatus\s+code\s+50[234]\b/i
 
 function isUncertainBroadcastError(error) {
   if (!error) return false
@@ -45,10 +45,42 @@ function isUncertainBroadcastError(error) {
   if (error.name === 'AbortError' || error.name === 'TimeoutError') {
     return true
   }
+  const status = Number(error.response?.status ?? error.statusCode ?? error.status)
+  if (status === 502 || status === 503 || status === 504) {
+    return true
+  }
 
   const message = typeof error.message === 'string' ? error.message : String(error)
   return UNCERTAIN_BROADCAST_MESSAGE_RE.test(message)
 }
+
+const normalizeHistoryPage = (result) => {
+  if (!result) return null
+  if (Array.isArray(result)) {
+    const times = result.map((tx) => tx.time).filter((time) => Number.isFinite(time))
+    return {
+      items: result,
+      rawCount: result.length,
+      rawMinTime: times.length > 0 ? Math.min(...times) : null,
+      rawMaxTime: times.length > 0 ? Math.max(...times) : null
+    }
+  }
+  return result
+}
+
+const fetchHistoryPage = async (session, options) =>
+  normalizeHistoryPage(
+    session.getTransactionsPage
+      ? await session.getTransactionsPage(options)
+      : await session.getTransactions(options)
+  )
+
+const fetchTimestampGroupPage = async (session, options) =>
+  normalizeHistoryPage(
+    session.getTimestampGroupPage
+      ? await session.getTimestampGroupPage(options)
+      : await session.getTimestampGroup(options)
+  )
 
 /** Interval between attempts to fetch the registered tx details */
 const CHUNK_SIZE = 25
@@ -104,7 +136,7 @@ const readTimestampGroup = async (context, session, { address, contract, decimal
   let offset = cursor && cursor.time === time && cursor.node === session.node ? cursor.offset : 0
 
   for (let page = 0; page < MAX_TIMESTAMP_GROUP_PAGES; page++) {
-    const transactions = await session.getTimestampGroup({
+    const groupPage = await fetchTimestampGroupPage(session, {
       address,
       contract,
       time,
@@ -113,17 +145,17 @@ const readTimestampGroup = async (context, session, { address, contract, decimal
       decimals
     })
 
-    if (!transactions) break
+    if (!groupPage) break
 
-    if (transactions.length > 0) {
+    if (groupPage.items.length > 0) {
       // Every record shares `time`, so the boundaries are not affected here:
       // the caller moves them once the group is known to be complete
-      context.commit('transactions', transactions)
+      context.commit('transactions', groupPage.items)
     }
 
-    offset += transactions.length
+    offset += groupPage.rawCount
 
-    if (transactions.length < CHUNK_SIZE) {
+    if (groupPage.rawCount < CHUNK_SIZE) {
       context.commit('setTimestampGroupCursor', null)
 
       return true
@@ -155,21 +187,22 @@ const readOlderPage = async (context, session) => {
     order: 'time.desc',
     decimals
   }
-  if (minHeight > 1) {
+  if (Number.isFinite(minHeight) && minHeight > 1) {
     options.to = minHeight - 1
   }
 
-  const transactions = await session.getTransactions(options)
+  const page = await fetchHistoryPage(session, options)
 
-  if (!transactions || transactions.length === 0) return { end: true }
+  if (!page || page.rawCount === 0) return { end: true }
 
-  context.commit('transactions', transactions)
+  if (page.items.length > 0) {
+    context.commit('transactions', page.items)
+  }
 
-  const times = transactions.map((tx) => tx.time ?? 0)
-  const newestTime = Math.max(...times)
-  const oldestTime = Math.min(...times)
+  const newestTime = page.rawMaxTime ?? 0
+  const oldestTime = page.rawMinTime ?? 0
 
-  if (transactions.length < CHUNK_SIZE) {
+  if (page.rawCount < CHUNK_SIZE) {
     // Everything this node holds below the boundary has been returned
     context.commit('setMinHeight', oldestTime)
 
@@ -205,7 +238,7 @@ const readOlderPage = async (context, session) => {
  * First update for an address: there is no boundary yet, so take the newest chunk.
  */
 const fetchNewestTransactions = async (context, session, { address, contract, decimals }) => {
-  const transactions = await session.getTransactions({
+  const page = await fetchHistoryPage(session, {
     address,
     contract,
     from: 0,
@@ -215,15 +248,16 @@ const fetchNewestTransactions = async (context, session, { address, contract, de
     decimals
   })
 
-  if (!transactions || transactions.length === 0) return
+  if (!page || page.rawCount === 0) return
 
-  context.commit('transactions', transactions)
+  if (page.items.length > 0) {
+    context.commit('transactions', page.items)
+  }
 
-  const times = transactions.map((tx) => tx.time ?? 0)
-  const newestTime = Math.max(...times)
-  const oldestTime = Math.min(...times)
+  const newestTime = page.rawMaxTime ?? 0
+  const oldestTime = page.rawMinTime ?? 0
 
-  if (transactions.length < CHUNK_SIZE) {
+  if (page.rawCount < CHUNK_SIZE) {
     // The whole history fits into one chunk: both ends are proven
     context.commit('setMaxHeight', newestTime)
     context.commit('setMinHeight', oldestTime)
@@ -274,7 +308,7 @@ const catchUpNewTransactions = async (
   let readUpTo = maxHeight
 
   for (let page = 0; page < MAX_NEW_TX_PAGES; page++) {
-    const transactions = await session.getTransactions({
+    const historyPage = await fetchHistoryPage(session, {
       address,
       contract,
       from,
@@ -284,20 +318,21 @@ const catchUpNewTransactions = async (
       decimals
     })
 
-    if (!transactions || transactions.length === 0) break
+    if (!historyPage || historyPage.rawCount === 0) break
 
-    context.commit('transactions', transactions)
+    if (historyPage.items.length > 0) {
+      context.commit('transactions', historyPage.items)
+    }
 
-    const times = transactions.map((tx) => tx.time ?? 0)
-    const newestTime = Math.max(...times)
-    const oldestTime = Math.min(...times)
+    const newestTime = historyPage.rawMaxTime ?? 0
+    const oldestTime = historyPage.rawMinTime ?? 0
 
     // The response does not respect the requested boundary: a stale or
     // incompatible node, nothing to page through here
     if (newestTime < from) break
 
     // A short page means everything at or above `from` has been returned
-    if (transactions.length < CHUNK_SIZE) {
+    if (historyPage.rawCount < CHUNK_SIZE) {
       readUpTo = newestTime
       break
     }

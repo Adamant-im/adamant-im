@@ -77,7 +77,7 @@
 </template>
 
 <script>
-import { computed, ref, toRef } from 'vue'
+import { computed, getCurrentInstance, ref, toRef } from 'vue'
 import formatDate from '@/filters/date'
 import { EPOCH, Cryptos, isErc20, TransactionStatus, tsColor, tsIcon } from '@/lib/constants'
 import partnerName from '@/mixins/partnerName'
@@ -93,6 +93,7 @@ import { useTransactionStatus } from '@/components/transactions/hooks/useTransac
 import { useClearPendingTransaction } from '@/components/transactions/hooks/useClearPendingTransaction'
 import { useFindAdmTransaction } from '@/components/transactions/hooks/useFindAdmTransaction'
 import { useInconsistentStatus } from '@/components/transactions/hooks/useInconsistentStatus'
+import { TransactionInconsistentReason } from '@/components/transactions/utils/getInconsistentStatus'
 
 export default {
   mixins: [partnerName],
@@ -172,10 +173,45 @@ export default {
         status: props.status
       }
     })
-    const inconsistentStatus =
+    const instance = getCurrentInstance()
+    const isEthFamily = computed(() => props.crypto === Cryptos.ETH || isErc20(props.crypto))
+    const walletAddress = computed(() => {
+      const store = instance?.proxy?.$store
+      if (!store) return ''
+      if (props.crypto === Cryptos.ADM) {
+        return store.state.address || ''
+      }
+      const cryptoModule = props.crypto.toLowerCase()
+      return (
+        store.state[cryptoModule]?.address ||
+        (isErc20(props.crypto) ? store.state.eth?.address || '' : '')
+      )
+    })
+    const admInconsistentStatus =
       props.crypto === Cryptos.ADM
         ? useInconsistentStatus(admTransactionForConsistency, Cryptos.ADM, knownAdmTransaction)
         : ref('')
+    const ethOwnershipInconsistentStatus = computed(() => {
+      if (!isEthFamily.value || !liveTransaction.value?.id || !walletAddress.value) {
+        return ''
+      }
+
+      const matchesSender = isStringEqualCI(liveTransaction.value.senderId, walletAddress.value)
+      const matchesRecipient = isStringEqualCI(
+        liveTransaction.value.recipientId,
+        walletAddress.value
+      )
+      if (matchesSender || matchesRecipient) {
+        return ''
+      }
+
+      return isStringEqualCI(props.senderId, walletAddress.value)
+        ? TransactionInconsistentReason.SENDER_CRYPTO_ADDRESS_MISMATCH
+        : TransactionInconsistentReason.RECIPIENT_CRYPTO_ADDRESS_MISMATCH
+    })
+    const inconsistentStatus = computed(
+      () => admInconsistentStatus.value || ethOwnershipInconsistentStatus.value
+    )
     const liveTransactionStatus = computed(() => liveTransaction.value?.status)
     const liveAdditionalStatus = useTransactionAdditionalStatus(
       liveTransaction,
@@ -332,9 +368,10 @@ export default {
         return `${this.className}__amount--is-itself`
       } else if (isStringEqualCI(this.resolvedSenderId, this.userId)) {
         return `${this.className}__amount--is-outgoing`
-      } else {
+      } else if (isStringEqualCI(this.resolvedRecipientId, this.userId)) {
         return `${this.className}__amount--is-incoming`
       }
+      return ''
     },
     comment() {
       const admTx = this.getAdmTx

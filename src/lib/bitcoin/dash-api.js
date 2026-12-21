@@ -1,6 +1,6 @@
 import BtcBaseApi from './btc-base-api'
 import { Cryptos } from '../constants'
-import { dash } from '@/lib/nodes/dash'
+import { dash, MAX_DASH_HISTORY_TX_IDS, MAX_DASH_RPC_BATCH_SIZE } from '@/lib/nodes/dash'
 
 class DashApiError extends Error {
   constructor(method, error) {
@@ -48,22 +48,28 @@ export default class DashApi extends BtcBaseApi {
   }
 
   /** @override */
-  getTransactions(options) {
-    return this._invoke('getaddresstxids', [this._address])
-      .then((txids) => {
-        const excludes = options.excludes || []
-        return txids
-          .filter((x) => !excludes.includes(x))
-          .map((x) => ({
-            method: 'getrawtransaction',
-            params: [x, true]
-          }))
-      })
-      .then((calls) => this._invokeMany(calls))
-      .then((results) =>
-        results.filter((x) => !x.error && x.result).map((x) => this._mapTransaction(x.result))
-      )
-      .then((items) => ({ hasMore: false, items }))
+  getTransactions(options = {}) {
+    return this._invoke('getaddresstxids', [this._address]).then((txids) => {
+      const excludes = new Set(Array.isArray(options?.excludes) ? options.excludes : [])
+      const rawLimit = options?.limit
+      const limit =
+        Number.isInteger(rawLimit) && rawLimit > 0
+          ? Math.min(rawLimit, MAX_DASH_HISTORY_TX_IDS)
+          : MAX_DASH_HISTORY_TX_IDS
+      const remaining = (Array.isArray(txids) ? txids : []).filter((x) => !excludes.has(x))
+      const hasMore = remaining.length > limit
+      const pageTxIds = remaining.slice(-limit)
+      const calls = pageTxIds.map((x) => ({
+        method: 'getrawtransaction',
+        params: [x, true]
+      }))
+      return this._invokeMany(calls).then((results) => ({
+        hasMore,
+        items: results
+          .filter((x) => !x.error && x.result)
+          .map((x) => this._mapTransaction(x.result))
+      }))
+    })
   }
 
   /** @override */
@@ -102,7 +108,25 @@ export default class DashApi extends BtcBaseApi {
       })
   }
 
-  _invokeMany(calls) {
-    return dash.useClient((client) => client.post('/', calls)).then((response) => response.data)
+  async _invokeMany(calls) {
+    if (!Array.isArray(calls) || calls.length === 0) {
+      return []
+    }
+
+    if (calls.length <= MAX_DASH_RPC_BATCH_SIZE) {
+      const response = await dash.useClient((client) => client.post('/', calls))
+      return Array.isArray(response?.data) ? response.data : []
+    }
+
+    const combined = []
+    for (let i = 0; i < calls.length; i += MAX_DASH_RPC_BATCH_SIZE) {
+      const chunk = calls.slice(i, i + MAX_DASH_RPC_BATCH_SIZE)
+      const response = await dash.useClient((client) => client.post('/', chunk))
+      if (Array.isArray(response?.data)) {
+        combined.push(...response.data)
+      }
+    }
+
+    return combined
   }
 }

@@ -994,14 +994,20 @@ export default {
     onScanQrcode(uri) {
       const recipient = parseURI(uri)
       const { params, address, crypto } = recipient
-      if (crypto && crypto !== this.currency) {
+      const isCompatibleErc20AddressUri = crypto === Cryptos.ETH && isErc20(this.currency)
+      const hasEthSpecificPaymentParams =
+        isCompatibleErc20AddressUri && (params.amount !== undefined || params.value !== undefined)
+      if (
+        hasEthSpecificPaymentParams ||
+        (crypto && crypto !== this.currency && !isCompatibleErc20AddressUri)
+      ) {
         this.$emit('error', this.$t('transfer.error_incorrect_address', { crypto: this.currency }))
         return
       }
       const isValidAddress = validateAddress(this.currency, address)
       if (isValidAddress) {
         this.cryptoAddress = address
-        if (params.amount && !this.amountString) {
+        if (params.amount && !this.amountString && !isCompatibleErc20AddressUri) {
           const parsedAmount = Number(params.amount)
           if (Number.isFinite(parsedAmount) && parsedAmount > 0) {
             const amount = formatNumber(this.exponent)(params.amount)

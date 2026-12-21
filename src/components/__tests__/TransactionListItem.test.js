@@ -409,5 +409,24 @@ describe('TransactionListItem.vue', () => {
 
       expect(wrapper.vm.resolvedStatus).toBe(status)
     })
+
+    it('marks an indexed row INVALID when the live transfer is between two unrelated addresses', async () => {
+      queryStatus.value = 'pending'
+      const wrapper = mountRow()
+      queryStatus.value = 'success'
+      queryData.value = {
+        id: '0xhash',
+        senderId: '0xunrelatedsender',
+        recipientId: '0xunrelatedrecipient',
+        amount: 50,
+        timestamp: 1_710_000_000_000,
+        status: 'CONFIRMED'
+      }
+      await nextTick()
+
+      expect(wrapper.vm.resolvedStatus).toBe('INVALID')
+      expect(wrapper.vm.isStatusVisibleTransaction).toBe(true)
+      expect(wrapper.vm.directionClass).toBe('')
+    })
   })
 })

@@ -10,8 +10,8 @@ import { Balance } from './types/api/balance'
 import { Transaction } from './types/api/transaction'
 import { TransactionNotFound } from '../utils/errors'
 
-const MAX_DASH_RPC_BATCH_SIZE = 50
-const MAX_DASH_HISTORY_TX_IDS = 500
+export const MAX_DASH_RPC_BATCH_SIZE = 50
+export const MAX_DASH_HISTORY_TX_IDS = 500
 
 function isDashTransactionNotFoundError(error: unknown) {
   if (!error || typeof error !== 'object') {

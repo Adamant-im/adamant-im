@@ -122,6 +122,7 @@ import { createVuetify } from 'vuetify'
 import { startNewSession } from '@/lib/accountSession'
 import { Rates } from '@/lib/constants'
 import { rateStateMock } from '@/components/__tests__/__mocks__/store/modules/rate'
+import { generateURI } from '@/lib/uri'
 import SendFundsForm from '@/components/SendFundsForm'
 
 // this needs to prevent warnings in console
@@ -225,6 +226,20 @@ function mockupStore() {
     namespaced: true
   })
 
+  const usdtModule = () => ({
+    state: {
+      balance: 1000,
+      address: '0x0000000000000000000000000000000000000000'
+    },
+    getters: {
+      fee: () => () => 1
+    },
+    actions: {
+      sendTokens
+    },
+    namespaced: true
+  })
+
   const partnersModule = () => ({
     getters: {
       cryptoAddress: (state) => (userId, cryptoCurrency) => {
@@ -289,6 +304,7 @@ function mockupStore() {
     admModule,
     ethModule,
     bnbModule,
+    usdtModule,
     partnersModule,
     chatModule,
     rateModule,
@@ -1039,6 +1055,56 @@ describe('SendFundsForm', () => {
   describe('methods.fetchUserCryptoAddress', () => {
     it('should resolve with ADM address', () => {})
     it('should fetch and resolve OTHER crypto address', () => {})
+  })
+
+  describe('methods.onScanQrcode (ERC-20 QR round trip)', () => {
+    const validEthAddress = '0x7e0Bd3F27EC0997A3B17045023097372b4c563B3'
+
+    it('accepts receive-generated USDT URI and bare 0x addresses while rejecting ETH payment amounts', () => {
+      const mocked = mockupStore()
+      const localStore = createStore({
+        ...mocked.mainModule(),
+        modules: {
+          adm: mocked.admModule(),
+          eth: mocked.ethModule(),
+          bnb: mocked.bnbModule(),
+          usdt: mocked.usdtModule(),
+          partners: mocked.partnersModule(),
+          chat: mocked.chatModule(),
+          rate: mocked.rateModule(),
+          options: mocked.optionsModule(),
+          wallets: mocked.walletsModule()
+        }
+      })
+
+      const usdtWrapper = shallowMount(SendFundsForm, {
+        props: { cryptoCurrency: 'USDT' },
+        global: {
+          plugins: [localStore, i18n, vuetify],
+          mocks: { $t: (key) => key, $te: () => false, $route: { query: {} } }
+        }
+      })
+
+      const generatedUri = generateURI('USDT', validEthAddress)
+      expect(generatedUri).toBe(`ethereum:${validEthAddress}`)
+
+      usdtWrapper.vm.onScanQrcode(generatedUri)
+      expect(usdtWrapper.vm.cryptoAddress).toBe(validEthAddress)
+      expect(usdtWrapper.emitted('error')).toBeUndefined()
+
+      usdtWrapper.vm.cryptoAddress = ''
+      usdtWrapper.vm.onScanQrcode(validEthAddress)
+      expect(usdtWrapper.vm.cryptoAddress).toBe(validEthAddress)
+      expect(usdtWrapper.emitted('error')).toBeUndefined()
+
+      // Asset-specific ETH payment request with amount must not populate a USDT transfer
+      usdtWrapper.vm.cryptoAddress = ''
+      usdtWrapper.vm.amountString = ''
+      usdtWrapper.vm.onScanQrcode(`ethereum:${validEthAddress}?amount=1.5`)
+      expect(usdtWrapper.vm.cryptoAddress).toBe('')
+      expect(usdtWrapper.vm.amountString).toBe('')
+      expect(usdtWrapper.emitted('error')).toHaveLength(1)
+    })
   })
 
   describe('methods.validateNaturalUnits', () => {

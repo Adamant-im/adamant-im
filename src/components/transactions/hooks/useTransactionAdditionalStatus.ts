@@ -28,12 +28,16 @@ export function useTransactionAdditionalStatus(
 
     const hasCorroboratedInstantLock =
       Boolean(currentTransaction.timestamp) &&
-      Boolean(currentTransaction.instantlock || currentTransaction.instantlock_internal)
+      Boolean(
+        currentTransaction.instantsend ||
+        currentTransaction.instantlock ||
+        currentTransaction.instantlock_internal
+      )
 
     if (
       unref(crypto) === Cryptos.DASH &&
       currentTransaction.status === TransactionStatus.REGISTERED &&
-      (currentTransaction.instantsend || hasCorroboratedInstantLock)
+      hasCorroboratedInstantLock
     ) {
       return TransactionAdditionalStatus.INSTANT_SEND
     }

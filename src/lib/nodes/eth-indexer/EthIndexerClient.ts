@@ -28,6 +28,18 @@ type TimeOrder = 'time.asc' | 'time.desc'
 type EthtxsSender = (params: GetTransactionsRequest) => Promise<Transaction[]>
 
 /**
+ * One page of indexer history with raw pagination occupancy and timestamp bounds
+ * kept separate from the verified/normalized rows so dropped rows cannot truncate
+ * history or stall timestamp cursors.
+ */
+export type EthIndexerHistoryPage = {
+  items: EthTransaction[]
+  rawCount: number
+  rawMinTime: number | null
+  rawMaxTime: number | null
+}
+
+/**
  * History reader bound to a single indexer for the whole walk it is passed to
  */
 export type EthIndexerHistorySession = {
@@ -36,7 +48,9 @@ export type EthIndexerHistorySession = {
   /** Generation counter of the history session */
   generation: number
   getTransactions(params: GetTransactionsParams): Promise<EthTransaction[]>
+  getTransactionsPage(params: GetTransactionsParams): Promise<EthIndexerHistoryPage>
   getTimestampGroup(params: GetTimestampGroupParams): Promise<EthTransaction[]>
+  getTimestampGroupPage(params: GetTimestampGroupParams): Promise<EthIndexerHistoryPage>
 }
 
 const HEX_ADDRESS_PATTERN = /^0x[0-9a-fA-F]{40}$/
@@ -135,8 +149,12 @@ export class EthIndexerClient extends Client<EthIndexer> {
     return {
       node: node.url,
       generation,
-      getTransactions: (params) => this.queryTransactions(send, params),
-      getTimestampGroup: (params) => this.queryTimestampGroup(send, params)
+      getTransactions: (params) =>
+        this.queryTransactionsPage(send, params).then((page) => page.items),
+      getTransactionsPage: (params) => this.queryTransactionsPage(send, params),
+      getTimestampGroup: (params) =>
+        this.queryTimestampGroupPage(send, params).then((page) => page.items),
+      getTimestampGroupPage: (params) => this.queryTimestampGroupPage(send, params)
     }
   }
 
@@ -214,10 +232,21 @@ export class EthIndexerClient extends Client<EthIndexer> {
    * `walkHistory` when several requests have to agree on one dataset
    */
   async getTransactions(params: GetTransactionsParams) {
-    return this.queryTransactions((request) => this.request('GET /ethtxs', request), params)
+    const page = await this.queryTransactionsPage(
+      (request) => this.request('GET /ethtxs', request),
+      params
+    )
+    return page.items
   }
 
-  private async queryTransactions(send: EthtxsSender, params: GetTransactionsParams) {
+  async getTransactionsPage(params: GetTransactionsParams): Promise<EthIndexerHistoryPage> {
+    return this.queryTransactionsPage((request) => this.request('GET /ethtxs', request), params)
+  }
+
+  private async queryTransactionsPage(
+    send: EthtxsSender,
+    params: GetTransactionsParams
+  ): Promise<EthIndexerHistoryPage> {
     const { address, contract, from, to, limit, decimals, order = 'time.desc' } = params
 
     // Every query must carry an explicit limit so PostgREST never scans
@@ -267,15 +296,24 @@ export class EthIndexerClient extends Client<EthIndexer> {
     // `time` is a block timestamp, so records can tie: `txhash` breaks the tie to
     // keep the merge — and therefore which records survive the slice —
     // independent of the order the two queries happened to return in
-    return transactions
+    const rawSlice = transactions
       .sort((a, b) =>
         ascending
           ? a.time - b.time || compareHashes(a.txhash, b.txhash)
           : b.time - a.time || compareHashes(b.txhash, a.txhash)
       )
       .slice(0, effectiveLimit)
+    const rawTimes = rawSlice.map((tx) => tx.time).filter((time) => Number.isFinite(time))
+    const items = rawSlice
       .filter((transaction) => isMatchingIndexedTransaction(transaction, address, contract))
       .map((transaction) => normalizeTransaction(transaction, address, decimals, contract))
+
+    return {
+      items,
+      rawCount: rawSlice.length,
+      rawMinTime: rawTimes.length > 0 ? Math.min(...rawTimes) : null,
+      rawMaxTime: rawTimes.length > 0 ? Math.max(...rawTimes) : null
+    }
   }
 
   /**
@@ -292,10 +330,21 @@ export class EthIndexerClient extends Client<EthIndexer> {
    * the scan to one block instead of the whole `time` index.
    */
   async getTimestampGroup(params: GetTimestampGroupParams) {
-    return this.queryTimestampGroup((request) => this.request('GET /ethtxs', request), params)
+    const page = await this.queryTimestampGroupPage(
+      (request) => this.request('GET /ethtxs', request),
+      params
+    )
+    return page.items
   }
 
-  private async queryTimestampGroup(send: EthtxsSender, params: GetTimestampGroupParams) {
+  async getTimestampGroupPage(params: GetTimestampGroupParams): Promise<EthIndexerHistoryPage> {
+    return this.queryTimestampGroupPage((request) => this.request('GET /ethtxs', request), params)
+  }
+
+  private async queryTimestampGroupPage(
+    send: EthtxsSender,
+    params: GetTimestampGroupParams
+  ): Promise<EthIndexerHistoryPage> {
     const { address, contract, time, limit = DEFAULT_LIMIT, offset = 0, decimals } = params
 
     const safeTime = assertFiniteTimestamp(time, 'time')
@@ -312,8 +361,16 @@ export class EthIndexerClient extends Client<EthIndexer> {
       offset
     })
 
-    return transactions
+    const rawTimes = transactions.map((tx) => tx.time).filter((t) => Number.isFinite(t))
+    const items = transactions
       .filter((transaction) => isMatchingIndexedTransaction(transaction, address, contract))
       .map((transaction) => normalizeTransaction(transaction, address, decimals, contract))
+
+    return {
+      items,
+      rawCount: transactions.length,
+      rawMinTime: rawTimes.length > 0 ? Math.min(...rawTimes) : null,
+      rawMaxTime: rawTimes.length > 0 ? Math.max(...rawTimes) : null
+    }
   }
 }

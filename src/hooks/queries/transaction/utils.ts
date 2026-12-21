@@ -96,17 +96,38 @@ export function isTransactionQueryNotFoundError(error: unknown) {
   }
 
   const networkError = error as {
-    response?: { status?: number }
+    status?: number
+    response?: {
+      status?: number
+      data?: { error?: { code?: number; message?: string }; message?: string }
+    }
+    details?: { code?: number; message?: string }
     message?: string
   }
 
-  if (networkError.response?.status === 404) {
+  if (networkError.response?.status === 404 || networkError.status === 404) {
     return true
   }
 
-  const message = (networkError.message || '').toLowerCase()
+  // DASH JSON-RPC returns error code -5 ("No such mempool or blockchain transaction")
+  if (networkError.details?.code === -5 || networkError.response?.data?.error?.code === -5) {
+    return true
+  }
 
-  return message.includes('transaction not found')
+  const messageCandidates = [
+    networkError.message,
+    networkError.details?.message,
+    networkError.response?.data?.error?.message,
+    networkError.response?.data?.message
+  ]
+    .filter((value): value is string => typeof value === 'string')
+    .map((value) => value.toLowerCase())
+
+  return messageCandidates.some(
+    (message) =>
+      message.includes('transaction not found') ||
+      message.includes('no such mempool or blockchain transaction')
+  )
 }
 
 export function retryFactory(crypto: CryptoSymbol, transactionId: string) {

@@ -18,11 +18,12 @@ import {
   isAllNodesOfflineError,
   isNodeOfflineError
 } from '@/lib/nodes/utils/errors'
+import { isTransactionQueryNotFoundError } from '@/hooks/queries/transaction/utils'
 import { logger } from '@/utils/devTools/logger'
 
 const DEFAULT_CUSTOM_ACTIONS = () => ({})
 const UNCERTAIN_BROADCAST_MESSAGE_RE =
-  /timeout|timed out|network error|failed to fetch|abort|econnreset|etimedout|econnrefused|socket hang up|502|503|504/i
+  /timeout|timed out|network error|failed to fetch|abort|econnreset|etimedout|econnrefused|socket hang up|\bstatus\s+code\s+50[234]\b/i
 
 function isUncertainBroadcastError(error) {
   if (!error) return false
@@ -36,9 +37,33 @@ function isUncertainBroadcastError(error) {
   if (error.name === 'AbortError' || error.name === 'TimeoutError') {
     return true
   }
+  const status = Number(error.response?.status ?? error.statusCode ?? error.status)
+  if (status === 502 || status === 503 || status === 504) {
+    return true
+  }
 
   const message = typeof error.message === 'string' ? error.message : String(error)
   return UNCERTAIN_BROADCAST_MESSAGE_RE.test(message)
+}
+
+function isMatchingTransactionId(transaction, expectedTxId) {
+  if (!transaction || typeof transaction !== 'object' || typeof expectedTxId !== 'string') {
+    return false
+  }
+
+  const hasHash = typeof transaction.hash === 'string' && transaction.hash.length > 0
+  const hasId = typeof transaction.id === 'string' && transaction.id.length > 0
+  if (!hasHash && !hasId) {
+    return false
+  }
+  if (hasHash && !isStringEqualCI(transaction.hash, expectedTxId)) {
+    return false
+  }
+  if (hasId && !isStringEqualCI(transaction.id, expectedTxId)) {
+    return false
+  }
+
+  return true
 }
 
 /**
@@ -242,8 +267,18 @@ function createActions(options) {
         await invalidatePendingTransaction(
           crypto,
           async (hashLocal) => {
-            const transaction = await senderApi.getTransaction(hashLocal)
-            return !!transaction && transaction.confirmations > 0
+            try {
+              const transaction = await senderApi.getTransaction(hashLocal)
+              return (
+                isMatchingTransactionId(transaction, hashLocal) &&
+                Number(transaction.confirmations) > 0
+              )
+            } catch (err) {
+              if (isTransactionQueryNotFoundError(err)) {
+                return false
+              }
+              throw err
+            }
           },
           sender
         )
@@ -302,7 +337,8 @@ function createActions(options) {
           ) {
             let knownOnChain = false
             try {
-              knownOnChain = Boolean(await senderApi.getTransaction(signedTransaction.txid))
+              const lookedUp = await senderApi.getTransaction(signedTransaction.txid)
+              knownOnChain = isMatchingTransactionId(lookedUp, signedTransaction.txid)
             } catch {
               // Keep pending reservation when lookup fails
             }
@@ -337,9 +373,16 @@ function createActions(options) {
 
           if (!error?.keepPending) {
             try {
-              knownOnChain = Boolean(await senderApi.getTransaction(signedTransaction.txid))
-            } catch {
-              lookupFailed = true
+              const lookedUp = await senderApi.getTransaction(signedTransaction.txid)
+              if (isMatchingTransactionId(lookedUp, signedTransaction.txid)) {
+                knownOnChain = true
+              } else if (lookedUp) {
+                lookupFailed = true
+              }
+            } catch (lookupError) {
+              if (!isTransactionQueryNotFoundError(lookupError)) {
+                lookupFailed = true
+              }
             }
           }
 
