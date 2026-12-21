@@ -96,6 +96,8 @@ const createSpecificActions = (api) => ({
         return
       }
 
+      const session = createSessionGuard()
+
       if (payload.requestedByUser) {
         commit('setBalanceStatus', FetchStatus.Loading)
       }
@@ -104,12 +106,14 @@ const createSpecificActions = (api) => ({
         const rawBalance = await api.useClient((client) =>
           client().getBalance(state.address, 'latest')
         )
+        if (!session.isActive()) return
         const balance = Number(utils.toEther(rawBalance.toString()))
 
         commit('balance', balance)
         commit('setBalanceStatus', FetchStatus.Success)
         commit('setBalanceActualUntil', Date.now() + CryptosInfo.ETH.balanceValidInterval)
       } catch (err) {
+        if (!session.isActive()) return
         commit('setBalanceStatus', FetchStatus.Error)
         logger.log('actions', 'warn', err)
       }
@@ -168,19 +172,26 @@ const createSpecificActions = (api) => ({
       return
     }
 
+    const session = createSessionGuard()
+
     // Balance
     void api
       .useClient((client) => client().getBalance(context.state.address, 'latest'))
       .then((balance) => {
+        if (!session.isActive()) return
         context.commit('balance', Number(utils.toEther(balance.toString())))
         context.commit('setBalanceStatus', FetchStatus.Success)
       })
-      .catch((err) => logger.log('actions', 'warn', err))
+      .catch((err) => {
+        if (!session.isActive()) return
+        logger.log('actions', 'warn', err)
+      })
 
     // Current gas price
     void api
       .useClient((client) => client().getGasPrice())
       .then((price) => {
+        if (!session.isActive()) return
         const parsed = BigInt(price)
         if (parsed > 0n && parsed <= MAX_ETH_GAS_PRICE_WEI) {
           context.commit('gasPrice', {
@@ -188,20 +199,27 @@ const createSpecificActions = (api) => ({
           })
         }
       })
-      .catch((err) => logger.log(`actions`, 'warn', err))
+      .catch((err) => {
+        if (!session.isActive()) return
+        logger.log(`actions`, 'warn', err)
+      })
 
     // Current block number
     void api
       .useClient((client) => client().getBlockNumber())
       .then((number) => {
+        if (!session.isActive()) return
         context.commit('blockNumber', Number(number))
       })
-      .catch((err) => logger.log('actions', 'warn', err))
+      .catch((err) => {
+        if (!session.isActive()) return
+        logger.log('actions', 'warn', err)
+      })
 
     const delay = Math.max(0, STATUS_INTERVAL - Date.now() + lastStatusUpdate)
     clearTimeout(statusTimer)
     statusTimer = setTimeout(() => {
-      if (context.state.address) {
+      if (session.isActive() && context.state.address) {
         lastStatusUpdate = Date.now()
         context.dispatch('updateStatus')
       }

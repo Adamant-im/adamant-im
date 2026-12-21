@@ -161,18 +161,22 @@ function createActions(options) {
           return
         }
 
+        const session = createSessionGuard()
+
         if (payload.requestedByUser) {
           commit('setBalanceStatus', FetchStatus.Loading)
         }
 
         try {
           const balance = await api.getBalance()
+          if (!session.isActive()) return
           const validInterval = options.balanceValidInterval || CryptosInfo.BTC.balanceValidInterval
 
           commit('status', { balance })
           commit('setBalanceStatus', FetchStatus.Success)
           commit('setBalanceActualUntil', Date.now() + validInterval)
         } catch (err) {
+          if (!session.isActive()) return
           commit('setBalanceStatus', FetchStatus.Error)
           logger.log('btc-base-actions', 'warn', err)
         }
@@ -223,13 +227,16 @@ function createActions(options) {
 
     updateStatus(context) {
       if (!api) return
+      const session = createSessionGuard()
       api
         .getBalance()
         .then((balance) => {
+          if (!session.isActive()) return
           context.commit('status', { balance })
           context.commit('setBalanceStatus', FetchStatus.Success)
         })
         .catch((err) => {
+          if (!session.isActive()) return
           context.commit('setBalanceStatus', FetchStatus.Error)
           logger.log('btc-base-actions', 'warn', err)
         })

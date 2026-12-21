@@ -17,6 +17,16 @@ const storage = new TypedStorage(
 const makeScopedKey = (coin: string, senderId?: string) =>
   senderId ? `${coin}:${senderId.toLowerCase()}` : coin
 
+const matchesTxHash = (entry: PendingTransaction | undefined | null, txHash: string): boolean => {
+  if (!entry || !txHash) return false
+  const entryId = typeof entry.id === 'string' ? entry.id : ''
+  const entryHash = typeof entry.hash === 'string' ? entry.hash : ''
+  return (
+    (entryId.length > 0 && isStringEqualCI(entryId, txHash)) ||
+    (entryHash.length > 0 && isStringEqualCI(entryHash, txHash))
+  )
+}
+
 export const PendingTxStore = {
   get(coin: string, senderId?: string): PendingTransaction | null {
     const state = storage.getItem()
@@ -50,6 +60,32 @@ export const PendingTxStore = {
     const prefix = `${coin}:`
     const matchingKey = Object.keys(state).find((key) => key.startsWith(prefix))
     return matchingKey ? state[matchingKey] || null : null
+  },
+  /**
+   * Looks up a pending transaction matching the exact transaction ID/hash, scoped to `senderId`
+   * when provided or searching across all sender-scoped entries for `coin` otherwise.
+   */
+  getByHash(coin: string, txHash: string, senderId?: string): PendingTransaction | null {
+    if (!txHash) return null
+
+    if (senderId) {
+      const scoped = this.get(coin, senderId)
+      return matchesTxHash(scoped, txHash) ? scoped : null
+    }
+
+    const state = storage.getItem()
+    if (matchesTxHash(state[coin], txHash)) {
+      return state[coin]
+    }
+
+    const prefix = `${coin}:`
+    for (const [key, entry] of Object.entries(state)) {
+      if (key.startsWith(prefix) && matchesTxHash(entry, txHash)) {
+        return entry
+      }
+    }
+
+    return null
   },
   save(coin: string, transaction: PendingTransaction, senderId?: string) {
     const state = { ...storage.getItem() }
@@ -86,9 +122,8 @@ export const PendingTxStore = {
   },
   /** Removes the entry only if it still belongs to the given transaction */
   removeIfHash(coin: string, txHash: string, senderId?: string) {
-    const existing = this.get(coin, senderId)
-    const existingHash = existing?.hash || existing?.id
-    if (existing && existingHash && txHash && isStringEqualCI(existingHash, txHash)) {
+    const existing = this.getByHash(coin, txHash, senderId)
+    if (existing) {
       this.remove(coin, senderId ?? existing.senderId)
     }
   },

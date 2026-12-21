@@ -10,6 +10,7 @@ import { Transactions, TransactionStatus } from '@/lib/constants'
 import { isStringEqualCI } from '@/lib/textHelpers'
 import { logger } from '@/utils/devTools/logger'
 import { isChatTransactionVisible } from '@/lib/chat/helpers/isChatTransactionVisible'
+import { createSessionGuard } from '@/lib/accountSession'
 
 function subscribe(store) {
   socketClient.subscribe('newMessage', (receivedTransaction) => {
@@ -33,6 +34,7 @@ function subscribe(store) {
     const accountAddress = store.state.address
     const isIncoming = isStringEqualCI(transaction.recipientId, accountAddress)
     if (!isIncoming && !isStringEqualCI(transaction.senderId, accountAddress)) return
+    const session = createSessionGuard()
     const asProvisionalTransaction = (decodedTransaction) => ({
       ...decodedTransaction,
       confirmations: 0,
@@ -41,7 +43,7 @@ function subscribe(store) {
     })
 
     const pushSocketTransaction = (decodedTransaction) => {
-      if (store.state.address !== accountAddress) return
+      if (!session.isActive() || store.state.address !== accountAddress) return
 
       // A delayed or replayed socket echo must not overwrite an existing REST-reconciled message
       // or transfer record. REST polling and transaction queries own reconciliation after delivery.
@@ -92,6 +94,8 @@ function subscribe(store) {
 
     resolveKey
       .then((publicKey) => {
+        if (!session.isActive() || store.state.address !== accountAddress) return
+
         const decoded = decodeChat(transaction, publicKey)
 
         // Socket transactions are provisional; polling reconciles their confirmed state.

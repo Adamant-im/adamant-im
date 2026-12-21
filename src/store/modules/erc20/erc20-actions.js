@@ -95,6 +95,8 @@ const createSpecificActions = (api) => ({
         return
       }
 
+      const session = createSessionGuard()
+
       if (payload.requestedByUser) {
         commit('setBalanceStatus', FetchStatus.Loading)
       }
@@ -104,12 +106,14 @@ const createSpecificActions = (api) => ({
         contract.setProvider(api.getClient().provider)
 
         const rawBalance = await contract.methods.balanceOf(state.address).call()
+        if (!session.isActive()) return
         const balance = Number(ethUtils.toFraction(rawBalance, state.decimals))
 
         commit('balance', balance)
         commit('setBalanceStatus', FetchStatus.Success)
         commit('setBalanceActualUntil', Date.now() + CryptosInfo.ETH.balanceValidInterval)
       } catch (err) {
+        if (!session.isActive()) return
         commit('setBalanceStatus', FetchStatus.Error)
         logger.log('erc20-actions', 'warn', err)
       }
@@ -174,6 +178,8 @@ const createSpecificActions = (api) => ({
       return
     }
 
+    const session = createSessionGuard()
+
     try {
       const contract = new EthContract(Erc20, context.state.contractAddress)
       contract.setProvider(api.getClient().provider)
@@ -183,6 +189,7 @@ const createSpecificActions = (api) => ({
         .call()
         .then(
           (balance) => {
+            if (!session.isActive()) return
             context.commit(
               'balance',
               Number(ethUtils.toFraction(balance.toString(10), context.state.decimals))
@@ -190,16 +197,18 @@ const createSpecificActions = (api) => ({
             context.commit('setBalanceStatus', FetchStatus.Success)
           },
           () => {
+            if (!session.isActive()) return
             context.commit('setBalanceStatus', FetchStatus.Error)
           }
         )
         .then(() => {
+          if (!session.isActive()) return
           const delay = Math.max(0, STATUS_INTERVAL - Date.now() + lastStatusUpdate)
           clearTimeout(statusTimers.get(coin))
           statusTimers.set(
             coin,
             setTimeout(() => {
-              if (context.state.address) {
+              if (session.isActive() && context.state.address) {
                 lastStatusUpdate = Date.now()
                 context.dispatch('updateStatus')
               }

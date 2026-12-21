@@ -24,7 +24,7 @@ import { isStringEqualCI } from '@/lib/textHelpers'
 import Erc20 from '../erc20/erc20.abi.json'
 import { Base64 } from 'js-base64'
 import { logger } from '@/utils/devTools/logger'
-import { createSessionGuard } from '@/lib/accountSession'
+import { createSessionGuard, SessionChangedError } from '@/lib/accountSession'
 import { clearEthAccountSecrets, getEthPrivateKey, setEthAccountSecrets } from './eth-key-vault'
 
 const MIN_ESTIMATED_GAS_LIMIT = 21_000
@@ -85,18 +85,36 @@ const normalizeHistoryPage = (result) => {
   return result
 }
 
-const fetchHistoryPage = async (session, options) =>
+const runHistoryFetch = async (accountSession, fetchFn) => {
+  accountSession.assertActive()
+  try {
+    const result = await fetchFn()
+    accountSession.assertActive()
+    return result
+  } catch (error) {
+    if (!accountSession.isActive()) {
+      throw new SessionChangedError()
+    }
+    throw error
+  }
+}
+
+const fetchHistoryPage = async (session, options, accountSession) =>
   normalizeHistoryPage(
-    session.getTransactionsPage
-      ? await session.getTransactionsPage(options)
-      : await session.getTransactions(options)
+    await runHistoryFetch(accountSession, () =>
+      session.getTransactionsPage
+        ? session.getTransactionsPage(options)
+        : session.getTransactions(options)
+    )
   )
 
-const fetchTimestampGroupPage = async (session, options) =>
+const fetchTimestampGroupPage = async (session, options, accountSession) =>
   normalizeHistoryPage(
-    session.getTimestampGroupPage
-      ? await session.getTimestampGroupPage(options)
-      : await session.getTimestampGroup(options)
+    await runHistoryFetch(accountSession, () =>
+      session.getTimestampGroupPage
+        ? session.getTimestampGroupPage(options)
+        : session.getTimestampGroup(options)
+    )
   )
 
 /** Interval between attempts to fetch the registered tx details */
@@ -144,7 +162,13 @@ const syncHistorySession = (context, session) => {
  *
  * @returns `true` when the whole group has been read
  */
-const readTimestampGroup = async (context, session, { address, contract, decimals, time }) => {
+const readTimestampGroup = async (
+  context,
+  session,
+  { address, contract, decimals, time },
+  accountSession
+) => {
+  accountSession.assertActive()
   const cursor = context.state.timestampGroupCursor
   // Resume where a previous update ran out of pages. The group order is total and
   // stable, so the records already read are exactly the prefix before `offset` —
@@ -153,14 +177,18 @@ const readTimestampGroup = async (context, session, { address, contract, decimal
   let offset = cursor && cursor.time === time && cursor.node === session.node ? cursor.offset : 0
 
   for (let page = 0; page < MAX_TIMESTAMP_GROUP_PAGES; page++) {
-    const groupPage = await fetchTimestampGroupPage(session, {
-      address,
-      contract,
-      time,
-      limit: CHUNK_SIZE,
-      offset,
-      decimals
-    })
+    const groupPage = await fetchTimestampGroupPage(
+      session,
+      {
+        address,
+        contract,
+        time,
+        limit: CHUNK_SIZE,
+        offset,
+        decimals
+      },
+      accountSession
+    )
 
     if (!groupPage) break
 
@@ -179,6 +207,7 @@ const readTimestampGroup = async (context, session, { address, contract, decimal
     }
   }
 
+  accountSession.assertActive()
   // Out of page budget: remember the progress so the next update continues
   // instead of rereading the same records forever
   context.commit('setTimestampGroupCursor', { time, offset, node: session.node })
@@ -194,7 +223,8 @@ const readTimestampGroup = async (context, session, { address, contract, decimal
  *   That is a statement about this node's dataset only: a pruned indexer reaches
  *   its end early and the session remains pinned to that node
  */
-const readOlderPage = async (context, session) => {
+const readOlderPage = async (context, session, accountSession) => {
+  accountSession.assertActive()
   const { address, contractAddress: contract, minHeight, decimals } = context.state
 
   const options = {
@@ -208,7 +238,7 @@ const readOlderPage = async (context, session) => {
     options.to = minHeight - 1
   }
 
-  const page = await fetchHistoryPage(session, options)
+  const page = await fetchHistoryPage(session, options, accountSession)
 
   if (!page || page.rawCount === 0) return { end: true }
 
@@ -229,14 +259,20 @@ const readOlderPage = async (context, session) => {
   if (oldestTime === newestTime) {
     // The chunk is confined to one block timestamp: `time` cannot separate read
     // from unread, so the group is resolved before stepping below it
-    const complete = await readTimestampGroup(context, session, {
-      address,
-      contract,
-      decimals,
-      time: oldestTime
-    })
+    const complete = await readTimestampGroup(
+      context,
+      session,
+      {
+        address,
+        contract,
+        decimals,
+        time: oldestTime
+      },
+      accountSession
+    )
 
     if (complete) {
+      accountSession.assertActive()
       context.commit('setMinHeight', oldestTime)
     }
 
@@ -254,16 +290,25 @@ const readOlderPage = async (context, session) => {
 /**
  * First update for an address: there is no boundary yet, so take the newest chunk.
  */
-const fetchNewestTransactions = async (context, session, { address, contract, decimals }) => {
-  const page = await fetchHistoryPage(session, {
-    address,
-    contract,
-    from: 0,
-    // Every history request must be bounded (see issue #975)
-    limit: CHUNK_SIZE,
-    order: 'time.desc',
-    decimals
-  })
+const fetchNewestTransactions = async (
+  context,
+  session,
+  { address, contract, decimals },
+  accountSession
+) => {
+  const page = await fetchHistoryPage(
+    session,
+    {
+      address,
+      contract,
+      from: 0,
+      // Every history request must be bounded (see issue #975)
+      limit: CHUNK_SIZE,
+      order: 'time.desc',
+      decimals
+    },
+    accountSession
+  )
 
   if (!page || page.rawCount === 0) return
 
@@ -286,14 +331,20 @@ const fetchNewestTransactions = async (context, session, { address, contract, de
     // The chunk is confined to one block timestamp, so neither boundary can be
     // placed until that group is complete. Leaving them untouched makes the next
     // update repeat this step and continue the group from where it stopped
-    const complete = await readTimestampGroup(context, session, {
-      address,
-      contract,
-      decimals,
-      time: newestTime
-    })
+    const complete = await readTimestampGroup(
+      context,
+      session,
+      {
+        address,
+        contract,
+        decimals,
+        time: newestTime
+      },
+      accountSession
+    )
 
     if (complete) {
+      accountSession.assertActive()
       context.commit('setMaxHeight', newestTime)
       context.commit('setMinHeight', newestTime)
     }
@@ -319,21 +370,26 @@ const fetchNewestTransactions = async (context, session, { address, contract, de
 const catchUpNewTransactions = async (
   context,
   session,
-  { address, contract, decimals, maxHeight }
+  { address, contract, decimals, maxHeight },
+  accountSession
 ) => {
   let from = maxHeight + 1
   let readUpTo = maxHeight
 
   for (let page = 0; page < MAX_NEW_TX_PAGES; page++) {
-    const historyPage = await fetchHistoryPage(session, {
-      address,
-      contract,
-      from,
-      // Every history request must be bounded (see issue #975)
-      limit: CHUNK_SIZE,
-      order: 'time.asc',
-      decimals
-    })
+    const historyPage = await fetchHistoryPage(
+      session,
+      {
+        address,
+        contract,
+        from,
+        // Every history request must be bounded (see issue #975)
+        limit: CHUNK_SIZE,
+        order: 'time.asc',
+        decimals
+      },
+      accountSession
+    )
 
     if (!historyPage || historyPage.rawCount === 0) break
 
@@ -358,12 +414,17 @@ const catchUpNewTransactions = async (
       // The chunk is confined to one block timestamp: `time` cannot separate read
       // from unread, so the group is resolved explicitly. While it is unresolved
       // the boundary has to stay below it
-      const complete = await readTimestampGroup(context, session, {
-        address,
-        contract,
-        decimals,
-        time: newestTime
-      })
+      const complete = await readTimestampGroup(
+        context,
+        session,
+        {
+          address,
+          contract,
+          decimals,
+          time: newestTime
+        },
+        accountSession
+      )
 
       if (!complete) break
 
@@ -381,6 +442,7 @@ const catchUpNewTransactions = async (
     from = newestTime
   }
 
+  accountSession.assertActive()
   if (readUpTo > maxHeight) {
     context.commit('setMaxHeight', readUpTo)
   }
@@ -663,9 +725,12 @@ export default function createActions(config) {
       const transaction = context.state.transactions[payload.hash]
       if (!transaction) return
 
+      const session = createSessionGuard()
+
       void api
         .useClient((client) => client().getBlock(payload.blockNumber))
         .then((block) => {
+          if (!session.isActive()) return
           // Converting from BigInt into Number must be safe
           const timestamp = BigNumber(block.timestamp.toString()).multipliedBy(1000).toNumber()
 
@@ -689,6 +754,7 @@ export default function createActions(config) {
      * @returns {Promise<void>}
      */
     async getNewTransactions(context) {
+      const accountSession = createSessionGuard()
       // Magic here helps to refresh Tx list when browser deletes it
       if (Object.keys(context.state.transactions).length < context.state.transactionsCount) {
         context.state.transactionsCount = 0
@@ -705,6 +771,7 @@ export default function createActions(config) {
         // One indexer for the whole walk. The state is read inside it so that a
         // restart on another node starts from whatever has been proven by then
         await ethIndexer.walkHistory(async (session) => {
+          accountSession.assertActive()
           syncHistorySession(context, session)
 
           const { address, maxHeight, contractAddress, decimals } = context.state
@@ -714,13 +781,24 @@ export default function createActions(config) {
           // records and advance the boundary past everything in between, dropping
           // those transactions for good, so the catch-up runs in ascending order
           if (maxHeight > 0) {
-            await catchUpNewTransactions(context, session, { ...options, maxHeight })
+            await catchUpNewTransactions(
+              context,
+              session,
+              { ...options, maxHeight },
+              accountSession
+            )
           } else {
-            await fetchNewestTransactions(context, session, options)
+            await fetchNewestTransactions(context, session, options, accountSession)
           }
         })
+      } catch (error) {
+        if (!(error instanceof SessionChangedError)) {
+          throw error
+        }
       } finally {
-        context.commit('areRecentLoading', false)
+        if (accountSession.isActive()) {
+          context.commit('areRecentLoading', false)
+        }
       }
     },
 
@@ -735,6 +813,7 @@ export default function createActions(config) {
      * @returns {Promise<void>}
      */
     async getOldTransactions(context) {
+      const accountSession = createSessionGuard()
       const storedSession = context.state.historySession
       const currentNode = ethIndexer.getHistoryNodeUrl()
       const currentGeneration = ethIndexer.getHistorySessionGeneration()
@@ -754,16 +833,23 @@ export default function createActions(config) {
         // The page and the group resolution it may need must agree on one dataset,
         // so they share a single indexer and do not fan out address queries across operators
         const { end } = await ethIndexer.walkHistory(async (session) => {
+          accountSession.assertActive()
           syncHistorySession(context, session)
 
-          return readOlderPage(context, session)
+          return readOlderPage(context, session, accountSession)
         })
 
-        if (end) {
+        if (accountSession.isActive() && end) {
           context.commit('bottom', true)
         }
+      } catch (error) {
+        if (!(error instanceof SessionChangedError)) {
+          throw error
+        }
       } finally {
-        context.commit('areOlderLoading', false)
+        if (accountSession.isActive()) {
+          context.commit('areOlderLoading', false)
+        }
       }
     },
 

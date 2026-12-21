@@ -2,7 +2,7 @@ import merge from 'deepmerge'
 import Modules from './stores/Modules'
 import Chats from './stores/Chats'
 import Security from './stores/Security'
-import { Cryptos } from '@/lib/constants'
+import { Cryptos, TransactionStatus } from '@/lib/constants'
 import { cloneState } from '@/lib/cloneState'
 import utils from '@/lib/adamant'
 import { isStringEqualCI } from '@/lib/textHelpers'
@@ -40,6 +40,44 @@ function sanitizeRestoredModule(name, value) {
   }
 
   return name === 'partners' ? migratePersistedPartners(sanitized) : sanitized
+}
+
+function sanitizeRestoredChat(chat) {
+  if (!chat || typeof chat !== 'object' || Array.isArray(chat)) {
+    return chat
+  }
+
+  if (!Array.isArray(chat.messages)) {
+    return chat
+  }
+
+  // Legacy builds persisted ADM transfers (types 0 and 8) as CONFIRMED from a single node's
+  // confirmation count. Downgrade cached ADM confirmations lacking independent inclusion evidence
+  // to REGISTERED so the transaction query corroborates them before showing CONFIRMED.
+  const messages = chat.messages.map((message) => {
+    if (
+      message &&
+      typeof message === 'object' &&
+      message.type === Cryptos.ADM &&
+      Number(message.amount) > 0 &&
+      message.status === TransactionStatus.CONFIRMED &&
+      message.isInclusionCorroborated !== true
+    ) {
+      const downgraded = {
+        ...message,
+        status: TransactionStatus.REGISTERED
+      }
+      delete downgraded.isInclusionCorroborated
+      return downgraded
+    }
+
+    return message
+  })
+
+  return {
+    ...chat,
+    messages
+  }
 }
 
 function sanitizeRestoredPublicKeys(value) {
@@ -257,7 +295,7 @@ async function readPersistedState(passwordOverride) {
     if (typeof name !== 'string' || !name || UNSAFE_OBJECT_KEYS.has(name)) {
       return
     }
-    persistedState.chat.chats[name] = value
+    persistedState.chat.chats[name] = sanitizeRestoredChat(value)
   })
 
   // restore security (strict allowlist + cryptographic address-to-key verification for publicKeys)

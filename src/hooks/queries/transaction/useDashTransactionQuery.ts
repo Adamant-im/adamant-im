@@ -28,8 +28,8 @@ export function useDashTransactionQuery(
         return pendingTransaction
       }
     },
-    retry: retryFactory(Cryptos.DASH, unref(transactionId)),
-    retryDelay: retryDelayFactory(Cryptos.DASH, unref(transactionId)),
+    retry: retryFactory(Cryptos.DASH, transactionId, () => store.state.dash.address),
+    retryDelay: retryDelayFactory(Cryptos.DASH, transactionId, () => store.state.dash.address),
     refetchInterval: ({ state }) =>
       refetchIntervalFactory(Cryptos.DASH, state.status, state.data, state.error),
     refetchOnWindowFocus: false,

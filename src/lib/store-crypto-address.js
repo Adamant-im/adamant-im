@@ -4,6 +4,7 @@ import { Cryptos, isErc20 } from './constants'
 import { vueBus } from '@/lib/vueBus'
 import { uniqueCaseInsensitiveArray, isStringEqualCI } from '@/lib/textHelpers'
 import validateAddress from './validateAddress'
+import { createSessionGuard } from '@/lib/accountSession'
 
 let queue = {}
 let stored = []
@@ -23,9 +24,12 @@ export function storeCryptoAddress(crypto, address) {
 export function flushCryptoAddresses() {
   if (!admApi.isReady()) return
 
+  const session = createSessionGuard()
+
   Object.keys(queue).forEach((crypto) => {
     const address = queue[crypto]
     admApi.storeCryptoAddress(crypto, address).then((success) => {
+      if (!session.isActive()) return
       if (success) {
         delete queue[crypto]
         stored.push(crypto)
@@ -75,6 +79,8 @@ export function validateStoredCryptoAddresses() {
     return isErc20(crypto) || crypto === 'ADM'
   }
 
+  const session = createSessionGuard()
+
   // Retrieve and store user's public crypto addresses
   Object.keys(Cryptos).forEach((crypto) => {
     if (skip(crypto)) return
@@ -88,6 +94,7 @@ export function validateStoredCryptoAddresses() {
         admApi
           .getStored(key, store.state.address, 20, { throwOnUnavailable: true })
           .then((txs) => {
+            if (!session.isActive()) return
             // It may be empty array: no addresses stored yet for this crypto
             if (txs) {
               let validateInfo = parseCryptoAddressesKVStxs(txs, crypto)

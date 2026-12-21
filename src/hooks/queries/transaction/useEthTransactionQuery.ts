@@ -24,8 +24,8 @@ export function useEthTransactionQuery(
         return pendingTransaction
       }
     },
-    retry: retryFactory(Cryptos.ETH, unref(transactionId)),
-    retryDelay: retryDelayFactory(Cryptos.ETH, unref(transactionId)),
+    retry: retryFactory(Cryptos.ETH, transactionId, () => store.state.eth.address),
+    retryDelay: retryDelayFactory(Cryptos.ETH, transactionId, () => store.state.eth.address),
     refetchInterval: ({ state }) =>
       refetchIntervalFactory(Cryptos.ETH, state.status, state.data, state.error),
     refetchOnWindowFocus: false,

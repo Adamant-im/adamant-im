@@ -28,8 +28,8 @@ export function useDogeTransactionQuery(
         return pendingTransaction
       }
     },
-    retry: retryFactory(Cryptos.DOGE, unref(transactionId)),
-    retryDelay: retryDelayFactory(Cryptos.DOGE, unref(transactionId)),
+    retry: retryFactory(Cryptos.DOGE, transactionId, () => store.state.doge.address),
+    retryDelay: retryDelayFactory(Cryptos.DOGE, transactionId, () => store.state.doge.address),
     refetchInterval: ({ state }) =>
       refetchIntervalFactory(Cryptos.DOGE, state.status, state.data, state.error),
     refetchOnWindowFocus: false,

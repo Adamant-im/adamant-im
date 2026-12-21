@@ -1,3 +1,4 @@
+import { MaybeRef, unref } from 'vue'
 import { QueryStatus } from '@tanstack/vue-query'
 import {
   CryptoSymbol,
@@ -130,7 +131,20 @@ export function isTransactionQueryNotFoundError(error: unknown) {
   )
 }
 
-export function retryFactory(crypto: CryptoSymbol, transactionId: string) {
+type SenderAddressSource = MaybeRef<string | undefined> | (() => string | undefined)
+
+function resolveSenderAddress(source?: SenderAddressSource): string | undefined {
+  if (typeof source === 'function') {
+    return source()
+  }
+  return unref(source)
+}
+
+export function retryFactory(
+  crypto: CryptoSymbol,
+  transactionId: MaybeRef<string>,
+  senderAddress?: SenderAddressSource
+) {
   const txFetchInfo = getTxFetchInfo(crypto)
 
   return (failureCount: number, error: unknown): boolean => {
@@ -138,8 +152,13 @@ export function retryFactory(crypto: CryptoSymbol, transactionId: string) {
       return true
     }
 
-    const pendingTransaction = PendingTxStore.get(crypto)
-    const isPendingTransaction = pendingTransaction?.id === transactionId
+    const txId = unref(transactionId)
+    const pendingTransaction = PendingTxStore.getByHash(
+      crypto,
+      txId,
+      resolveSenderAddress(senderAddress)
+    )
+    const isPendingTransaction = Boolean(pendingTransaction)
 
     const attempts = isPendingTransaction
       ? txFetchInfo.newPendingAttempts
@@ -149,12 +168,21 @@ export function retryFactory(crypto: CryptoSymbol, transactionId: string) {
   }
 }
 
-export function retryDelayFactory(crypto: CryptoSymbol, transactionId: string) {
+export function retryDelayFactory(
+  crypto: CryptoSymbol,
+  transactionId: MaybeRef<string>,
+  senderAddress?: SenderAddressSource
+) {
   const txFetchInfo = getTxFetchInfo(crypto)
 
   return (): number => {
-    const pendingTransaction = PendingTxStore.get(crypto)
-    const isPendingTransaction = pendingTransaction?.id === transactionId
+    const txId = unref(transactionId)
+    const pendingTransaction = PendingTxStore.getByHash(
+      crypto,
+      txId,
+      resolveSenderAddress(senderAddress)
+    )
+    const isPendingTransaction = Boolean(pendingTransaction)
 
     const delay = isPendingTransaction
       ? txFetchInfo.newPendingInterval

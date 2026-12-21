@@ -28,8 +28,8 @@ export function useBtcTransactionQuery(
         return pendingTransaction
       }
     },
-    retry: retryFactory(Cryptos.BTC, unref(transactionId)),
-    retryDelay: retryDelayFactory(Cryptos.BTC, unref(transactionId)),
+    retry: retryFactory(Cryptos.BTC, transactionId, () => store.state.btc.address),
+    retryDelay: retryDelayFactory(Cryptos.BTC, transactionId, () => store.state.btc.address),
     refetchInterval: ({ state }) =>
       refetchIntervalFactory(Cryptos.BTC, state.status, state.data, state.error),
     refetchOnWindowFocus: false,

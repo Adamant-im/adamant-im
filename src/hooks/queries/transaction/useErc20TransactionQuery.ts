@@ -22,8 +22,8 @@ export function useErc20TransactionQuery(crypto: CryptoSymbol) {
           return pendingTransaction
         }
       },
-      retry: retryFactory(crypto, unref(transactionId)),
-      retryDelay: retryDelayFactory(crypto, unref(transactionId)),
+      retry: retryFactory(crypto, transactionId, () => store.state.eth.address),
+      retryDelay: retryDelayFactory(crypto, transactionId, () => store.state.eth.address),
       refetchInterval: ({ state }) =>
         refetchIntervalFactory(crypto, state.status, state.data, state.error),
       refetchOnWindowFocus: false,
