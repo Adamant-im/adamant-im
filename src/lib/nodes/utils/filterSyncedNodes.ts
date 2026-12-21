@@ -40,22 +40,31 @@ export function filterSyncedNodes<N extends Node>(
   nodes: N[],
   nodeLabel: TNodeLabel
 ): GroupNodes<N> {
-  if (nodes.length === 0) {
+  const validNodes = nodes.filter(
+    (node) => typeof node.height === 'number' && Number.isFinite(node.height) && node.height >= 0
+  )
+
+  if (validNodes.length === 0) {
     return {
       height: 0,
       nodes: []
     }
   }
 
+  // Exclude stuck nodes before height clustering so a malicious node mirroring an old height
+  // cannot pair with a genuinely stuck honest node to outvote a healthy synced node.
+  // If every node looks stuck, the device clock is the likely reason — fall back to all valid nodes.
+  const movingNodes = validNodes.filter((node) => !isStuck(node, nodeLabel))
+  const candidates = movingNodes.length > 0 ? movingNodes : validNodes
   const heightEpsilon = getNodeSyncThreshold(nodeLabel)
 
-  // For each node we take its height and list of nodes that have the same height ± epsilon
-  const groups = nodes.map((node) => {
+  // For each candidate node we take its height and list of candidates that have the same height ± epsilon
+  const groups = candidates.map((node) => {
     return {
       /** In case of "win" this height will be considered to be real height of the network */
       height: node.height,
       /** List of nodes with the same (or close) height, including current one */
-      nodes: nodes.filter((x) => Math.abs(node.height - x.height) <= heightEpsilon)
+      nodes: candidates.filter((x) => Math.abs(node.height - x.height) <= heightEpsilon)
     }
   })
 
@@ -75,16 +84,12 @@ export function filterSyncedNodes<N extends Node>(
     return acc
   })
 
-  // No two nodes agree, e.g. there are only two of them. The highest one cannot be trusted just
-  // because of its height: a node reporting a made-up height would push the honest ones out.
-  // What a node does reveal about itself is a stale latest block, so only such nodes are left out.
-  if (nodes.length > 1 && winner.nodes.length <= 1) {
-    const movingNodes = nodes.filter((node) => !isStuck(node, nodeLabel))
-
+  // No two moving nodes agree, e.g. there are only two of them. The highest one cannot be trusted
+  // just because of its height: a node reporting a made-up height would push honest ones out.
+  if (candidates.length > 1 && winner.nodes.length <= 1) {
     return {
       height: winner.height,
-      // If every node looks stuck, the device clock is the likely reason
-      nodes: movingNodes.length > 0 ? movingNodes : [...nodes]
+      nodes: [...candidates]
     }
   }
 

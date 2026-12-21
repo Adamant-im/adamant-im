@@ -10,7 +10,6 @@ on:
   push:
     branches:
       - master
-      - feat/release-drafter
   workflow_dispatch:
 
 permissions:
@@ -24,6 +23,8 @@ jobs:
     steps:
       - name: Checkout target repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
 
       - name: Setup Node.js
         uses: ./.github/actions/setup-node

@@ -107,7 +107,7 @@ async function fetchTransaction(transactionId: string, address: string) {
       rawTx.type === 0 ? rawTx : decodeChat(rawTx, getVerifiedCounterpartyPublicKey(rawTx, address))
   } catch (error) {
     throw new ValidationError(
-      `QuotedMessage: ${(error as Error).message}`,
+      `QuotedMessage: ${(error as Error)?.name || 'Error'}`,
       ErrorCodes.INVALID_MESSAGE
     )
   }
@@ -186,7 +186,7 @@ export default defineComponent({
             errorCode.value = err.errorCode
           }
 
-          logger.log('QuotedMessage', 'warn', err)
+          logger.log('QuotedMessage', 'warn', (err as Error)?.name || 'Error')
         } finally {
           loading.value = false
         }

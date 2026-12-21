@@ -59,7 +59,11 @@ function _navigateByContact(messageText, partnerId, partnerName) {
     const safePartnerName = existingDisplayName ? '' : partnerName
 
     store
-      .dispatch('chat/createChat', { partnerId, partnerName: safePartnerName })
+      .dispatch('chat/createChat', {
+        partnerId,
+        partnerName: safePartnerName,
+        persistPartnerName: false
+      })
       .then(() =>
         router.push({
           name: 'Chat',

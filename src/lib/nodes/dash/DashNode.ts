@@ -2,6 +2,7 @@ import { AxiosInstance, AxiosRequestConfig } from 'axios'
 import { createBtcLikeClient } from '../utils/createBtcLikeClient'
 import { Node } from '@/lib/nodes/abstract.node'
 import { NODE_LABELS } from '@/lib/nodes/constants'
+import { NodeOfflineError } from '@/lib/nodes/utils/errors'
 import type { NodeInfo } from '@/types/wallets'
 import { RpcRequest, RpcResponse } from './types/api/common'
 import { NetworkInfo } from './types/api/network-info'
@@ -23,18 +24,25 @@ export class DashNode extends Node<AxiosInstance> {
 
   protected async checkHealth() {
     const time = Date.now()
-    const {
-      blocks,
-      time: tipTime,
-      mediantime
-    } = await this.invoke<BlockchainInfo>({
+    const info = await this.invoke<BlockchainInfo>({
       method: 'getblockchaininfo'
     })
+    const rawBlocks = info?.blocks
+    const height = typeof rawBlocks === 'number' ? rawBlocks : Number(rawBlocks)
+    if (rawBlocks === null || rawBlocks === undefined || !Number.isFinite(height) || height < 0) {
+      throw new NodeOfflineError()
+    }
+
+    const rawTipTime = info?.time ?? info?.mediantime
+    const tipTime =
+      typeof rawTipTime === 'number' && Number.isFinite(rawTipTime) && rawTipTime > 0
+        ? rawTipTime
+        : undefined
 
     return {
-      height: blocks,
+      height,
       ping: Date.now() - time,
-      tipTime: tipTime ?? mediantime
+      tipTime
     }
   }
 

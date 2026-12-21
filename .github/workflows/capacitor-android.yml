@@ -22,6 +22,7 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           submodules: true
+          persist-credentials: false
 
       - name: Set up JDK LTS
         uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6
@@ -49,6 +50,11 @@ jobs:
           npm run schema:generate
           npm run android:prebuild
 
+      - name: Build unsigned Android artifacts (APK & AAB) 🛠️
+        run: |
+          npx cap sync android
+          (cd android && ./gradlew :app:assembleRelease :app:bundleRelease)
+
       - name: Extract Android signing key from ENV 🔑
         env:
           ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
@@ -56,37 +62,28 @@ jobs:
           umask 077
           printf '%s\n' "$ANDROID_KEYSTORE_BASE64" | base64 -d > android/app.keystore
 
-      - name: Build and Sign Android App (APK) 🛠️
+      - name: Sign and verify Android artifacts (APK & AAB) ✍️
         env:
           ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
           ANDROID_KEYSTORE_ALIAS: ${{ secrets.ANDROID_KEYSTORE_ALIAS }}
           ANDROID_KEYSTORE_ALIAS_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_ALIAS_PASSWORD }}
         run: |
-          npx cap sync android
-          (cd android && ./gradlew :app:assembleRelease)
           VERSION=$(node -p "require('./package.json').version")
-          SRC="android/app/build/outputs/apk/release/app-release-unsigned.apk"
-          DEST="android/app/build/outputs/apk/release/ADAMANT.Messenger-${VERSION}-signed.apk"
+
+          APK_SRC="android/app/build/outputs/apk/release/app-release-unsigned.apk"
+          APK_DEST="android/app/build/outputs/apk/release/ADAMANT.Messenger-${VERSION}-signed.apk"
           # Read keystore passwords from environment variables rather than CLI argv.
           apksigner sign \
             --ks "android/${ANDROID_KEYSTORE_PATH}" \
             --ks-key-alias "$ANDROID_KEYSTORE_ALIAS" \
             --ks-pass env:ANDROID_KEYSTORE_PASSWORD \
             --key-pass env:ANDROID_KEYSTORE_ALIAS_PASSWORD \
-            --out "$DEST" \
-            "$SRC"
-          apksigner verify --verbose "$DEST"
+            --out "$APK_DEST" \
+            "$APK_SRC"
+          apksigner verify --verbose "$APK_DEST"
 
-      - name: Build and Sign Android App (AAB) 🛠️
-        env:
-          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
-          ANDROID_KEYSTORE_ALIAS: ${{ secrets.ANDROID_KEYSTORE_ALIAS }}
-          ANDROID_KEYSTORE_ALIAS_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_ALIAS_PASSWORD }}
-        run: |
-          (cd android && ./gradlew :app:bundleRelease)
-          VERSION=$(node -p "require('./package.json').version")
-          SRC="android/app/build/outputs/bundle/release/app-release.aab"
-          DEST="android/app/build/outputs/bundle/release/ADAMANT.Messenger-${VERSION}-signed.aab"
+          AAB_SRC="android/app/build/outputs/bundle/release/app-release.aab"
+          AAB_DEST="android/app/build/outputs/bundle/release/ADAMANT.Messenger-${VERSION}-signed.aab"
           # Sign directly with SHA-256; @capacitor/cli hardcodes SHA1withRSA/SHA1 for jarsigner.
           jarsigner \
             -sigalg SHA256withRSA \
@@ -94,13 +91,15 @@ jobs:
             -keystore "android/${ANDROID_KEYSTORE_PATH}" \
             -storepass:env ANDROID_KEYSTORE_PASSWORD \
             -keypass:env ANDROID_KEYSTORE_ALIAS_PASSWORD \
-            -signedjar "$DEST" \
-            "$SRC" \
+            -signedjar "$AAB_DEST" \
+            "$AAB_SRC" \
             "$ANDROID_KEYSTORE_ALIAS"
-          VERIFY_OUT=$(jarsigner -verify "$DEST")
+          VERIFY_OUT=$(jarsigner -verify "$AAB_DEST")
           printf '%s\n' "$VERIFY_OUT"
           printf '%s\n' "$VERIFY_OUT" | grep -q "jar verified\."
           ! printf '%s\n' "$VERIFY_OUT" | grep -qE "SHA1 \(disabled\)|SHA1withRSA \(disabled\)|treated as unsigned"
+
+          rm -f android/app.keystore
 
       - name: Generate SHA-256 checksums 🔐
         run: |

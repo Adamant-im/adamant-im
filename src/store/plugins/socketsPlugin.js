@@ -33,24 +33,19 @@ function subscribe(store) {
     const accountAddress = store.state.address
     const isIncoming = isStringEqualCI(transaction.recipientId, accountAddress)
     if (!isIncoming && !isStringEqualCI(transaction.senderId, accountAddress)) return
-    const isValueBearingTransaction = Number(transaction.amount) > 0
-    const asProvisionalTransaction = (decodedTransaction) =>
-      isValueBearingTransaction
-        ? {
-            ...decodedTransaction,
-            confirmations: 0,
-            height: 0,
-            status: TransactionStatus.REGISTERED
-          }
-        : decodedTransaction
+    const asProvisionalTransaction = (decodedTransaction) => ({
+      ...decodedTransaction,
+      confirmations: 0,
+      height: 0,
+      status: TransactionStatus.REGISTERED
+    })
 
     const pushSocketTransaction = (decodedTransaction) => {
       if (store.state.address !== accountAddress) return
 
-      // A delayed socket echo must not replace a REST result or the first-seen transfer fields.
-      // REST polling and the transaction query own reconciliation after initial delivery.
+      // A delayed or replayed socket echo must not overwrite an existing REST-reconciled message
+      // or transfer record. REST polling and transaction queries own reconciliation after delivery.
       if (
-        Number(transaction.amount) > 0 &&
         Object.values(store.state.chat.chats || {}).some((chat) =>
           chat.messages?.some((message) => message.id === transaction.id)
         )
@@ -106,7 +101,7 @@ function subscribe(store) {
       .catch((error) => {
         logger.warn(
           'socketsPlugin',
-          `Dropped a socket message from ${transaction.senderId}: ${error.message}`
+          `Dropped a socket message from ${transaction.senderId}: ${error?.name || 'Error'}`
         )
       })
   })

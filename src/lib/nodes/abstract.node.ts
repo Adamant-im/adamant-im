@@ -214,6 +214,17 @@ export abstract class Node<C = unknown> {
         { height, ping, tipTime }: HealthcheckResult,
         protocol: HttpProtocol
       ) => {
+        if (typeof height !== 'number' || !Number.isFinite(height) || height < 0) {
+          throw new NodeOfflineError()
+        }
+
+        const validTipTime =
+          typeof tipTime === 'number' && Number.isFinite(tipTime) && tipTime > 0
+            ? tipTime
+            : undefined
+        const validPing =
+          typeof ping === 'number' && Number.isFinite(ping) && ping >= 0 ? ping : Infinity
+
         if (!this.healthcheckCount) {
           logger.log(
             'HealthCheck',
@@ -229,14 +240,14 @@ export abstract class Node<C = unknown> {
 
         this.healthcheckCount++
         this.height = height
-        this.tipTime = tipTime
+        this.tipTime = validTipTime
         this.online = true
-        this.ping = ping
+        this.ping = validPing
 
         logger.log(
           'HealthCheck',
           'debug',
-          `Node status updated for ${this.getBaseURL(this)}. Height: ${height}. Ping: ${ping}. Count: ${this.healthcheckCount}. Node is online.`
+          `Node status updated for ${this.getBaseURL(this)}. Height: ${height}. Ping: ${validPing}. Count: ${this.healthcheckCount}. Node is online.`
         )
       }
 
@@ -492,6 +503,9 @@ export abstract class Node<C = unknown> {
   }
 
   formatHeight(height: number) {
+    if (typeof height !== 'number' || !Number.isFinite(height)) {
+      return '0'
+    }
     // Input is a finite JavaScript number converted to a short decimal string.
     // eslint-disable-next-line security/detect-unsafe-regex
     return height.toString().replace(/\B(?=(\d{3})+(?!\d))/g, ',')

@@ -2,6 +2,7 @@ import { createBtcLikeClient } from '../utils/createBtcLikeClient'
 import type { AxiosInstance, AxiosRequestConfig } from 'axios'
 import { Node } from '@/lib/nodes/abstract.node'
 import { NODE_LABELS } from '@/lib/nodes/constants'
+import { NodeOfflineError } from '@/lib/nodes/utils/errors'
 import type { NodeInfo } from '@/types/wallets'
 
 /**
@@ -21,11 +22,16 @@ export class DogeIndexer extends Node<AxiosInstance> {
     const time = Date.now()
     const baseURL = this.getBaseURL(this)
 
-    const height = await this.client
+    const rawBlocks = await this.client
       .get('/api/status', {
         baseURL
       })
-      .then((res) => res.data.info.blocks)
+      .then((res) => res.data?.info?.blocks)
+
+    const height = typeof rawBlocks === 'number' ? rawBlocks : Number(rawBlocks)
+    if (rawBlocks === null || rawBlocks === undefined || !Number.isFinite(height) || height < 0) {
+      throw new NodeOfflineError()
+    }
 
     return {
       height,

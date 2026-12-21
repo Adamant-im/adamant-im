@@ -60,26 +60,40 @@ function redactDocumentUri(value) {
   }
 }
 
+const ALLOWLISTED_ASSET_PATH_RE = /^\/assets\/[A-Za-z0-9._-]+\.(?:js|mjs|css|wasm)$/
+const CSP_KEYWORD_RE = /^[a-z][a-z0-9-]*$/i
+
 /**
- * Strips query strings and fragments from URIs while preserving CSP keywords like `eval` / `inline`.
+ * Redacts private route paths (such as `/chats/U123...` or `/transactions/...`) from
+ * `blocked-uri` and `source-file`, keeping only:
+ * - bare CSP keywords (e.g. `eval`, `inline`, `data`, `blob`)
+ * - origins (and public static bundle asset paths under `/assets/*.{js,mjs,css,wasm}`)
+ * - non-HTTP(S) scheme names (e.g. `data:`, `blob:`)
  *
  * @param {unknown} value
  * @returns {string | null}
  */
-function redactUriWithPath(value) {
+function redactReportUri(value) {
   const raw = sanitizeScalarString(value, 1024)
   if (!raw) return null
-  if (/^[a-z0-9-]+$/i.test(raw)) {
+  if (CSP_KEYWORD_RE.test(raw)) {
     return raw.slice(0, MAX_FIELD_LENGTH)
   }
   try {
     const parsed = new URL(raw)
     if (parsed.protocol === 'http:' || parsed.protocol === 'https:') {
-      return sanitizeScalarString(`${parsed.origin}${parsed.pathname}`, MAX_FIELD_LENGTH)
+      if (ALLOWLISTED_ASSET_PATH_RE.test(parsed.pathname)) {
+        return sanitizeScalarString(`${parsed.origin}${parsed.pathname}`, MAX_FIELD_LENGTH)
+      }
+      return parsed.origin
     }
     return parsed.protocol
   } catch {
-    return sanitizeScalarString(raw.split(/[?#]/)[0], MAX_FIELD_LENGTH)
+    const pathOnly = raw.split(/[?#]/)[0]
+    if (ALLOWLISTED_ASSET_PATH_RE.test(pathOnly)) {
+      return sanitizeScalarString(pathOnly, MAX_FIELD_LENGTH)
+    }
+    return null
   }
 }
 
@@ -121,8 +135,8 @@ function normalizeReportEntry(entry) {
     violatedDirective: sanitizeScalarString(
       report['violated-directive'] ?? report.violatedDirective ?? report.effectiveDirective
     ),
-    blockedUri: redactUriWithPath(report['blocked-uri'] ?? report.blockedURI ?? report.blockedUri),
-    sourceFile: redactUriWithPath(report['source-file'] ?? report.sourceFile),
+    blockedUri: redactReportUri(report['blocked-uri'] ?? report.blockedURI ?? report.blockedUri),
+    sourceFile: redactReportUri(report['source-file'] ?? report.sourceFile),
     lineNumber: sanitizeFiniteNumber(report['line-number'] ?? report.lineNumber),
     columnNumber: sanitizeFiniteNumber(report['column-number'] ?? report.columnNumber),
     disposition: sanitizeScalarString(report.disposition, 32),

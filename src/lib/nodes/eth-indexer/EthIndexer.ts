@@ -2,6 +2,7 @@ import { Endpoints } from './types/api/endpoints'
 import axios, { AxiosInstance, AxiosRequestConfig } from 'axios'
 import { Node } from '@/lib/nodes/abstract.node'
 import { NODE_LABELS } from '@/lib/nodes/constants'
+import { NodeOfflineError } from '@/lib/nodes/utils/errors'
 import { getConnectionAwareTimeout } from '@/lib/network/connection'
 import type { NodeInfo } from '@/types/wallets'
 
@@ -46,12 +47,18 @@ export class EthIndexer extends Node<AxiosInstance> {
   }
 
   private async fetchServiceInfo(): Promise<{ height: number }> {
-    const [{ max, version }] = await this.request('GET /max_block')
-    this.height = max
-    this.version = version
+    const rows = await this.request('GET /max_block')
+    const first = Array.isArray(rows) ? rows[0] : undefined
+    const rawMax = first?.max
+    const height = typeof rawMax === 'number' ? rawMax : Number(rawMax)
+    if (rawMax === null || rawMax === undefined || !Number.isFinite(height) || height < 0) {
+      throw new NodeOfflineError()
+    }
+
+    this.version = typeof first?.version === 'string' ? first.version : ''
 
     return {
-      height: this.height
+      height
     }
   }
 

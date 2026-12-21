@@ -279,17 +279,40 @@ function restrictNavigation(webContents) {
  * Lets only the app's own pages use the permissions they need. Origins are parsed rather than
  * compared as text: Electron reports the app as `app://./`, with a trailing slash.
  */
+function isAllowedMediaPermissionCheck(details) {
+  return details?.mediaType === 'video'
+}
+
+function isAllowedMediaPermissionRequest(details) {
+  return (
+    Array.isArray(details?.mediaTypes) &&
+    details.mediaTypes.length > 0 &&
+    details.mediaTypes.every((type) => type === 'video')
+  )
+}
+
 function configureSessionPermissions() {
   session.defaultSession.setPermissionCheckHandler(
-    (_webContents, permission, requestingOrigin) =>
-      ALLOWED_PERMISSIONS.has(permission) && isInternalUrl(requestingOrigin)
+    (_webContents, permission, requestingOrigin, details) => {
+      if (!ALLOWED_PERMISSIONS.has(permission) || !isInternalUrl(requestingOrigin)) {
+        return false
+      }
+      if (permission === 'media') {
+        return isAllowedMediaPermissionCheck(details)
+      }
+      return true
+    }
   )
 
   session.defaultSession.setPermissionRequestHandler(
     (webContents, permission, callback, details) => {
       const requestingUrl = details?.requestingUrl || webContents.getURL()
+      const allowed =
+        ALLOWED_PERMISSIONS.has(permission) &&
+        isInternalUrl(requestingUrl) &&
+        (permission !== 'media' || isAllowedMediaPermissionRequest(details))
 
-      callback(ALLOWED_PERMISSIONS.has(permission) && isInternalUrl(requestingUrl))
+      callback(allowed)
     }
   )
 }

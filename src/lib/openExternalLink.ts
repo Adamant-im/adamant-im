@@ -11,13 +11,16 @@ import { i18n } from '@/i18n'
 function confirmClearnetLink({
   protocol,
   hostname,
-  origin
-}: Pick<URL, 'protocol' | 'hostname' | 'origin'>): boolean {
-  const isClearnet = (protocol === 'http:' || protocol === 'https:') && !hostname.endsWith('.onion')
+  origin,
+  href
+}: Pick<URL, 'protocol' | 'hostname' | 'origin' | 'href'>): boolean {
+  const isOnionHttp = (protocol === 'http:' || protocol === 'https:') && hostname.endsWith('.onion')
 
-  if (!isTorMode() || !isClearnet || typeof window.confirm !== 'function') return true
+  if (!isTorMode() || isOnionHttp) return true
+  if (typeof window.confirm !== 'function') return false
 
-  return window.confirm(i18n.global.t('common.clearnet_link_warning', { origin }))
+  const target = origin && origin !== 'null' ? origin : href
+  return window.confirm(i18n.global.t('common.clearnet_link_warning', { origin: target }))
 }
 
 /**

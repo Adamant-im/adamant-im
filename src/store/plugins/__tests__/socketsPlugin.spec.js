@@ -266,6 +266,37 @@ describe('socketsPlugin request budget', () => {
     ])
   })
 
+  it('forces amount === 0 socket messages to provisional status and does not overwrite existing messages', async () => {
+    const msg = incoming({
+      id: 'zero-amt-1',
+      amount: 0,
+      confirmations: 50,
+      height: 999_999,
+      status: 'CONFIRMED'
+    })
+    handlers.newMessage(msg)
+    await flush()
+
+    expect(store.dispatch).toHaveBeenCalledWith('chat/pushNewMessages', [
+      expect.objectContaining({
+        id: 'zero-amt-1',
+        confirmations: 0,
+        height: 0,
+        status: 'REGISTERED'
+      })
+    ])
+
+    store.dispatch.mockClear()
+    store.state.chat.chats = {
+      [PARTNER_ADDRESS]: {
+        messages: [{ id: 'zero-amt-1', type: 'message', status: 'CONFIRMED', confirmations: 3 }]
+      }
+    }
+    handlers.newMessage(msg)
+    await flush()
+    expect(store.dispatch).not.toHaveBeenCalled()
+  })
+
   it('does not push signal messages into the chat', async () => {
     handlers.newMessage(
       incoming({ asset: { chat: { type: 3, message: 'ff', own_message: 'ee' } } })
