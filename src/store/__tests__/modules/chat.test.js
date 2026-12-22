@@ -1311,6 +1311,7 @@ describe('Store: chat.js', () => {
         const state = {
           chats: { U123456: {} },
           lastMessageHeight: 1000,
+          syncedTimestamp: 1000,
           isFulfilled: true
         }
 
@@ -1319,6 +1320,7 @@ describe('Store: chat.js', () => {
         expect(state).toEqual({
           chats: {},
           lastMessageHeight: 0,
+          syncedTimestamp: 0,
           isFulfilled: false,
           offset: 0,
           isInitialChatListEmpty: false,
@@ -1531,7 +1533,7 @@ describe('Store: chat.js', () => {
         expect(dispatch.args).toEqual([['pushMessages', [1, 2, 3]]])
 
         expect(commit.args).toEqual([
-          ['setOffset', 60] // offset: 10 + perPage: 50
+          ['setOffset', 55] // offset: 10 - overlap: 5 + perPage: 50
         ])
       })
 
@@ -1562,7 +1564,7 @@ describe('Store: chat.js', () => {
         )
 
         expect(dispatch.args).toEqual([['pushMessages', []]])
-        expect(commit.args).toEqual([['setOffset', 35]])
+        expect(commit.args).toEqual([['setOffset', 30]])
       })
 
       it('stops pagination when the raw fetched count is missing', async () => {
@@ -1874,6 +1876,8 @@ describe('Store: chat.js', () => {
             Promise.resolve({
               transactions: [{ id: 'first-message' }],
               fetchedCount: 1,
+              rows: [],
+              postponed: [],
               highestTransaction: { id: '1', height: 0 },
               nodeTimestamp: 1
             }),
@@ -1905,6 +1909,8 @@ describe('Store: chat.js', () => {
             Promise.resolve({
               transactions: [{ id: 'historical-message' }],
               fetchedCount: 1,
+              rows: [],
+              postponed: [],
               highestTransaction: { id: '1', height: 100 },
               nodeTimestamp: 1
             }),
@@ -1938,6 +1944,8 @@ describe('Store: chat.js', () => {
             Promise.resolve({
               transactions: [{ id: 'new-message' }],
               fetchedCount: 1,
+              rows: [],
+              postponed: [],
               highestTransaction: { id: '1', height: 101 },
               nodeTimestamp: 1
             }),

@@ -994,7 +994,8 @@ const fetchUntilFindTransaction = (transactionId: string) => {
 
   return fetchMessages()
     .catch(() => {
-      noMoreMessages.value = true
+      // A failed request does not mean that the whole history is loaded
+      noMoreMessages.value = store.getters['chat/chatOffset'](props.partnerId) === -1
     })
     .finally(() => {
       replyLoadingChatHistory.value = false

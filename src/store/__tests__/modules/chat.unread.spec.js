@@ -50,9 +50,9 @@ const mockPolling = (messages) => {
   vi.mocked(admApi.getChats).mockResolvedValue({
     transactions: messages,
     fetchedCount: messages.length,
-    verifiedIds: messages.map(({ id }) => id),
+    rows: messages.map(({ id, timestamp }) => ({ id, timestamp })),
+    postponed: [],
     highestTransaction: { id: messages[0].id, height: 1000 },
-    hasPostponed: false,
     nodeTimestamp: 1
   })
   vi.mocked(admApi.confirmChatHeight).mockResolvedValue(1000)

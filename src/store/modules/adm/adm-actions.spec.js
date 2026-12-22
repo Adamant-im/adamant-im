@@ -23,7 +23,9 @@ describe('ADM history pagination', () => {
     // 25 rows, none of them can be verified, and one valid payment after them
     getTransactions.mockImplementation(async ({ offset = 0 }) => ({
       success: true,
-      transactions: offset > 0 ? [{ id: '1' }] : [],
+      transactions: offset > 0 ? [{ id: '1', timestamp: 1 }] : [],
+      rows: offset > 0 ? [{ id: '1', timestamp: 1 }] : [],
+      postponed: [],
       fetchedCount: Math.min(26 - offset, 25),
       minHeight: 500,
       maxHeight: 900

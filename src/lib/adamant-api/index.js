@@ -21,6 +21,7 @@ import { DEFAULT_TIME_DELTA } from '@/lib/nodes/constants.js'
 import { getConnectionAwareTimeout } from '@/lib/network/connection'
 import { logger } from '@/utils/devTools/logger'
 import { isChatTransactionVisible } from '@/lib/chat/helpers/isChatTransactionVisible'
+import { walkOffsetPages } from '@/lib/walkOffsetPages'
 
 Queue.configure(Promise)
 
@@ -128,7 +129,7 @@ async function resolveVerifiedSecondPublicKey(senderId, senderPublicKey) {
         returnAsset: 1
       })
 
-      const registrations = getResponseTransactions(response)
+      const registrations = getResponseList(response, 'transactions')
       for (const registration of registrations) {
         if (
           !registration ||
@@ -173,19 +174,25 @@ async function resolveVerifiedSecondPublicKey(senderId, senderPublicKey) {
 }
 
 /**
- * Returns the transactions of a list response.
+ * Returns the rows of a list response.
  *
  * A node can answer HTTP 200 with `{ success: false, error }`. It must not look like an empty
  * page, because an empty page means the end of the history.
- * @param {{success?: boolean, transactions?: object[]}} response
+ * @param {{success?: boolean}} response
+ * @param {'transactions' | 'messages' | 'chats'} field
  * @returns {object[]}
  */
-function getResponseTransactions(response) {
-  if (response?.success === false || !Array.isArray(response?.transactions)) {
-    throw new Error('The node has not returned a list of transactions')
+function getResponseList(response, field) {
+  if (response?.success === false || !Array.isArray(response?.[field])) {
+    throw new Error(`The node has not returned a list of ${field}`)
   }
 
-  return response.transactions
+  return response[field]
+}
+
+/** Position of an authentic transaction in a list, see `walkOffsetPages()` */
+function getOffsetRow(transaction) {
+  return { id: String(transaction.id), timestamp: Number(transaction.timestamp) || 0 }
 }
 
 function sanitizeBoundedHeight(rawHeight) {
@@ -668,8 +675,29 @@ export async function verifyTransactionSignature(transaction) {
 }
 
 /**
+ * Checks everything about a transaction with a second signature, except that signature itself:
+ * the sender, the first signature and the ID. The ID covers the second signature as well, so
+ * nobody can put other content under the ID of such a transaction.
+ * @param {object} transaction
+ * @returns {boolean}
+ */
+function isFirstSignatureValid(transaction) {
+  try {
+    const { signSignature, ...firstSigned } = transaction
+
+    return (
+      Boolean(signSignature) &&
+      utils.verifyTransaction({ ...firstSigned, id: utils.getTransactionId(firstSigned) }) &&
+      utils.getTransactionId(transaction) === String(transaction.id)
+    )
+  } catch {
+    return false
+  }
+}
+
+/**
  * Same as `verifyTransactionSignature()`, but tells a wrong signature from one that cannot be
- * checked at the moment.
+ * checked at the moment. In the second case the first signature and the ID are valid.
  * @throws {SecondPublicKeyUnavailableError}
  */
 async function checkTransactionSignature(transaction) {
@@ -681,6 +709,8 @@ async function checkTransactionSignature(transaction) {
   if (isTransactionSignatureValid(transaction)) {
     return true
   }
+
+  if (!isFirstSignatureValid(transaction)) return false
 
   const secondPublicKey = await resolveVerifiedSecondPublicKey(
     transaction.senderId,
@@ -706,13 +736,6 @@ export function isTransactionSignatureValidOrAbsent(transaction) {
   if (transaction.signature === undefined || transaction.signature === null) return true
 
   return isTransactionSignatureValid(transaction)
-}
-
-async function verifyTransactionSignatureOrAbsent(transaction) {
-  if (!transaction || typeof transaction !== 'object') return false
-  if (transaction.signature === undefined || transaction.signature === null) return true
-
-  return verifyTransactionSignature(transaction)
 }
 
 /**
@@ -930,8 +953,12 @@ export function storeCryptoAddress(crypto, address) {
  * so callers can advance offset pagination if an entire page fails verification, while `minHeight`
  * and `maxHeight` are derived strictly from verified rows so a malicious unverifiable row cannot
  * collapse the lower bound or latch `bottomReached`.
+ *
+ * `rows` lists the verified transactions in the order of the page. It includes `postponed` ones:
+ * their second signature could not be checked, because the public key could not be fetched. They
+ * are not payments until `verifyPostponedTransactions()` accepts them.
  * @param {{type?: number, fromHeight?: number, toHeight?: number, minAmount?: number, orderBy?: string, offset?: number}} options
- * @returns {Promise<{success: boolean, transactions: Array, fetchedCount: number, minHeight: number, maxHeight: number}>}
+ * @returns {Promise<{success: boolean, transactions: Array, rows: Array<{id: string, timestamp: number}>, postponed: Array, fetchedCount: number, minHeight: number, maxHeight: number}>}
  */
 export function getTransactions(options = {}) {
   const accountAddress = myAddress
@@ -962,30 +989,59 @@ export function getTransactions(options = {}) {
   }
 
   return client.get('/api/transactions', query).then(async (response) => {
-    const transactions = getResponseTransactions(response)
-    const verificationResults = await Promise.all(
-      transactions.map(async (tx) => ({
-        tx,
-        valid:
-          isTransactionParticipant(tx, accountAddress) && (await verifyTransactionSignature(tx))
-      }))
-    )
-    const verifiedTransactions = verificationResults
-      .filter((entry) => entry.valid)
-      .map((entry) => omitLocalTransactionFields(entry.tx))
-
-    const verifiedHeights = verifiedTransactions
-      .map((tx) => sanitizeBoundedHeight(tx?.height))
-      .filter((height) => height !== null)
+    const transactions = getResponseList(response, 'transactions')
 
     return {
       ...response,
-      transactions: verifiedTransactions,
-      fetchedCount: transactions.length,
-      minHeight: verifiedHeights.length > 0 ? Math.min(...verifiedHeights) : Infinity,
-      maxHeight: verifiedHeights.length > 0 ? Math.max(...verifiedHeights) : -1
+      ...(await verifyHistoryTransactions(transactions, accountAddress)),
+      fetchedCount: transactions.length
     }
   })
+}
+
+/**
+ * Checks again the transactions that `getTransactions()` has returned as `postponed`.
+ * @param {object[]} transactions
+ * @returns {ReturnType<typeof verifyHistoryTransactions>}
+ */
+export function verifyPostponedTransactions(transactions) {
+  return verifyHistoryTransactions(transactions, myAddress)
+}
+
+async function verifyHistoryTransactions(rawTransactions, accountAddress) {
+  const rows = new Array(rawTransactions.length)
+  const postponed = []
+
+  const verificationResults = await Promise.all(
+    rawTransactions.map(async (transaction, index) => {
+      if (!isTransactionParticipant(transaction, accountAddress)) return null
+
+      try {
+        if (!(await checkTransactionSignature(transaction))) return null
+      } catch (error) {
+        if (!(error instanceof SecondPublicKeyUnavailableError)) throw error
+
+        rows[index] = getOffsetRow(transaction)
+        postponed.push(transaction)
+        return null
+      }
+
+      rows[index] = getOffsetRow(transaction)
+      return omitLocalTransactionFields(transaction)
+    })
+  )
+  const transactions = verificationResults.filter(Boolean)
+  const heights = transactions
+    .map((tx) => sanitizeBoundedHeight(tx?.height))
+    .filter((height) => height !== null)
+
+  return {
+    transactions,
+    rows: rows.filter(Boolean),
+    postponed,
+    minHeight: heights.length > 0 ? Math.min(...heights) : Infinity,
+    maxHeight: heights.length > 0 ? Math.max(...heights) : -1
+  }
 }
 
 /**
@@ -1021,18 +1077,16 @@ export function getTransaction(id) {
  * @param {object} [options]
  * @param {number} [options.limit] Page size, up to 100
  * @param {(id: string) => boolean} [options.isProcessed] Tells which transactions have been
- *   verified and decoded before. They are listed in `verifiedIds`, but not returned again.
+ *   received before. They are listed in `rows`, but not verified and returned again.
  * @returns {Promise<{
  *   count: number,
- *   transactions: Array,
  *   nodeTimestamp: number,
  *   fetchedCount: number,
- *   verifiedIds: string[],
+ *   transactions: Array,
+ *   rows: Array<{id: string, timestamp: number}>,
  *   highestTransaction: {id: string, height: number} | null,
- *   hasPostponed: boolean
- * }>} `highestTransaction` has the height claimed by the node, see `confirmChatHeight()`.
- *   `hasPostponed` means that a public key needed to verify or decode a transaction of the page
- *   could not be fetched. The transaction is left out, and the page has to be requested again.
+ *   postponed: Array
+ * }>} see `processChatTransactions()`
  */
 export function getChats(from = 0, offset = 0, orderBy = 'desc', { limit, isProcessed } = {}) {
   const accountAddress = myAddress
@@ -1054,47 +1108,64 @@ export function getChats(from = 0, offset = 0, orderBy = 'desc', { limit, isProc
     params.limit = limit
   }
 
-  return client.get('/api/chats/get', params).then((response) => {
-    const rawTransactions = getResponseTransactions(response)
+  return client.get('/api/chats/get', params).then(async (response) => {
+    const rawTransactions = getResponseList(response, 'transactions')
     const { count, nodeTimestamp } = response
-    const fetchedCount = rawTransactions.length
-    // Signatures are checked in parallel, so the IDs are stored by the position in the list
-    const acceptedIds = new Array(fetchedCount)
-    let hasPostponed = false
 
-    let highestTransaction = null
-    const acceptTransaction = (tx, index) => {
-      if (tx?.id === undefined || tx?.id === null) return
+    return {
+      count,
+      nodeTimestamp,
+      fetchedCount: rawTransactions.length,
+      ...(await processChatTransactions(rawTransactions, accountAddress, isProcessed))
+    }
+  })
+}
 
-      const id = String(tx.id)
-      acceptedIds[index] = id
+/**
+ * Processes again the transactions that `getChats()` has returned as `postponed`.
+ * @param {object[]} transactions
+ * @returns {ReturnType<typeof processChatTransactions>}
+ */
+export function retryPostponedChats(transactions) {
+  return processChatTransactions(transactions, myAddress)
+}
 
-      // The highest transaction is taken only from the verified ones that belong to this account,
-      // including hidden AIP-6 signal messages, so that polling never stalls on them
-      const height = sanitizeBoundedHeight(tx.height)
-      if (height !== null && height > (highestTransaction?.height ?? 0)) {
-        highestTransaction = { id, height }
-      }
+/**
+ * Verifies and decodes raw chat transactions.
+ * @param {object[]} rawTransactions
+ * @param {string} accountAddress
+ * @param {(id: string) => boolean} [isProcessed]
+ * @returns {Promise<{
+ *   transactions: Array,
+ *   rows: Array<{id: string, timestamp: number}>,
+ *   highestTransaction: {id: string, height: number} | null,
+ *   postponed: Array
+ * }>} `rows` are the authentic transactions in the original order, including the hidden and the
+ *   postponed ones. `highestTransaction` has the height claimed by the node, see
+ *   `confirmChatHeight()`. `postponed` are raw transactions that could not be verified or decoded,
+ *   because a public key could not be fetched.
+ */
+async function processChatTransactions(rawTransactions, accountAddress, isProcessed) {
+  // Signatures are checked in parallel, so the rows are stored by the position in the list
+  const rows = new Array(rawTransactions.length)
+  const postponed = []
+  let highestTransaction = null
+
+  const postpone = (transaction) => {
+    postponed.push(transaction)
+    logger.log('adamant-api', 'warn', 'Postponed a transaction: public key is unavailable', {
+      id: transaction.id
+    })
+    return null
+  }
+
+  const processTransaction = async (receivedTransaction, index) => {
+    if (!ALLOWED_CHAT_TX_TYPES.has(Number(receivedTransaction?.type))) {
+      return null
     }
 
-    const postponeTransaction = (tx, index) => {
-      hasPostponed = true
-      acceptedIds[index] = undefined
-      logger.log('adamant-api', 'warn', 'Postponed a transaction: public key is unavailable', {
-        id: tx?.id
-      })
-    }
-
-    const promises = rawTransactions.map(async (receivedTransaction, index) => {
-      if (!ALLOWED_CHAT_TX_TYPES.has(Number(receivedTransaction?.type))) {
-        return null
-      }
-
-      if (isProcessed?.(String(receivedTransaction.id))) {
-        acceptTransaction(receivedTransaction, index)
-        return null
-      }
-
+    const isReceivedBefore = Boolean(isProcessed?.(String(receivedTransaction.id)))
+    if (!isReceivedBefore) {
       let isValid
       try {
         isValid =
@@ -1103,8 +1174,8 @@ export function getChats(from = 0, offset = 0, orderBy = 'desc', { limit, isProc
       } catch (error) {
         if (!(error instanceof SecondPublicKeyUnavailableError)) throw error
 
-        postponeTransaction(receivedTransaction, index)
-        return null
+        rows[index] = getOffsetRow(receivedTransaction)
+        return postpone(receivedTransaction)
       }
 
       if (!isValid) {
@@ -1113,69 +1184,69 @@ export function getChats(from = 0, offset = 0, orderBy = 'desc', { limit, isProc
         })
         return null
       }
+    }
 
-      acceptTransaction(receivedTransaction, index)
+    rows[index] = getOffsetRow(receivedTransaction)
 
-      if (!isChatTransactionVisible(receivedTransaction)) {
-        return null
-      }
+    // The highest transaction is taken only from the verified ones that belong to this account,
+    // including hidden AIP-6 signal messages, so that polling never stalls on them
+    const height = sanitizeBoundedHeight(receivedTransaction.height)
+    if (height !== null && height > (highestTransaction?.height ?? 0)) {
+      highestTransaction = { id: String(receivedTransaction.id), height }
+    }
 
-      const transaction = omitLocalTransactionFields(receivedTransaction)
+    if (isReceivedBefore || !isChatTransactionVisible(receivedTransaction)) {
+      return null
+    }
 
-      if (transaction.type === Transactions.SEND) {
-        return transaction
-      }
+    const transaction = omitLocalTransactionFields(receivedTransaction)
 
-      const isIncoming = isStringEqualCI(transaction.recipientId, accountAddress)
+    if (transaction.type === Transactions.SEND) {
+      return transaction
+    }
+
+    let publicKey
+    if (isStringEqualCI(transaction.recipientId, accountAddress)) {
       // The polling path accepts keys from the node just like the socket does, so it needs the
       // same binding check. Without it a compromised node could substitute its own key together
       // with a matching ciphertext here, and the message would decode as if a trusted contact
       // had sent it. The check is local, so this stays at zero extra requests.
-      const promise = isIncoming
-        ? cacheVerifiedPublicKey(transaction.senderId, transaction.senderPublicKey)
-          ? Promise.resolve(transaction.senderPublicKey)
-          : Promise.reject(
-              new Error(
-                `Public key does not derive the address it is claimed for: ${transaction.senderId}`
-              )
-            )
-        : queue.add(() => getPublicKey(transaction.recipientId))
-
-      return promise
-        .then((key) => {
-          if (key) return decodeChat(transaction, key)
-
-          logger.log(
-            'index.js',
-            'warn',
-            `Cannot decode tx ${transaction.id}: no public key for account ${transaction.recipientId}`
-          )
-          return null
+      if (!cacheVerifiedPublicKey(transaction.senderId, transaction.senderPublicKey)) {
+        logger.log('index.js', 'warn', 'Public key does not match the address of the sender', {
+          id: transaction.id
         })
-        .catch((err) => {
-          if (isAllNodesOfflineError(err)) {
-            postponeTransaction(transaction, index)
-            return null
-          }
+        return null
+      }
+      publicKey = transaction.senderPublicKey
+    } else {
+      // The message is encrypted with this key, so it exists. A refusal, an API error or a key of
+      // another account is a problem of the node, and the next one may answer correctly
+      try {
+        publicKey = await queue.add(() => getPublicKey(transaction.recipientId))
+      } catch {
+        return postpone(receivedTransaction)
+      }
+    }
 
-          logger.log('index.js', 'warn', 'Failed to parse chat message', {
-            id: transaction?.id,
-            err: err?.name || 'Error'
-          })
-          return null
-        })
-    })
+    try {
+      return decodeChat(transaction, publicKey)
+    } catch (err) {
+      logger.log('index.js', 'warn', 'Failed to parse chat message', {
+        id: transaction?.id,
+        err: err?.name || 'Error'
+      })
+      return null
+    }
+  }
 
-    return Promise.all(promises).then((decoded) => ({
-      count,
-      transactions: decoded.filter((v) => v),
-      nodeTimestamp,
-      fetchedCount,
-      verifiedIds: acceptedIds.filter((id) => id !== undefined),
-      highestTransaction,
-      hasPostponed
-    }))
-  })
+  const processed = await Promise.all(rawTransactions.map(processTransaction))
+
+  return {
+    transactions: processed.filter(Boolean),
+    rows: rows.filter(Boolean),
+    highestTransaction,
+    postponed
+  }
 }
 
 /**
@@ -1476,10 +1547,12 @@ export async function getChatRooms(address, params) {
     offset: 0
   }
 
-  const { count, chats } = await client.get(`/api/chatrooms/${encodeURIComponent(address)}`, {
+  const response = await client.get(`/api/chatrooms/${encodeURIComponent(address)}`, {
     ...defaultParams,
     ...params
   })
+  const chats = getResponseList(response, 'chats')
+  const { count } = response
   const fetchedCount = chats.length
 
   const messageBatches = await Promise.all(
@@ -1496,16 +1569,24 @@ export async function getChatRooms(address, params) {
         return []
       }
 
-      if (!(await verifyTransactionSignatureOrAbsent(chat.lastTransaction))) {
-        logger.error('adamant-api', 'Dropped chatroom message with invalid signature or ID', {
-          id: chat.lastTransaction?.id
-        })
-        return []
+      // Usually the preview has no signature. It is shown until the signed message replaces it,
+      // and so is a preview whose second signature cannot be checked at the moment
+      let isSignatureVerified =
+        chat.lastTransaction.signature !== undefined && chat.lastTransaction.signature !== null
+      if (isSignatureVerified) {
+        try {
+          if (!(await checkTransactionSignature(chat.lastTransaction))) {
+            logger.error('adamant-api', 'Dropped chatroom message with invalid signature or ID', {
+              id: chat.lastTransaction?.id
+            })
+            return []
+          }
+        } catch (error) {
+          if (!(error instanceof SecondPublicKeyUnavailableError)) throw error
+          isSignatureVerified = false
+        }
       }
 
-      const isSignatureVerified =
-        typeof chat.lastTransaction.signature === 'string' &&
-        chat.lastTransaction.signature.length > 0
       const lastTransaction = {
         ...omitLocalTransactionFields(chat.lastTransaction),
         isSignatureVerified
@@ -1563,149 +1644,197 @@ export async function getChatRooms(address, params) {
 }
 
 /**
- * AIP16: Get chat room messages.
+ * AIP16: Get chat room messages, newest first.
  *
  * @param {string} address1 Adamant address
  * @param {string} address2 Adamant address
- * @param {any} params
- * @returns {Promise}
+ * @param {object} [params]
+ * @param {number} [params.offset]
+ * @param {number} [params.limit]
+ * @param {boolean} recursive whether to go on until there are more than `limit` messages
+ * @param {{oldestTimestamp?: number}} [position] `oldestTimestamp` returned together with the
+ *   offset by the previous call
+ * @returns {Promise<{participants: Array, messages: Array, lastOffset: number,
+ *   oldestTimestamp?: number, isComplete: boolean, error?: Error}>} `isComplete` means that a node
+ *   has confirmed that there are no messages after `offset`. `error` means that the messages after
+ *   `lastOffset` could not be loaded or verified, and have to be requested again. The messages
+ *   received before it are returned anyway
+ * @throws if there is an error and no messages at all
  */
-export async function getChatRoomMessages(address1, address2, paramsArg, recursive = false) {
-  const defaultParams = {
-    includeDirectTransfers: 1,
-    orderBy: 'timestamp:desc',
-    limit: 25
-  }
-
-  const params = {
-    ...defaultParams,
-    ...paramsArg
-  }
-
-  let allDecodedMessages = []
-  let lastOffset = params.offset
-  const limit = params.limit
+export async function getChatRoomMessages(
+  address1,
+  address2,
+  params = {},
+  recursive = false,
+  { oldestTimestamp } = {}
+) {
+  const { offset: startOffset = 0, limit = 25, ...restParams } = params
+  const url = `/api/chatrooms/${encodeURIComponent(address1)}/${encodeURIComponent(address2)}`
   const seenIds = new Set()
-  let pagesLoaded = 0
+  const result = {
+    participants: undefined,
+    messages: [],
+    lastOffset: startOffset,
+    oldestTimestamp,
+    isComplete: false,
+    error: undefined
+  }
 
-  const loadMessages = async (offset) => {
-    const { participants, messages } = await client.get(
-      `/api/chatrooms/${encodeURIComponent(address1)}/${encodeURIComponent(address2)}`,
-      {
-        ...params,
-        offset,
-        limit
-      }
-    )
-    pagesLoaded++
-
-    if (!Array.isArray(messages) || messages.length === 0) {
-      return {
-        participants,
-        messages: allDecodedMessages,
-        lastOffset
-      }
-    }
-
-    lastOffset += messages.length
-    let addedUniqueIds = 0
-
-    const decodedBatches = await Promise.all(
-      messages.map(async (receivedMessage) => {
-        if (!receivedMessage || typeof receivedMessage !== 'object') {
-          return []
-        }
-
-        const message = omitLocalTransactionFields(receivedMessage)
-
-        if (message.id !== undefined) {
-          const idKey = String(message.id)
-          if (seenIds.has(idKey)) {
-            return []
-          }
-          seenIds.add(idKey)
-          addedUniqueIds++
-        }
-
-        if (!ALLOWED_CHAT_TX_TYPES.has(Number(message.type))) {
-          return []
-        }
-
-        if (!isChatTransactionVisible(message)) {
-          return []
-        }
-
-        if (
-          !isTransactionBetweenPair(message, address1, address2) ||
-          !(await verifyTransactionSignature(message))
-        ) {
-          logger.error(
-            'adamant-api',
-            'Dropped chatroom message with invalid signature, ID, or participants',
-            {
-              id: message.id
-            }
-          )
-          return []
-        }
-
-        message.isSignatureVerified = true
-
-        const isOutgoing = isStringEqualCI(message.senderId, address1)
-        const counterpartyId = isOutgoing ? message.recipientId : message.senderId
-        const publicKey = isOutgoing ? message.recipientPublicKey : message.senderPublicKey
-
-        if (publicKey && !isPublicKeyBoundToAddress(counterpartyId, publicKey)) {
-          logger.error(
-            'adamant-api',
-            'Dropped a message whose public key does not match its address',
-            {
-              counterpartyId,
-              messageId: message.id
-            }
-          )
-
-          return []
-        }
-
-        try {
-          if (message.type === 0) {
-            return [message]
-          }
-
-          return [decodeChat(message, publicKey)]
-        } catch (err) {
-          logger.log('index.js', 'warn', 'Failed to parse chat message', {
-            id: message?.id,
-            err: err?.name || 'Error'
-          })
-          return []
-        }
-      })
-    )
-    const decodedMessages = decodedBatches.flat()
-    allDecodedMessages = [...allDecodedMessages, ...decodedMessages]
-
-    if (recursive && pagesLoaded < MAX_CHATROOM_RECURSIVE_PAGES && addedUniqueIds > 0) {
-      const countMessages = allDecodedMessages.reduce((acc, curr) => {
-        if (curr.message && typeof curr.message === 'object' && curr.message.reactto_id) {
-          return acc
-        }
-
-        return acc + 1
-      }, 0) // reactions are excluded
-
-      if (countMessages <= limit) {
-        return loadMessages(lastOffset)
-      }
-    }
+  const fetchPage = async (offset) => {
+    const response = await client.get(url, {
+      includeDirectTransfers: 1,
+      orderBy: 'timestamp:desc',
+      ...restParams,
+      offset,
+      limit
+    })
+    const rawMessages = getResponseList(response, 'messages')
 
     return {
-      participants,
-      messages: allDecodedMessages,
-      lastOffset
+      ...(await processRoomMessages(rawMessages, address1, address2, (id) => seenIds.has(id))),
+      participants: response.participants,
+      fetchedCount: rawMessages.length,
+      limit
     }
   }
 
-  return loadMessages(lastOffset)
+  try {
+    await walkOffsetPages({
+      startOffset,
+      oldestTimestamp,
+      maxPages: MAX_CHATROOM_RECURSIVE_PAGES,
+      fetchPage,
+      isKnown: (id) => seenIds.has(id),
+      onPage: (page, { covered, isLast }) => {
+        result.participants = page.participants
+        result.messages.push(...page.messages)
+        if (page.hasUnverifiable) {
+          // The whole page has to be requested again, otherwise a message would be skipped for good
+          result.error = new SecondPublicKeyUnavailableError()
+          return { stop: true }
+        }
+
+        page.rows.forEach(({ id, timestamp }) => {
+          seenIds.add(id)
+          result.oldestTimestamp = Math.min(result.oldestTimestamp ?? Infinity, timestamp)
+        })
+        result.isComplete = isLast && covered <= startOffset
+        result.lastOffset = Math.max(result.lastOffset, covered)
+
+        // Reactions are not shown as separate messages
+        const visibleCount = result.messages.filter(
+          ({ message }) => !(message && typeof message === 'object' && message.reactto_id)
+        ).length
+        return { stop: !recursive || visibleCount > limit }
+      }
+    })
+  } catch (error) {
+    result.error = error
+  }
+
+  if (!result.error && !result.isComplete && result.lastOffset === startOffset) {
+    result.error = new Error('The node has not returned the next part of the chat history')
+  }
+  if (result.error && result.messages.length === 0) throw result.error
+
+  return result
+}
+
+/**
+ * Verifies and decodes a page of `/api/chatrooms/{address}/{address}`.
+ * @param {object[]} rawMessages
+ * @param {string} address1 address of this account
+ * @param {string} address2
+ * @param {(id: string) => boolean} isProcessed
+ * @returns {Promise<{messages: Array, rows: Array<{id: string, timestamp: number}>,
+ *   hasUnverifiable: boolean}>} `hasUnverifiable` means that the second signature of a message
+ *   could not be checked, because the public key could not be fetched
+ */
+async function processRoomMessages(rawMessages, address1, address2, isProcessed) {
+  const rows = new Array(rawMessages.length)
+  const pageIds = new Set()
+  let hasUnverifiable = false
+
+  const processed = await Promise.all(
+    rawMessages.map(async (receivedMessage, index) => {
+      if (!receivedMessage || typeof receivedMessage !== 'object') return null
+
+      const message = omitLocalTransactionFields(receivedMessage)
+
+      if (message.id !== undefined) {
+        const id = String(message.id)
+        if (pageIds.has(id)) return null
+
+        pageIds.add(id)
+        if (isProcessed(id)) {
+          rows[index] = getOffsetRow(message)
+          return null
+        }
+      }
+
+      if (!ALLOWED_CHAT_TX_TYPES.has(Number(message.type))) return null
+
+      if (!isChatTransactionVisible(message)) {
+        // Hidden messages are not verified. Their time is only used to compare pages
+        rows[index] = getOffsetRow(message)
+        return null
+      }
+
+      let isValid
+      try {
+        isValid =
+          isTransactionBetweenPair(message, address1, address2) &&
+          (await checkTransactionSignature(message))
+      } catch (error) {
+        if (!(error instanceof SecondPublicKeyUnavailableError)) throw error
+
+        hasUnverifiable = true
+        rows[index] = getOffsetRow(message)
+        return null
+      }
+
+      if (!isValid) {
+        logger.error(
+          'adamant-api',
+          'Dropped chatroom message with invalid signature, ID, or participants',
+          {
+            id: message.id
+          }
+        )
+        return null
+      }
+
+      rows[index] = getOffsetRow(message)
+      message.isSignatureVerified = true
+
+      const isOutgoing = isStringEqualCI(message.senderId, address1)
+      const counterpartyId = isOutgoing ? message.recipientId : message.senderId
+      const publicKey = isOutgoing ? message.recipientPublicKey : message.senderPublicKey
+
+      if (publicKey && !isPublicKeyBoundToAddress(counterpartyId, publicKey)) {
+        logger.error(
+          'adamant-api',
+          'Dropped a message whose public key does not match its address',
+          {
+            counterpartyId,
+            messageId: message.id
+          }
+        )
+
+        return null
+      }
+
+      try {
+        return message.type === Transactions.SEND ? message : decodeChat(message, publicKey)
+      } catch (err) {
+        logger.log('index.js', 'warn', 'Failed to parse chat message', {
+          id: message?.id,
+          err: err?.name || 'Error'
+        })
+        return null
+      }
+    })
+  )
+
+  return { messages: processed.filter(Boolean), rows: rows.filter(Boolean), hasUnverifiable }
 }

@@ -142,11 +142,24 @@ type GetTransactionsOptions = Pick<
   TransactionsApiGetTransactionsRequest,
   'minAmount' | 'toHeight' | 'fromHeight' | 'type' | 'orderBy' | 'offset'
 >
+
+/** Position of an authentic transaction in a list, see `walkOffsetPages()` */
+type TransactionRow = { id: string; timestamp: number }
+
+type VerifiedHistoryTransactions = Pick<GetTransactionsResponseDto, 'transactions'> & {
+  rows: TransactionRow[]
+  postponed: GetTransactionsResponseDto['transactions']
+  minHeight: number
+  maxHeight: number
+}
+
 export function getTransactions(
   options: GetTransactionsOptions
-): Promise<
-  GetTransactionsResponseDto & { fetchedCount: number; minHeight: number; maxHeight: number }
->
+): Promise<GetTransactionsResponseDto & VerifiedHistoryTransactions & { fetchedCount: number }>
+
+export function verifyPostponedTransactions(
+  transactions: GetTransactionsResponseDto['transactions']
+): Promise<VerifiedHistoryTransactions>
 
 export function getTransaction(
   id: string
@@ -157,15 +170,20 @@ export function getChats(
   offset?: number,
   orderBy?: 'asc' | 'desc',
   options?: { limit?: number; isProcessed?: (id: string) => boolean }
-): Promise<{
-  count: number
+): Promise<
+  ProcessedChatTransactions & { count: number; nodeTimestamp: number; fetchedCount: number }
+>
+
+export function retryPostponedChats(
+  transactions: ChatMessageTransaction[]
+): Promise<ProcessedChatTransactions>
+
+type ProcessedChatTransactions = {
   transactions: Array<DecodedChatMessageTransaction>
-  nodeTimestamp: number
-  fetchedCount: number
-  verifiedIds: string[]
+  rows: TransactionRow[]
   highestTransaction: { id: string; height: number } | null
-  hasPostponed: boolean
-}>
+  postponed: ChatMessageTransaction[]
+}
 
 export function confirmChatHeight(transaction: { id: string; height: number }): Promise<number>
 
@@ -248,6 +266,14 @@ type GetChatRoomMessagesParams = Pick<
 export function getChatRoomMessages(
   address1: string,
   address2: string,
-  params: GetChatRoomMessagesParams,
-  recursive: boolean = false
-): Promise<Array<ReturnType<typeof decodeChat>>>
+  params?: GetChatRoomMessagesParams,
+  recursive?: boolean,
+  position?: { oldestTimestamp?: number }
+): Promise<{
+  participants: unknown
+  messages: Array<ReturnType<typeof decodeChat>>
+  lastOffset: number
+  oldestTimestamp?: number
+  isComplete: boolean
+  error?: Error
+}>

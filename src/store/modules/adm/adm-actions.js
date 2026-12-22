@@ -1,6 +1,6 @@
 import * as admApi from '@/lib/adamant-api'
 import { createSessionGuard } from '@/lib/accountSession'
-import { walkOffsetPages } from '@/lib/walkOffsetPages'
+import { getOldestTimestamp, walkOffsetPages } from '@/lib/walkOffsetPages'
 import adm from '../../../lib/nodes/adm'
 
 const MAX_ADM_HISTORY_PAGES = 20
@@ -24,20 +24,52 @@ async function fetchHistoryPage(offset, session) {
   })
   if (!session.isActive()) return null
 
-  return {
-    ...response,
-    ids: response.transactions.map(({ id }) => String(id ?? '')).filter(Boolean),
-    limit: admApi.TX_CHUNK_SIZE
-  }
+  return { ...response, limit: admApi.TX_CHUNK_SIZE }
 }
 
-function commitHistoryPage(context, page) {
-  context.commit('transactions', {
-    transactions: page.transactions,
-    minHeight: page.minHeight,
-    maxHeight: page.maxHeight,
-    updateTimestamps: true
-  })
+function commitHistoryPage(context, { transactions, minHeight, maxHeight, postponed }) {
+  context.commit('transactions', { transactions, minHeight, maxHeight, updateTimestamps: true })
+  if (postponed.length > 0) context.commit('postponeTransactions', { postponed })
+}
+
+/**
+ * Checks the payments again whose second signature could not be checked before. Paging does not
+ * wait for them, and the pages they belong to are not requested again.
+ * @param {any} context Vuex action context
+ * @param {{isActive: () => boolean}} session
+ */
+async function retryPostponedTransactions(context, session) {
+  const checked = context.state.postponedTransactions || []
+  if (checked.length === 0) return
+
+  const { transactions, minHeight, maxHeight, postponed } =
+    await admApi.verifyPostponedTransactions(checked)
+  if (!session.isActive()) return
+
+  context.commit('transactions', { transactions, minHeight, maxHeight, updateTimestamps: true })
+  context.commit('postponeTransactions', { checked, postponed })
+}
+
+/**
+ * Time of the payments with the given IDs.
+ * @param {{transactions: object, postponedTransactions: object[]}} state
+ * @param {Iterable<string>} ids
+ * @returns {number[]}
+ */
+function getTimestamps(state, ids) {
+  const postponed = new Map(
+    (state.postponedTransactions || []).map((transaction) => [String(transaction.id), transaction])
+  )
+
+  return [...ids]
+    .map((id) => Number((state.transactions[id] ?? postponed.get(id))?.timestamp))
+    .filter(Number.isFinite)
+}
+
+/** Time of the oldest payment with one of the given IDs, `undefined` if there are none */
+function getMinTimestamp(state, ids) {
+  const timestamps = getTimestamps(state, ids)
+  return timestamps.length > 0 ? Math.min(...timestamps) : undefined
 }
 
 /**
@@ -53,22 +85,31 @@ function catchUpNewTransactions(context, session) {
   const unfinishedWalk = context.state.newTxCatchUp
   const targetIds = new Set(unfinishedWalk?.targetIds ?? Object.keys(context.state.syncedIds || {}))
   const collectedIds = new Set(unfinishedWalk?.collectedIds)
+  const newestTarget = Math.max(-Infinity, ...getTimestamps(context.state, targetIds))
+
+  // One known payment is not enough: payments made at the same time have no order of their own,
+  // so a new one may follow it
+  const reachesTarget = ({ rows }) =>
+    rows.some(({ id }) => targetIds.has(id)) &&
+    (newestTarget === -Infinity || getOldestTimestamp(rows) < newestTarget)
 
   return walkOffsetPages({
     startOffset: unfinishedWalk?.offset ?? 0,
+    oldestTimestamp: unfinishedWalk?.oldestTimestamp,
     maxPages: MAX_ADM_HISTORY_PAGES,
     isKnown: (id) => collectedIds.has(id),
     fetchPage: (offset) => fetchHistoryPage(offset, session),
     onPage: (page, { covered, isLast }) => {
       commitHistoryPage(context, page)
-      page.ids.forEach((id) => collectedIds.add(id))
+      page.rows.forEach(({ id }) => collectedIds.add(id))
 
       // The first load reads only the newest page, older ones are loaded on scroll
       const isFirstLoad = targetIds.size === 0
-      if (!isFirstLoad && !isLast && !page.ids.some((id) => targetIds.has(id))) {
+      if (!isFirstLoad && !isLast && !reachesTarget(page)) {
         context.commit('setNewTxCatchUp', {
           targetIds: [...targetIds],
           offset: covered,
+          oldestTimestamp: getMinTimestamp(context.state, collectedIds),
           collectedIds: [...collectedIds]
         })
         return
@@ -140,7 +181,10 @@ export default {
     context.commit('areRecentLoading', true)
 
     try {
-      await catchUpNewTransactions(context, session)
+      await Promise.all([
+        catchUpNewTransactions(context, session),
+        retryPostponedTransactions(context, session)
+      ])
     } finally {
       if (session.isActive()) {
         context.commit('areRecentLoading', false)
@@ -175,18 +219,22 @@ export default {
 
       await walkOffsetPages({
         startOffset,
+        oldestTimestamp: getMinTimestamp(context.state, Object.keys(context.state.syncedIds || {})),
         maxPages: MAX_ADM_OLDER_PAGES,
         isKnown: isSynced,
         fetchPage: (offset) => fetchHistoryPage(offset, session),
         onPage: (page, { covered, isLast }) => {
-          const hasOlderTransactions = page.ids.some((id) => !isSynced(id))
+          const hasOlderTransactions = page.rows.some(({ id }) => !isSynced(id))
 
           commitHistoryPage(context, page)
           context.commit('setOldOffset', covered)
-          context.commit('markSyncedIds', page.ids)
+          context.commit(
+            'markSyncedIds',
+            page.rows.map(({ id }) => id)
+          )
           if (isLast) context.commit('bottom', true)
 
-          return { stop: hasOlderTransactions || (page.ids.length === 0 && covered > startOffset) }
+          return { stop: hasOlderTransactions || (page.rows.length === 0 && covered > startOffset) }
         }
       })
     } finally {

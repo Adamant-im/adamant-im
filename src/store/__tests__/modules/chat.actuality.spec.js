@@ -88,7 +88,8 @@ describe('Store: chat actuality on slow connection', () => {
     vi.mocked(getChats).mockResolvedValue({
       transactions: [],
       fetchedCount: 0,
-      verifiedIds: [],
+      rows: [],
+      postponed: [],
       highestTransaction: null,
       nodeTimestamp
     })

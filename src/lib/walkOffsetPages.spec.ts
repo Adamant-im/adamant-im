@@ -3,6 +3,8 @@ import { walkOffsetPages } from './walkOffsetPages'
 
 const LIMIT = 25
 
+const toRow = (row: number) => ({ id: String(row), timestamp: -row })
+
 /** Rows are numbered from the newest one, `-1` stands for a row that failed verification */
 function createWalk(
   rows: number[],
@@ -15,7 +17,7 @@ function createWalk(
     const page = rows.slice(lag(offsets.length)).slice(offset, offset + LIMIT)
     offsets.push(offset)
     return {
-      ids: page.filter((row) => row >= 0).map(String),
+      rows: page.filter((row) => row >= 0).map(toRow),
       fetchedCount: page.length,
       limit: LIMIT
     }
@@ -23,10 +25,11 @@ function createWalk(
   const run = (maxPages = 20) =>
     walkOffsetPages({
       startOffset,
+      oldestTimestamp: known.size > 0 ? Math.max(...[...known].map(Number)) * -1 : undefined,
       maxPages,
       isKnown: (id) => known.has(id),
       fetchPage,
-      onPage: ({ ids }) => ids.forEach((id) => known.add(id))
+      onPage: ({ rows }) => rows.forEach(({ id }) => known.add(id))
     })
   const missing = () => rows.filter((row) => row >= 0 && !known.has(String(row)))
 
@@ -50,28 +53,56 @@ describe('walkOffsetPages', () => {
     expect(walk.missing()).toEqual([])
   })
 
-  it('skips nothing if rows with the same time change places between requests', async () => {
-    const known = new Set<string>()
-    let requests = 0
+  it.each([0, 1, 5, 9])(
+    'skips nothing if rows with the same time change places and some nodes lag by %i rows',
+    async (rowsBehind) => {
+      // Groups of one to seven payments made at the same time cross every page border
+      const list = range(130).map((row) => ({ id: String(row), timestamp: -Math.floor(row / 7) }))
+      const known = new Set<string>()
+      let requests = 0
 
-    await walkOffsetPages({
-      maxPages: 20,
-      isKnown: (id) => known.has(id),
-      fetchPage: async (offset) => {
-        const rows = range(100)
-        // Every page border falls inside a group of four rows that has no order of its own
-        if (requests % 2) {
-          for (let i = 18; i < 98; i += 20) rows.splice(i, 4, ...rows.slice(i, i + 4).reverse())
-          for (let i = 23; i < 96; i += 25) rows.splice(i, 4, ...rows.slice(i, i + 4).reverse())
-        }
-        requests += 1
-        const page = rows.slice(offset, offset + LIMIT)
-        return { ids: page.map(String), fetchedCount: page.length, limit: LIMIT }
-      },
-      onPage: ({ ids }) => ids.forEach((id) => known.add(id))
+      const isComplete = await walkOffsetPages({
+        maxPages: 40,
+        isKnown: (id) => known.has(id),
+        fetchPage: async (offset) => {
+          const isOther = requests % 2 === 1
+          requests += 1
+          const rows = list
+            .slice(isOther ? rowsBehind : 0)
+            .sort(
+              (left, right) =>
+                right.timestamp - left.timestamp ||
+                (isOther ? Number(right.id) - Number(left.id) : Number(left.id) - Number(right.id))
+            )
+            .slice(offset, offset + LIMIT)
+          return { rows, fetchedCount: rows.length, limit: LIMIT }
+        },
+        onPage: ({ rows }) => rows.forEach(({ id }) => known.add(id))
+      })
+
+      expect(isComplete).toBe(true)
+      expect(known.size).toBe(130)
+    }
+  )
+
+  it('gets through more rows with the same time than a page can hold', async () => {
+    const known = new Set<string>()
+    const fetchPage = vi.fn(async (offset: number) => {
+      const rows = range(90)
+        .map((row) => ({ id: String(row), timestamp: 1 }))
+        .slice(offset, offset + LIMIT)
+      return { rows, fetchedCount: rows.length, limit: LIMIT }
     })
 
-    expect(known.size).toBe(100)
+    const isComplete = await walkOffsetPages({
+      maxPages: 40,
+      isKnown: (id) => known.has(id),
+      fetchPage,
+      onPage: ({ rows }) => rows.forEach(({ id }) => known.add(id))
+    })
+
+    expect(isComplete).toBe(true)
+    expect(known.size).toBe(90)
   })
 
   it.each([5, 30, 100])('finds the known rows if the offset is too far by %i', async (excess) => {
@@ -91,7 +122,7 @@ describe('walkOffsetPages', () => {
 
   it('stops asking a node that ignores the offset', async () => {
     const fetchPage = vi.fn(async () => ({
-      ids: range(LIMIT).map(String),
+      rows: range(LIMIT).map(toRow),
       fetchedCount: LIMIT,
       limit: LIMIT
     }))
@@ -101,7 +132,7 @@ describe('walkOffsetPages', () => {
       maxPages: 50,
       isKnown: (id) => known.has(id),
       fetchPage,
-      onPage: ({ ids }) => ids.forEach((id) => known.add(id))
+      onPage: ({ rows }) => rows.forEach(({ id }) => known.add(id))
     })
 
     expect(isComplete).toBe(false)

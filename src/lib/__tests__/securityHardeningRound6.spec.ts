@@ -515,10 +515,6 @@ describe('PR #1064 Round 6 security and reliability regressions', () => {
           participants: [],
           messages: [realRoomMsg]
         })
-        .mockResolvedValueOnce({
-          participants: [],
-          messages: []
-        })
 
       const store = createTestChatStore(bob.address)
 

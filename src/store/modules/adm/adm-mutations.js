@@ -105,6 +105,22 @@ export default {
   },
 
   /**
+   * Remembers payments whose second signature could not be checked, because the public key could
+   * not be fetched.
+   * @param {object} state current state
+   * @param {{checked?: object[], postponed: object[]}} payload `checked` are the previously
+   *   postponed payments that have been checked again
+   */
+  postponeTransactions(state, { checked = [], postponed }) {
+    const transactions = new Map(
+      (state.postponedTransactions || []).map((transaction) => [transaction.id, transaction])
+    )
+    checked.forEach(({ id }) => transactions.delete(id))
+    postponed.forEach((transaction) => transactions.set(transaction.id, transaction))
+    state.postponedTransactions = [...transactions.values()]
+  },
+
+  /**
    * Sets a flag that indicates whether older transactions are being retrieved at the moment.
    * @param {{areTransactionsLoading: boolean}} state module state
    * @param {boolean} value flag value

@@ -86,6 +86,65 @@ function payment(index: number) {
 const payments = (newest: number, oldest = 1) =>
   Array.from({ length: newest - oldest + 1 }, (_, i) => payment(newest - i))
 
+const signedTransfer = (
+  index: number,
+  secondKeypair?: typeof alice.keypair,
+  tx = {}
+): Record<string, any> => ({
+  ...sign(
+    {
+      type: Transactions.SEND,
+      amount: 100_000_000 + index,
+      timestamp: 1_000 + index,
+      recipientId: bob.address,
+      asset: {},
+      ...tx
+    },
+    secondKeypair
+  ),
+  height: index
+})
+const secondKeyRegistration = sign({
+  type: Transactions.SIGNATURE,
+  amount: 0,
+  timestamp: 1,
+  asset: { signature: { publicKey: aliceSecond.publicKeyHex } }
+})
+
+type Account = typeof alice
+function encryptedMessage(sender: Account, recipient: Account, text: string, index: number) {
+  const { message, nonce } = adamant.encodeMessage(
+    text,
+    recipient.publicKeyHex,
+    sender.keypair.privateKey
+  ) as any
+  const transaction: Record<string, any> = {
+    type: Transactions.CHAT_MESSAGE,
+    amount: 0,
+    timestamp: 1_000 + index,
+    senderId: sender.address,
+    senderPublicKey: sender.publicKeyHex,
+    recipientId: recipient.address,
+    asset: { chat: { message, own_message: nonce, type: 1 } }
+  }
+  transaction.signature = adamant.transactionSign(transaction, sender.keypair)
+  transaction.id = adamant.getTransactionId(transaction)
+  return transaction
+}
+
+/** Answers requests for the second public key of Alice. They fail until it becomes available */
+function createSecondKeyAnswer() {
+  const secondKey = {
+    isAvailable: false,
+    answer: ({ params }: Request) => {
+      if (params['and:type'] !== Transactions.SIGNATURE) return undefined
+      if (!secondKey.isAvailable) throw new Error('Request timed out')
+      return { success: true, transactions: [secondKeyRegistration] }
+    }
+  }
+  return secondKey
+}
+
 type Request = { url: string; params: Record<string, any>; index: number }
 
 /** A network with one list of transactions. `answer` replaces the response of a request */
@@ -93,6 +152,8 @@ function createNetwork(initialRows: Record<string, any>[]) {
   const network = {
     rows: initialRows,
     requests: [] as Request[],
+    /** In which order the node returns rows with the same timestamp */
+    order: (_request: Request): 'direct' | 'reversed' => 'direct',
     /** Number of the newest rows that the node answering this request does not have yet */
     lag: (_request: Request) => 0,
     answer: (_request: Request): any => undefined
@@ -106,11 +167,14 @@ function createNetwork(initialRows: Record<string, any>[]) {
     if (answer) return answer
 
     const { fromHeight = 0, offset = 0, limit = 100 } = params
+    const direction = network.order(request) === 'direct' ? 1 : -1
     const rows = network.rows
       .slice(network.lag(request))
       .filter(({ height }) => height > fromHeight)
+      .sort((a, b) => b.timestamp - a.timestamp || (b.height - a.height) * direction)
       .slice(offset, offset + limit)
-    return { success: true, transactions: rows, nodeTimestamp: 5_000 }
+    const field = url.startsWith('/api/chatrooms/') ? 'messages' : 'transactions'
+    return { success: true, [field]: rows, nodeTimestamp: 5_000 }
   })
 
   return network
@@ -224,6 +288,49 @@ describe('ADM payment history', () => {
     expect(context.state.newTxCatchUp).toBeNull()
   })
 
+  it.each([1, 5, 8])(
+    'loads all payments if some nodes are %i payments behind and order equal times differently',
+    async (lag) => {
+      const rows = (newest: number) =>
+        Array.from({ length: newest }, (_, i) => newest - i).map((index) =>
+          signedTransfer(index, undefined, { timestamp: 1_000 + Math.ceil(index / 4) })
+        )
+      const network = createNetwork(rows(75))
+      network.lag = ({ index }) => (index % 2 ? lag : 0)
+      network.order = ({ index }) => (index % 2 ? 'reversed' : 'direct')
+      const context = createContext()
+
+      await admActions.getNewTransactions(context)
+      await admActions.getOldTransactions(context)
+      network.rows = rows(110)
+      await admActions.getNewTransactions(context)
+      await scrollToBottom(context)
+      network.lag = () => 0
+      await admActions.getNewTransactions(context)
+
+      expect(loadedIds(context)).toEqual(idsOf(rows(110)))
+    }
+  )
+
+  it('shows a payment after its second public key becomes available', async () => {
+    const secondKey = createSecondKeyAnswer()
+    const secondSigned = signedTransfer(31, aliceSecond.keypair)
+    const forged = signedTransfer(32, bob.keypair)
+    const network = createNetwork([...payments(70, 33), forged, secondSigned, ...payments(30)])
+    network.answer = secondKey.answer
+    const context = createContext()
+
+    await admActions.getNewTransactions(context)
+    await scrollToBottom(context)
+    // The other payments do not wait for it
+    expect(loadedIds(context)).toEqual(idsOf([...payments(70, 33), ...payments(30)]))
+
+    secondKey.isAvailable = true
+    await admActions.getNewTransactions(context)
+    expect(loadedIds(context)).toEqual(idsOf([...payments(70, 33), secondSigned, ...payments(30)]))
+    expect(context.state.postponedTransactions).toEqual([])
+  })
+
   it('does not take an error on scroll for the end of the history', async () => {
     const network = createNetwork(payments(40))
     const context = createContext()
@@ -238,27 +345,29 @@ describe('ADM payment history', () => {
   })
 })
 
-describe('Chat polling', () => {
-  function createChatStore(restored?: Partial<ReturnType<typeof chatModule.state>>) {
-    const store = createStore<any>({
-      state: { address: bob.address, isOnline: true, options: { useSocketConnection: true } },
-      modules: {
-        chat: chatModule as any,
-        botCommands: { namespaced: true, actions: { reInitCommands() {} } }
-      }
-    })
-    store.commit('chat/setFulfilled', true)
-    Object.assign(store.state.chat, restored)
-    return store
-  }
+function createChatStore(restored?: Partial<ReturnType<typeof chatModule.state>>) {
+  const store = createStore<any>({
+    state: { address: bob.address, isOnline: true, options: { useSocketConnection: true } },
+    modules: {
+      chat: chatModule as any,
+      nodes: { namespaced: true, getters: { adm: () => [] } },
+      botCommands: { namespaced: true, actions: { reInitCommands() {} } }
+    }
+  })
+  store.commit('chat/setFulfilled', true)
+  Object.assign(store.state.chat, restored)
+  return store
+}
 
-  const receivedHeights = (store: ReturnType<typeof createChatStore>) =>
-    store.getters['chat/messages'](alice.address).map(({ height }: any) => height)
-  const range = (from: number, to: number) =>
-    Array.from({ length: to - from + 1 }, (_, i) => from + i)
+const receivedHeights = (store: ReturnType<typeof createChatStore>) =>
+  store.getters['chat/messages'](alice.address).map(({ height }: any) => height)
+const range = (from: number, to: number) =>
+  Array.from({ length: to - from + 1 }, (_, i) => from + i)
 
-  /** Chats saved by the previous session and restored after a login with a password */
-  const restoredChats = (rows: Record<string, any>[]) => ({
+/** State saved by the previous session and restored after a login with a password */
+const restoredState = (rows: Record<string, any>[]): any => ({
+  syncedTimestamp: getRealTimestamp(Math.max(...rows.map(({ timestamp }) => timestamp))),
+  chats: {
     [alice.address]: {
       messages: rows.map(({ id, timestamp, height }) => ({
         id,
@@ -274,8 +383,10 @@ describe('Chat polling', () => {
       offset: 0,
       page: 0
     }
-  })
+  }
+})
 
+describe('Chat polling', () => {
   it('reads one page of a long history after a login with a passphrase', async () => {
     const network = createNetwork(payments(230))
     confirmHeights()
@@ -301,7 +412,7 @@ describe('Chat polling', () => {
       const network = createNetwork(payments(230))
       const store = createChatStore({
         lastMessageHeight,
-        chats: restoredChats(payments(100, 90)) as any
+        ...restoredState(payments(100, 90))
       })
       const verify = vi.spyOn(adamant, 'verifyTransaction')
 
@@ -328,7 +439,7 @@ describe('Chat polling', () => {
     createNetwork(payments(60))
     const store = createChatStore({
       lastMessageHeight: 0,
-      chats: restoredChats(payments(57, 55)) as any
+      ...restoredState(payments(57, 40))
     })
 
     await store.dispatch('chat/getNewMessages')
@@ -337,12 +448,36 @@ describe('Chat polling', () => {
     expect(store.getters['chat/numOfNewMessages'](alice.address)).toBe(3)
   })
 
+  it.each([0, 57])(
+    'marks offline messages as unread once when previews are loaded first, saved height %i',
+    async (lastMessageHeight) => {
+      const network = createNetwork(payments(60))
+      network.answer = ({ url }) =>
+        url.startsWith('/api/chatrooms/')
+          ? {
+              success: true,
+              count: 1,
+              chats: [{ lastTransaction: { ...payment(60), signature: undefined } }]
+            }
+          : undefined
+      const store = createChatStore({
+        lastMessageHeight,
+        ...restoredState(payments(57, 40))
+      })
+
+      await store.dispatch('chat/loadChats')
+      await store.dispatch('chat/getNewMessages')
+
+      expect(store.getters['chat/numOfNewMessages'](alice.address)).toBe(3)
+    }
+  )
+
   it('shows the received pages and continues after an error on the next page', async () => {
     const network = createNetwork(payments(350))
     confirmHeights()
     const store = createChatStore({
       lastMessageHeight: 100,
-      chats: restoredChats(payments(100)) as any
+      ...restoredState(payments(100))
     })
     network.answer = ({ index }) => (index === 1 ? { success: false, error: 'Error' } : undefined)
 
@@ -368,7 +503,7 @@ describe('Chat polling', () => {
     )
     const store = createChatStore({
       lastMessageHeight: 100,
-      chats: restoredChats(payments(100)) as any
+      ...restoredState(payments(100))
     })
 
     const poll = store.dispatch('chat/getNewMessages')
@@ -389,45 +524,195 @@ describe('Chat polling', () => {
   })
 
   it('receives a message again when its second public key becomes available', async () => {
-    const registration = sign({
-      type: Transactions.SIGNATURE,
-      amount: 0,
-      timestamp: 1,
-      asset: { signature: { publicKey: aliceSecond.publicKeyHex } }
-    })
-    const secondSigned = {
-      ...sign(
-        {
-          type: Transactions.SEND,
-          amount: 100_000_000,
-          timestamp: 1_101,
-          recipientId: bob.address,
-          asset: {}
-        },
-        aliceSecond.keypair
-      ),
+    const secondKey = createSecondKeyAnswer()
+    const secondSigned = signedTransfer(101, aliceSecond.keypair)
+    const forged = signedTransfer(99, bob.keypair)
+    const network = createNetwork([payment(102), secondSigned, payment(100), forged])
+    network.answer = secondKey.answer
+    confirmHeights()
+    const store = createChatStore({ lastMessageHeight: 98, ...restoredState([payment(98)]) })
+
+    await store.dispatch('chat/getNewMessages')
+    expect(receivedHeights(store)).toEqual([98, 100, 102])
+    expect(store.state.chat.lastMessageHeight).toBe(98)
+    expect(store.state.chat.syncedTimestamp).toBe(getRealTimestamp(1_098))
+
+    secondKey.isAvailable = true
+    await store.dispatch('chat/getNewMessages')
+    expect(receivedHeights(store)).toEqual([98, 100, 101, 102])
+    expect(store.state.chat.lastMessageHeight).toBe(102)
+    expect(store.state.chat.syncedTimestamp).toBe(getRealTimestamp(1_102))
+    expect(store.getters['chat/numOfNewMessages'](alice.address)).toBe(3)
+  })
+
+  it.each([
+    ['an error in a normal response', () => ({ success: false, error: 'Internal error' })],
+    ['a failed request', () => Promise.reject(new Error('Request timed out'))],
+    ['a key of another account', () => ({ success: true, publicKey: aliceSecond.publicKeyHex })]
+  ])('does not lose an outgoing message if the key request returns %s', async (_name, failure) => {
+    const outgoing = {
+      ...encryptedMessage(bob, alice, 'sent from another device', 101),
       height: 101
     }
-    const network = createNetwork([payment(102), secondSigned, payment(100)])
-    confirmHeights()
-    let isRegistrationAvailable = false
+    const network = createNetwork([payment(102), outgoing])
+    let isKeyAvailable = false
     network.answer = ({ url }) => {
-      if (url !== '/api/transactions') return undefined
-      if (!isRegistrationAvailable) throw new Error('Request timed out')
-      return { success: true, transactions: [registration] }
+      if (url !== '/api/accounts/getPublicKey') return undefined
+      return isKeyAvailable ? { success: true, publicKey: alice.publicKeyHex } : failure()
     }
-    const store = createChatStore({
-      lastMessageHeight: 100,
-      chats: restoredChats([payment(100)]) as any
-    })
+    confirmHeights()
+    const store = createChatStore({ lastMessageHeight: 100, ...restoredState([payment(100)]) })
 
     await store.dispatch('chat/getNewMessages')
     expect(receivedHeights(store)).toEqual([100, 102])
     expect(store.state.chat.lastMessageHeight).toBe(100)
 
-    isRegistrationAvailable = true
+    isKeyAvailable = true
     await store.dispatch('chat/getNewMessages')
-    expect(receivedHeights(store)).toEqual([100, 101, 102])
+    const messages = store.getters['chat/messages'](alice.address)
+    expect(messages.map(({ height }: any) => height)).toEqual([100, 101, 102])
+    expect(messages[1].message).toBe('sent from another device')
     expect(store.state.chat.lastMessageHeight).toBe(102)
   })
+
+  it('receives messages past the limit of one poll while the second public key is unavailable', async () => {
+    const secondKey = createSecondKeyAnswer()
+    const network = createNetwork([
+      ...payments(1_050, 1_041),
+      signedTransfer(1_040, aliceSecond.keypair),
+      ...payments(1_039)
+    ])
+    network.answer = secondKey.answer
+    const store = createChatStore({ lastMessageHeight: 1, ...restoredState([payment(1)]) })
+
+    for (let poll = 0; poll < 3; poll += 1) await store.dispatch('chat/getNewMessages')
+    expect(receivedHeights(store)).toHaveLength(1_049)
+    expect(receivedHeights(store)).not.toContain(1_040)
+
+    secondKey.isAvailable = true
+    await store.dispatch('chat/getNewMessages')
+    expect(receivedHeights(store)).toHaveLength(1_050)
+  }, 30_000)
+
+  it('keeps a chat in the list if the second signature of its last message cannot be checked', async () => {
+    const secondKey = createSecondKeyAnswer()
+    const secondSigned = signedTransfer(7, aliceSecond.keypair)
+    const network = createNetwork([secondSigned])
+    network.answer = (request) =>
+      request.url === `/api/chatrooms/${bob.address}`
+        ? { success: true, count: 1, chats: [{ lastTransaction: secondSigned }] }
+        : secondKey.answer(request)
+    const store = createChatStore({ isFulfilled: false })
+
+    await store.dispatch('chat/loadChats')
+    const preview = store.getters['chat/messages'](alice.address)[0]
+    // Not a payment until it is verified
+    expect(preview).toMatchObject({ id: secondSigned.id, isSignatureVerified: false, amount: 0 })
+
+    secondKey.isAvailable = true
+    await store.dispatch('chat/getNewMessages')
+    const messages = store.getters['chat/messages'](alice.address)
+    expect(messages).toHaveLength(1)
+    expect(messages[0]).toMatchObject({ type: 'ADM', amount: secondSigned.amount })
+  })
+
+  it('loads the chat list again after an error in a normal response', async () => {
+    vi.useFakeTimers()
+    const network = createNetwork([])
+    network.answer = ({ index }) =>
+      index === 0
+        ? { success: false, error: 'Internal error' }
+        : { success: true, count: 1, chats: [{ lastTransaction: payment(5) }] }
+    const store = createChatStore({ isFulfilled: false })
+
+    await store.dispatch('chat/loadChats')
+    expect(store.state.chat.isFulfilled).toBe(false)
+
+    await vi.advanceTimersByTimeAsync(5_000)
+    expect(store.state.chat.isFulfilled).toBe(true)
+    expect(receivedHeights(store)).toEqual([5])
+  })
+})
+
+describe('Chat history', () => {
+  /** Opens the chat and scrolls to its start. Failed requests are repeated like in Chat.vue */
+  async function openChat(store: ReturnType<typeof createChatStore>, maxErrors = 0) {
+    let errors = 0
+    for (let i = 0; i < 20; i += 1) {
+      if (store.getters['chat/chatOffset'](alice.address) === -1) return
+      try {
+        await store.dispatch('chat/getChatRoomMessages', { contactId: alice.address })
+      } catch (error) {
+        errors += 1
+        if (errors > maxErrors) throw error
+      }
+    }
+  }
+  const createStoreWithChat = () => {
+    const store = createChatStore()
+    store.commit('chat/createEmptyChat', alice.address)
+    return store
+  }
+
+  it.each([
+    ['an error in a normal response', () => ({ success: false, error: 'Internal error' })],
+    ['a response without messages', () => ({ success: true })],
+    ['a failed request', () => Promise.reject(new Error('Request timed out'))]
+  ])('does not take %s for the start of the chat', async (_name, failure) => {
+    const network = createNetwork(payments(70))
+    let failingRequest = 0
+    network.answer = ({ index }) => (index === failingRequest ? failure() : undefined)
+    const store = createStoreWithChat()
+
+    await expect(openChat(store)).rejects.toThrow()
+    expect(store.getters['chat/chatOffset'](alice.address)).toBe(0)
+
+    // The next request succeeds, and the one after it fails: received messages are kept
+    failingRequest = 2
+    await expect(openChat(store)).rejects.toThrow()
+    expect(receivedHeights(store)).toEqual(range(46, 70))
+
+    failingRequest = -1
+    await openChat(store)
+    expect(receivedHeights(store)).toEqual(range(1, 70))
+  })
+
+  it('requests a message again if its second signature could not be checked', async () => {
+    const secondKey = createSecondKeyAnswer()
+    const network = createNetwork([
+      signedTransfer(4, bob.keypair),
+      payment(3),
+      signedTransfer(2, aliceSecond.keypair),
+      payment(1)
+    ])
+    network.answer = secondKey.answer
+    const store = createStoreWithChat()
+
+    await expect(openChat(store)).rejects.toThrow()
+    expect(receivedHeights(store)).toEqual([1, 3])
+    expect(store.getters['chat/chatOffset'](alice.address)).toBe(0)
+
+    secondKey.isAvailable = true
+    await openChat(store)
+    // The one with a wrong second signature is dropped
+    expect(receivedHeights(store).sort()).toEqual([1, 2, 3])
+    expect(store.getters['chat/chatOffset'](alice.address)).toBe(-1)
+  })
+
+  it.each([1, 5, 8])(
+    'loads the whole chat if some nodes are %i messages behind and order equal times differently',
+    async (lag) => {
+      const rows = Array.from({ length: 90 }, (_, i) => 90 - i).map((index) =>
+        signedTransfer(index, undefined, { timestamp: 1_000 + Math.ceil(index / 3) })
+      )
+      const network = createNetwork(rows)
+      network.lag = ({ index }) => (index % 2 ? lag : 0)
+      network.order = ({ index }) => (index % 2 ? 'reversed' : 'direct')
+      const store = createStoreWithChat()
+
+      await openChat(store)
+
+      expect(receivedHeights(store).sort((a: number, b: number) => a - b)).toEqual(range(1, 90))
+    }
+  )
 })

@@ -1,3 +1,4 @@
+import { toRaw } from 'vue'
 import { getPublicKey } from '@/lib/adamant-api'
 import validateAddress from '@/lib/validateAddress'
 import * as admApi from '@/lib/adamant-api'
@@ -39,6 +40,7 @@ import { createSessionGuard, SessionChangedError } from '@/lib/accountSession'
 import { logger } from '@/utils/devTools/logger'
 import { isVirtualChat } from '@/lib/chat/meta/utils'
 import { ChatSync } from '@/lib/chat/chatSync'
+import { OFFSET_OVERLAP } from '@/lib/walkOffsetPages'
 
 export let interval
 /**
@@ -63,6 +65,7 @@ const SOCKET_DISABLED_TIMEOUT = 3000
  *     [senderId: string]: Chat
  *   },
  *   lastMessageHeight: number,
+ *   syncedTimestamp: number,
  *   isFulfilled: boolean,
  *   isInitialChatListEmpty: boolean
  * }
@@ -73,6 +76,7 @@ const SOCKET_DISABLED_TIMEOUT = 3000
  *   readOnly?: boolean, // for Welcome to ADAMANT & ADAMANT Tokens chats
  *   offset: number, // for loading chat history,
  *   page: number, // for loading chat history,
+ *   historyTimestamp?: number, // time of the oldest message of the loaded history
  *   scrollPosition: number // current scroll position of AChat component
  * }
  *
@@ -80,6 +84,9 @@ const SOCKET_DISABLED_TIMEOUT = 3000
 const state = () => ({
   chats: {},
   lastMessageHeight: 0, // `height` value of the last message
+  // all messages up to this time have been received. It is saved apart from the messages, because
+  // the saved messages may come from an unfinished poll
+  syncedTimestamp: 0,
   isFulfilled: false, // false - getChats did not start or in progress, true - getChats finished
   offset: 0, // for loading chat list with pagination. -1 if all of chats loaded
   // true when the first chat list page had no rooms: until a message height is known, everything
@@ -422,6 +429,19 @@ function isCryptoTransferMessage(message) {
   )
 }
 
+/**
+ * Whether a message counts as unread even if it is not marked so explicitly.
+ * @param {{lastMessageHeight: number}} state
+ * @param {{height?: number}} message
+ * @returns {boolean}
+ */
+function isNewByHeight(state, { height }) {
+  return (
+    height === undefined || // legacy unconfirmed socket transaction
+    (height > state.lastMessageHeight && state.lastMessageHeight > 0)
+  )
+}
+
 const mutations = {
   /**
    * @param {number} height
@@ -430,11 +450,16 @@ const mutations = {
     state.lastMessageHeight = height
   },
 
-  setChatOffset(state, { contactId, offset }) {
+  setSyncedTimestamp(state, timestamp) {
+    state.syncedTimestamp = timestamp
+  },
+
+  setChatOffset(state, { contactId, offset, historyTimestamp }) {
     const chat = state.chats[contactId]
 
     if (chat) {
       chat.offset = offset
+      if (historyTimestamp !== undefined) chat.historyTimestamp = historyTimestamp
     }
   },
 
@@ -494,12 +519,14 @@ const mutations = {
    * @param {string} userId Your address
    */
   pushMessage(state, { message, userId, unshift = false, markAsUnread = false }) {
-    const partnerId = isStringEqualCI(message.senderId, userId)
-      ? message.recipientId
-      : message.senderId
+    // do not notify yourself when send message from other device
+    const isIncoming = !isStringEqualCI(message.senderId, userId)
+    const partnerId = isIncoming ? message.senderId : message.recipientId
 
     // Match native ADM transfers by ID across chats: a changed sender/recipient must be reported
     // against the original record, not inserted into a second chat as an unrelated transfer.
+    // `isCounted` tells that the replaced preview has been marked as unread already.
+    let isCounted = false
     let existingAdmTransfer
     let existingAdmTransferChat
     let existingAdmTransferIndex = -1
@@ -530,6 +557,7 @@ const mutations = {
         message.isSignatureVerified !== false
       ) {
         existingAdmTransferChat.messages.splice(existingAdmTransferIndex, 1)
+        isCounted = isNewByHeight(state, existingAdmTransfer)
       } else {
         const hasMismatch =
           message.type !== Cryptos.ADM ||
@@ -562,6 +590,9 @@ const mutations = {
       if (localMessage.isSignatureVerified === false && message.isSignatureVerified !== false) {
         // Replace unverified chatroom preview with the full signature-verified message
         chat.messages[localMessageIndex] = message
+        if (markAsUnread && isIncoming && !isNewByHeight(state, localMessage)) {
+          chat.numOfNewMessages += 1
+        }
         return
       }
       if (message.isSignatureVerified === false && localMessage.isSignatureVerified !== false) {
@@ -598,12 +629,7 @@ const mutations = {
 
     // Live socket and polling paths mark messages explicitly. Loaded history still falls back to
     // the persisted height so a first login or cleared local storage does not mark history unread.
-    if (
-      (markAsUnread ||
-        message.height === undefined || // legacy unconfirmed socket transaction
-        (message.height > state.lastMessageHeight && state.lastMessageHeight > 0)) &&
-      !isStringEqualCI(userId, message.senderId) // do not notify yourself when send message from other device
-    ) {
+    if ((markAsUnread || isNewByHeight(state, message)) && isIncoming && !isCounted) {
       chat.numOfNewMessages += 1
     }
   },
@@ -730,12 +756,15 @@ const mutations = {
 
       const hasSignedPartnerMatch = partnerIds.some((id) => isStringEqualCI(id, partnerId))
       const beforeLength = chat.messages.length
-      chat.messages = chat.messages.filter((msg) => {
+      // Filtering the reactive array would store reactive wrappers of the messages in the state,
+      // and such a state cannot be cloned for IndexedDB
+      const messages = toRaw(chat.messages).filter((msg) => {
         if (msg?.isSignatureVerified !== false) return true
         if (contactId || hasSignedPartnerMatch) return false
         if (msg?.id !== undefined && confirmedMessageIds.has(String(msg.id))) return false
         return true
       })
+      if (messages.length !== beforeLength) chat.messages = messages
 
       if (
         beforeLength > 0 &&
@@ -847,6 +876,7 @@ const mutations = {
     state.pendingMessages = {}
     state.chats = {}
     state.lastMessageHeight = 0
+    state.syncedTimestamp = 0
     state.isFulfilled = false
     state.offset = 0
     state.isInitialChatListEmpty = false
@@ -1195,13 +1225,15 @@ const actions = {
 
         if (getters.isNoNodesDialogAllowed(err)) {
           commit('setNoActiveNodesDialog', { value: true })
-          loadChatsRetryTimer = setTimeout(() => {
-            loadChatsRetryTimer = null
-            if (session.isActive()) {
-              dispatch('loadChats')
-            }
-          }, 5000) // retry in 5 seconds
         }
+
+        // Polling does not start without the chat list
+        loadChatsRetryTimer = setTimeout(() => {
+          loadChatsRetryTimer = null
+          if (session.isActive()) {
+            dispatch('loadChats')
+          }
+        }, 5000) // retry in 5 seconds
       })
   },
 
@@ -1213,19 +1245,18 @@ const actions = {
     }
 
     const session = createSessionGuard()
+    // The next page may come from a node that does not have the newest chats yet
+    const requestOffset = Math.max(0, offset - OFFSET_OVERLAP)
 
     return admApi
-      .getChatRooms(rootState.address, { offset, limit: perPage })
+      .getChatRooms(rootState.address, { offset: requestOffset, limit: perPage })
       .then(({ messages, fetchedCount = 0 }) => {
         if (!session.isActive()) return
 
         dispatch('pushMessages', messages)
 
-        if (fetchedCount <= 0) {
-          commit('setOffset', -1)
-        } else {
-          commit('setOffset', offset + fetchedCount)
-        }
+        const covered = requestOffset + fetchedCount
+        commit('setOffset', covered > offset ? covered : -1)
       })
   },
 
@@ -1236,14 +1267,17 @@ const actions = {
    * @param {number} perPage Messages per page
    * @returns {Promise}
    */
-  getChatRoomMessages({ rootState, dispatch, commit, getters }, { contactId, perPage = 25 } = {}) {
+  getChatRoomMessages(
+    { state, rootState, dispatch, commit, getters },
+    { contactId, perPage = 25 } = {}
+  ) {
     if (isVirtualChat(contactId)) {
       commit('setChatOffset', { contactId, offset: -1 })
       return Promise.resolve()
     }
 
-    let offset = getters.chatOffset(contactId)
-    let page = getters.chatPage(contactId)
+    const offset = getters.chatOffset(contactId)
+    const page = getters.chatPage(contactId)
 
     if (offset === -1) {
       return Promise.reject(new Error('No more messages'))
@@ -1253,12 +1287,15 @@ const actions = {
     const session = createSessionGuard()
 
     return admApi
-      .getChatRoomMessages(rootState.address, contactId, { offset, limit: perPage }, true)
-      .then(({ messages, lastOffset }) => {
+      .getChatRoomMessages(rootState.address, contactId, { offset, limit: perPage }, true, {
+        oldestTimestamp: isInitialPage ? undefined : state?.chats?.[contactId]?.historyTimestamp
+      })
+      .then(({ messages, lastOffset, oldestTimestamp, isComplete, error }) => {
         if (!session.isActive()) return
 
+        const hasAdvanced = isComplete || lastOffset > offset
         dispatch('unshiftMessages', messages)
-        if (isInitialPage) {
+        if (isInitialPage && hasAdvanced) {
           const roomMessages =
             typeof getters?.messages === 'function' ? getters.messages(contactId) : []
           const hasUnverifiedInRoom = roomMessages.some((msg) => msg?.isSignatureVerified === false)
@@ -1267,14 +1304,19 @@ const actions = {
           }
         }
 
-        if (messages.length <= 0) {
+        if (isComplete) {
           commit('setChatOffset', { contactId, offset: -1 }) // no more messages
-        } else {
-          offset = lastOffset
-
-          commit('setChatOffset', { contactId, offset })
-          commit('setChatPage', { contactId, page: ++page })
+        } else if (hasAdvanced) {
+          commit('setChatOffset', {
+            contactId,
+            offset: lastOffset,
+            historyTimestamp: oldestTimestamp
+          })
+          commit('setChatPage', { contactId, page: page + 1 })
         }
+
+        // The received messages are shown already, the rest has to be requested again
+        if (error) throw error
       })
       .catch((err) => {
         if (!session.isActive()) {
@@ -1333,25 +1375,24 @@ const actions = {
 
     const session = createSessionGuard()
     if (!chatSyncs.has(state)) {
-      chatSyncs.set(state, new ChatSync(state.chats))
+      const newSync = new ChatSync(state)
+      chatSyncs.set(state, newSync)
+
+      // It has to be saved before the messages of an unfinished poll
+      if (newSync.restoredTimestamp > 0) commit('setSyncedTimestamp', newSync.restoredTimestamp)
     }
     const sync = chatSyncs.get(state)
     const fromHeight = state.lastMessageHeight > 0 ? state.lastMessageHeight : 0
 
-    const { isComplete, nodeTimestamp, highestTransaction } = await sync.poll({
+    const { isComplete, nodeTimestamp, syncedTimestamp, highestTransaction } = await sync.poll({
       fromHeight,
+      wasChatListEmpty: state.isInitialChatListEmpty,
       isActive: session.isActive,
-      onMessages: (messages) => {
-        // Pages come newest first, chats and previews are kept in the chronological order
-        const { newMessages, history } = sync.splitNewMessages([...messages].reverse(), {
-          fromHeight,
-          wasChatListEmpty: state.isInitialChatListEmpty
-        })
-
+      onMessages: ({ newMessages, history }) => {
         if (history.length > 0) dispatch('pushMessages', history)
         if (newMessages.length > 0) dispatch('pushNewMessages', newMessages)
 
-        pruneReplacedPreviews({ state, rootState, commit }, messages)
+        pruneReplacedPreviews({ state, rootState, commit }, [...history, ...newMessages])
       }
     })
     if (!session.isActive() || !isComplete) return
@@ -1359,6 +1400,9 @@ const actions = {
     const validUntil =
       adamant.toTimestamp(nodeTimestamp) + getters.chatsActualityTimeout + CHAT_ACTUALITY_BUFFER_MS
     commit('setChatsActualUntil', validUntil)
+    if (syncedTimestamp > (state.syncedTimestamp || 0)) {
+      commit('setSyncedTimestamp', syncedTimestamp)
+    }
 
     // The messages are already delivered, so waiting for the other nodes delays only the next poll
     const height = await sync.confirmHeight(highestTransaction, fromHeight)

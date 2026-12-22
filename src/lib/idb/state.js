@@ -7,6 +7,7 @@ import { cloneState } from '@/lib/cloneState'
 import utils from '@/lib/adamant'
 import { isStringEqualCI } from '@/lib/textHelpers'
 import { migratePersistedPartners } from '@/store/modules/partners/utils/migratePersistedPartners'
+import { getNewestReceivedTimestamp } from '@/lib/chat/helpers/getNewestReceivedTimestamp'
 import { logger } from '@/utils/devTools/logger'
 
 /** Modules that will be stored in IDB **/
@@ -176,6 +177,9 @@ export function toPersistedModule(name, value) {
     if ('newTxCatchUp' in module) {
       module.newTxCatchUp = null
     }
+    if ('postponedTransactions' in module) {
+      module.postponedTransactions = []
+    }
     if ('historySession' in module) {
       module.historySession = null
     }
@@ -319,6 +323,15 @@ async function readPersistedState(passwordOverride) {
     }
     persistedState.chat.chats[name] = sanitizeRestoredChat(value)
   })
+
+  // Older versions did not save the time of the last completed poll
+  const { syncedTimestamp } = persistedState.chat
+  if (!Number.isFinite(syncedTimestamp)) {
+    persistedState.chat.syncedTimestamp = Math.min(
+      getNewestReceivedTimestamp(persistedState.chat.chats),
+      Date.now()
+    )
+  }
 
   // restore security (strict allowlist + cryptographic address-to-key verification for publicKeys)
   security.forEach(({ name, value }) => {
