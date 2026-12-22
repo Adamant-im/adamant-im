@@ -72,7 +72,6 @@ export default {
 
     if (Number.isSafeInteger(minHeight) && minHeight > 0 && minHeight < state.minHeight) {
       state.minHeight = minHeight
-      state.oldOffset = 0
     }
     if (Number.isSafeInteger(maxHeight) && maxHeight > state.maxHeight) {
       state.maxHeight = maxHeight
@@ -81,6 +80,28 @@ export default {
 
   setOldOffset(state, offset) {
     state.oldOffset = offset
+  },
+
+  markSyncedIds(state, ids) {
+    if (!state.syncedIds || typeof state.syncedIds !== 'object') {
+      state.syncedIds = {}
+    }
+
+    if (Array.isArray(ids)) {
+      ids.forEach((id) => {
+        if (id !== undefined && id !== null && id !== '') {
+          state.syncedIds[String(id)] = true
+        }
+      })
+    }
+  },
+
+  clearSyncedIds(state) {
+    state.syncedIds = {}
+  },
+
+  setNewTxCatchUp(state, value) {
+    state.newTxCatchUp = value
   },
 
   /**

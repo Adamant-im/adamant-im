@@ -11,6 +11,8 @@ export default () => {
     maxHeight: -1,
     minHeight: Infinity,
     oldOffset: 0,
+    syncedIds: {},
+    newTxCatchUp: null,
     bottomReached: false
   }
 }

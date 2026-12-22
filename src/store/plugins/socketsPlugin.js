@@ -4,7 +4,8 @@ import {
   decodeChat,
   getPublicKey,
   isTransactionSignatureValid,
-  omitLocalTransactionFields
+  omitLocalTransactionFields,
+  verifyTransactionSignature
 } from '@/lib/adamant-api'
 import { Transactions, TransactionStatus } from '@/lib/constants'
 import { isStringEqualCI } from '@/lib/textHelpers'
@@ -13,28 +14,15 @@ import { isChatTransactionVisible } from '@/lib/chat/helpers/isChatTransactionVi
 import { createSessionGuard } from '@/lib/accountSession'
 
 function subscribe(store) {
-  socketClient.subscribe('newMessage', (receivedTransaction) => {
-    if (
-      !receivedTransaction?.id ||
-      ![Transactions.SEND, Transactions.CHAT_MESSAGE].includes(receivedTransaction.type)
-    )
-      return
-    if (!isChatTransactionVisible(receivedTransaction)) return
-    if (!isTransactionSignatureValid(receivedTransaction)) {
-      logger.warn(
-        'socketsPlugin',
-        `Dropped a socket transaction with invalid signature or ID: ${receivedTransaction.id}`
-      )
-      return
-    }
+  const processVerifiedSocketTransaction = (receivedTransaction, accountAddress, session) => {
+    if (!session.isActive() || store.state.address !== accountAddress) return
 
     const transaction = omitLocalTransactionFields(receivedTransaction)
     if (transaction.type === Transactions.SEND && !(Number(transaction.amount) > 0)) return
 
-    const accountAddress = store.state.address
     const isIncoming = isStringEqualCI(transaction.recipientId, accountAddress)
     if (!isIncoming && !isStringEqualCI(transaction.senderId, accountAddress)) return
-    const session = createSessionGuard()
+
     const asProvisionalTransaction = (decodedTransaction) => ({
       ...decodedTransaction,
       confirmations: 0,
@@ -108,6 +96,47 @@ function subscribe(store) {
           `Dropped a socket message from ${transaction.senderId}: ${error?.name || 'Error'}`
         )
       })
+  }
+
+  socketClient.subscribe('newMessage', (receivedTransaction) => {
+    if (
+      !receivedTransaction?.id ||
+      ![Transactions.SEND, Transactions.CHAT_MESSAGE].includes(receivedTransaction.type)
+    )
+      return
+    if (!isChatTransactionVisible(receivedTransaction)) return
+
+    const accountAddress = store.state.address
+    const session = createSessionGuard()
+
+    if (
+      typeof receivedTransaction.signSignature === 'string' &&
+      receivedTransaction.signSignature.length > 0
+    ) {
+      void verifyTransactionSignature(receivedTransaction).then((isValid) => {
+        if (!session.isActive() || store.state.address !== accountAddress) return
+        if (!isValid) {
+          logger.warn(
+            'socketsPlugin',
+            `Dropped a socket transaction with invalid signature or ID: ${receivedTransaction.id}`
+          )
+          return
+        }
+
+        processVerifiedSocketTransaction(receivedTransaction, accountAddress, session)
+      })
+      return
+    }
+
+    if (!isTransactionSignatureValid(receivedTransaction)) {
+      logger.warn(
+        'socketsPlugin',
+        `Dropped a socket transaction with invalid signature or ID: ${receivedTransaction.id}`
+      )
+      return
+    }
+
+    processVerifiedSocketTransaction(receivedTransaction, accountAddress, session)
   })
 }
 

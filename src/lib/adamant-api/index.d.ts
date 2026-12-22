@@ -155,11 +155,15 @@ export function getTransaction(
 export function getChats(
   from?: number,
   offset?: number,
-  orderBy?: 'asc' | 'desc'
+  orderBy?: 'asc' | 'desc',
+  options?: { corroborateWatermark?: boolean }
 ): Promise<{
   count: number
   transactions: Array<DecodedChatMessageTransaction>
   nodeTimestamp: number
+  fetchedCount: number
+  lastProcessedHeight: number
+  verifiedIds: string[]
 }>
 
 export type DecodedChatMessageTransaction = ChatMessageTransaction & {
@@ -195,6 +199,8 @@ export function isTransactionBetweenPair(
 ): boolean
 
 export function isTransactionSignatureValid(transaction: unknown): boolean
+
+export function verifyTransactionSignature(transaction: unknown): Promise<boolean>
 
 /** Accepts a missing signature: only for the `/api/chatrooms/{address}` previews */
 export function isTransactionSignatureValidOrAbsent(transaction: unknown): boolean

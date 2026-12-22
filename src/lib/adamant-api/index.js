@@ -18,6 +18,7 @@ import store from '@/store'
 import { isStringEqualCI } from '@/lib/textHelpers'
 import { parseCryptoAddressesKVStxs } from '@/lib/store-crypto-address'
 import { DEFAULT_TIME_DELTA } from '@/lib/nodes/constants.js'
+import { getConnectionAwareTimeout } from '@/lib/network/connection'
 import { logger } from '@/utils/devTools/logger'
 import { isChatTransactionVisible } from '@/lib/chat/helpers/isChatTransactionVisible'
 
@@ -69,8 +70,98 @@ function signTransaction(transaction, timeDelta) {
 
 const MAX_CHATROOM_RECURSIVE_PAGES = 20
 const MAX_HEIGHT_WATERMARK_SLACK = 1000
+const WATERMARK_CORROBORATION_BUDGET_MS = 4_000
+const ED25519_PUBLIC_KEY_HEX_PATTERN = /^[0-9a-fA-F]{64}$/
 
 const ALLOWED_CHAT_TX_TYPES = new Set([Transactions.SEND, Transactions.CHAT_MESSAGE])
+const verifiedSecondPublicKeys = new Map()
+const pendingSecondPublicKeyLookups = new Map()
+
+function hasSecondSignature(transaction) {
+  return typeof transaction?.signSignature === 'string' && transaction.signSignature.length > 0
+}
+
+/**
+ * Resolves a sender's on-chain second public key by verifying their signed type-1 (`SIGNATURE`)
+ * registration transaction locally. Never trusts an unsigned `/api/accounts` projection.
+ * @param {string} senderId
+ * @param {string} senderPublicKey
+ * @returns {Promise<string | null>}
+ */
+async function resolveVerifiedSecondPublicKey(senderId, senderPublicKey) {
+  if (
+    typeof senderId !== 'string' ||
+    !senderId ||
+    typeof senderPublicKey !== 'string' ||
+    !ED25519_PUBLIC_KEY_HEX_PATTERN.test(senderPublicKey) ||
+    !isPublicKeyBoundToAddress(senderId, senderPublicKey)
+  ) {
+    return null
+  }
+
+  const cacheKey = senderId.toUpperCase()
+  if (verifiedSecondPublicKeys.has(cacheKey)) {
+    return verifiedSecondPublicKeys.get(cacheKey)
+  }
+
+  if (pendingSecondPublicKeyLookups.has(cacheKey)) {
+    return pendingSecondPublicKeyLookups.get(cacheKey)
+  }
+
+  let lookupPromise
+  lookupPromise = (async () => {
+    try {
+      const response = await client.get('/api/transactions', {
+        senderId,
+        'and:type': Transactions.SIGNATURE,
+        orderBy: 'timestamp:asc',
+        limit: 5,
+        returnAsset: 1
+      })
+
+      const registrations = Array.isArray(response?.transactions) ? response.transactions : []
+      for (const registration of registrations) {
+        if (
+          !registration ||
+          Number(registration.type) !== Transactions.SIGNATURE ||
+          hasSecondSignature(registration) ||
+          !isStringEqualCI(registration.senderId, senderId) ||
+          !isStringEqualCI(registration.senderPublicKey, senderPublicKey)
+        ) {
+          continue
+        }
+
+        const candidateKey = registration.asset?.signature?.publicKey
+        if (
+          typeof candidateKey !== 'string' ||
+          !ED25519_PUBLIC_KEY_HEX_PATTERN.test(candidateKey)
+        ) {
+          continue
+        }
+
+        if (!utils.verifyTransaction(registration)) {
+          continue
+        }
+
+        if (pendingSecondPublicKeyLookups.get(cacheKey) === lookupPromise) {
+          verifiedSecondPublicKeys.set(cacheKey, candidateKey)
+        }
+        return candidateKey
+      }
+
+      return null
+    } catch {
+      return null
+    } finally {
+      if (pendingSecondPublicKeyLookups.get(cacheKey) === lookupPromise) {
+        pendingSecondPublicKeyLookups.delete(cacheKey)
+      }
+    }
+  })()
+
+  pendingSecondPublicKeyLookups.set(cacheKey, lookupPromise)
+  return lookupPromise
+}
 
 function sanitizeBoundedHeight(rawHeight) {
   const height = Number(rawHeight)
@@ -114,12 +205,18 @@ async function corroborateTransactionHeight(transaction) {
     return boundedHeight
   }
 
-  const isRequestedTransaction = (tx) =>
-    String(tx?.id) === String(transaction.id) && isTransactionSignatureValid(tx)
+  const isRequestedTransaction = (tx) => {
+    if (String(tx?.id) !== String(transaction.id)) return false
+    if (!hasSecondSignature(tx)) return isTransactionSignatureValid(tx)
+    return verifyTransactionSignature(tx)
+  }
 
   try {
     const { transaction: corroborated, isInclusionCorroborated } =
-      await client.getTransactionWithCorroboration(String(transaction.id), isRequestedTransaction)
+      await client.getTransactionWithCorroboration(String(transaction.id), isRequestedTransaction, {
+        timeoutMs: getConnectionAwareTimeout(WATERMARK_CORROBORATION_BUDGET_MS),
+        returnOnTimeout: true
+      })
 
     if (!isInclusionCorroborated || !corroborated) {
       return 0
@@ -158,6 +255,8 @@ export function lock() {
   Object.keys(pendingAddresses).forEach((key) => {
     delete pendingAddresses[key]
   })
+  verifiedSecondPublicKeys.clear()
+  pendingSecondPublicKeyLookups.clear()
 }
 
 export function unlock(passphrase) {
@@ -167,6 +266,8 @@ export function unlock(passphrase) {
   Object.keys(pendingAddresses).forEach((key) => {
     delete pendingAddresses[key]
   })
+  verifiedSecondPublicKeys.clear()
+  pendingSecondPublicKeyLookups.clear()
   return myAddress
 }
 
@@ -483,27 +584,66 @@ function tryDecodeStoredValue(value, { requireEncrypted = false } = {}) {
   return json
 }
 
-function isVerifiedKvsTransaction(tx, ownerAddress, key) {
+async function isVerifiedKvsTransaction(tx, ownerAddress, key) {
   if (!tx || typeof tx !== 'object') return false
   if (tx.type !== Transactions.STATE) return false
   if (!tx.senderId || !isStringEqualCI(tx.senderId, ownerAddress)) return false
   if (!tx.asset?.state || tx.asset.state.key !== key) return false
   if (!isPublicKeyBoundToAddress(ownerAddress, tx.senderPublicKey)) return false
 
-  return utils.verifyTransaction(tx)
+  return verifyTransactionSignature(tx)
 }
 
 /**
- * Verifies a transaction's Ed25519 signature, sender and recomputed ID.
+ * Verifies a transaction's Ed25519 signature, sender and recomputed ID synchronously.
  *
- * Every endpoint the app reads transactions from returns the signature, except the chat list
- * preview handled by `isTransactionSignatureValidOrAbsent()`. A missing signature is therefore
- * treated exactly like a broken one: otherwise a node could skip the check by omitting the field.
+ * Uses a previously verified on-chain `secondPublicKey` from cache when `signSignature` is
+ * present. Every endpoint the app reads transactions from returns the signature, except the chat
+ * list preview handled by `isTransactionSignatureValidOrAbsent()`. A missing signature is
+ * therefore treated exactly like a broken one: otherwise a node could skip the check by omitting
+ * the field.
  * @param {object} transaction transaction as returned by the node
  * @returns {boolean}
  */
 export function isTransactionSignatureValid(transaction) {
+  if (!transaction || typeof transaction !== 'object') return false
+  if (hasSecondSignature(transaction) && typeof transaction.senderId === 'string') {
+    const cachedSecondPublicKey = verifiedSecondPublicKeys.get(transaction.senderId.toUpperCase())
+    if (cachedSecondPublicKey) {
+      return utils.verifyTransaction(transaction, { secondPublicKey: cachedSecondPublicKey })
+    }
+  }
+
   return utils.verifyTransaction(transaction)
+}
+
+/**
+ * Verifies a transaction's Ed25519 signature, sender, recomputed ID, and (when `signSignature`
+ * is present) resolves the sender's signed type-1 `secondPublicKey` registration on-chain.
+ *
+ * Ordinary transactions without `signSignature` finish synchronously with zero network calls.
+ * @param {object} transaction transaction as returned by the node
+ * @returns {Promise<boolean>}
+ */
+export async function verifyTransactionSignature(transaction) {
+  if (!transaction || typeof transaction !== 'object') return false
+  if (!hasSecondSignature(transaction)) {
+    return utils.verifyTransaction(transaction)
+  }
+
+  if (isTransactionSignatureValid(transaction)) {
+    return true
+  }
+
+  const secondPublicKey = await resolveVerifiedSecondPublicKey(
+    transaction.senderId,
+    transaction.senderPublicKey
+  )
+  if (!secondPublicKey) {
+    return false
+  }
+
+  return utils.verifyTransaction(transaction, { secondPublicKey })
 }
 
 /**
@@ -519,6 +659,13 @@ export function isTransactionSignatureValidOrAbsent(transaction) {
   if (transaction.signature === undefined || transaction.signature === null) return true
 
   return isTransactionSignatureValid(transaction)
+}
+
+async function verifyTransactionSignatureOrAbsent(transaction) {
+  if (!transaction || typeof transaction !== 'object') return false
+  if (transaction.signature === undefined || transaction.signature === null) return true
+
+  return verifyTransactionSignature(transaction)
 }
 
 /**
@@ -568,10 +715,17 @@ export function getStored(
     limit: records
   }
 
-  return client.get('/api/states/get', params).then((response) => {
+  return client.get('/api/states/get', params).then(async (response) => {
     if (response?.success && Array.isArray(response.transactions)) {
-      const verifiedTransactions = response.transactions
-        .filter((tx) => isVerifiedKvsTransaction(tx, ownerAddress, key))
+      const verificationResults = await Promise.all(
+        response.transactions.map(async (tx) => ({
+          tx,
+          valid: await isVerifiedKvsTransaction(tx, ownerAddress, key)
+        }))
+      )
+      const verifiedTransactions = verificationResults
+        .filter((entry) => entry.valid)
+        .map((entry) => entry.tx)
         .sort((a, b) => (Number(b.timestamp) || 0) - (Number(a.timestamp) || 0))
 
       if (
@@ -760,13 +914,18 @@ export function getTransactions(options = {}) {
     query.offset = options.offset
   }
 
-  return client.get('/api/transactions', query).then((response) => {
+  return client.get('/api/transactions', query).then(async (response) => {
     if (response && Array.isArray(response.transactions)) {
-      const verifiedTransactions = response.transactions
-        .filter(
-          (tx) => isTransactionSignatureValid(tx) && isTransactionParticipant(tx, accountAddress)
-        )
-        .map((tx) => omitLocalTransactionFields(tx))
+      const verificationResults = await Promise.all(
+        response.transactions.map(async (tx) => ({
+          tx,
+          valid:
+            isTransactionParticipant(tx, accountAddress) && (await verifyTransactionSignature(tx))
+        }))
+      )
+      const verifiedTransactions = verificationResults
+        .filter((entry) => entry.valid)
+        .map((entry) => omitLocalTransactionFields(entry.tx))
 
       const verifiedHeights = verifiedTransactions
         .map((tx) => sanitizeBoundedHeight(tx?.height))
@@ -797,8 +956,11 @@ export function getTransactions(options = {}) {
  * @returns {Promise<{id: string, height: number, amount: number, isInclusionCorroborated: boolean} | null>}
  */
 export function getTransaction(id) {
-  const isRequestedTransaction = (tx) =>
-    String(tx?.id) === String(id) && isTransactionSignatureValid(tx)
+  const isRequestedTransaction = (tx) => {
+    if (String(tx?.id) !== String(id)) return false
+    if (!hasSecondSignature(tx)) return isTransactionSignatureValid(tx)
+    return verifyTransactionSignature(tx)
+  }
 
   return client
     .getTransactionWithCorroboration(id, isRequestedTransaction)
@@ -812,9 +974,15 @@ export function getTransaction(id) {
  * @param {number} from Fetch messages starting from the specified height
  * @param {number} offset Offset (defaults to 0)
  * @param {string} orderBy Can be: `asc` || `desc`
- * @returns {Promise<{count: number, transactions: Array}>}
+ * @param {{ corroborateWatermark?: boolean }} [options]
+ * @returns {Promise<{count: number, transactions: Array, verifiedIds: string[]}>}
  */
-export function getChats(from = 0, offset = 0, orderBy = 'desc') {
+export function getChats(
+  from = 0,
+  offset = 0,
+  orderBy = 'desc',
+  { corroborateWatermark = true } = {}
+) {
   const accountAddress = myAddress
   const params = {
     inId: accountAddress,
@@ -834,6 +1002,7 @@ export function getChats(from = 0, offset = 0, orderBy = 'desc') {
     const { count, transactions, nodeTimestamp } = response
     const rawTransactions = Array.isArray(transactions) ? transactions : []
     const fetchedCount = rawTransactions.length
+    const verifiedIds = []
 
     let highestCandidateHeight = 0
     let highestCandidateTx = null
@@ -845,19 +1014,23 @@ export function getChats(from = 0, offset = 0, orderBy = 'desc') {
       }
     }
 
-    const promises = rawTransactions.map((receivedTransaction) => {
+    const promises = rawTransactions.map(async (receivedTransaction) => {
       if (!ALLOWED_CHAT_TX_TYPES.has(Number(receivedTransaction?.type))) {
-        return Promise.resolve(null)
+        return null
       }
 
       if (
-        !isTransactionSignatureValid(receivedTransaction) ||
-        !isTransactionParticipant(receivedTransaction, accountAddress)
+        !isTransactionParticipant(receivedTransaction, accountAddress) ||
+        !(await verifyTransactionSignature(receivedTransaction))
       ) {
         logger.error('adamant-api', 'Dropped transaction with invalid signature or participant', {
           id: receivedTransaction?.id
         })
-        return Promise.resolve(null)
+        return null
+      }
+
+      if (receivedTransaction?.id !== undefined && receivedTransaction?.id !== null) {
+        verifiedIds.push(String(receivedTransaction.id))
       }
 
       // Advance the height watermark only for cryptographically verified transactions belonging
@@ -865,13 +1038,13 @@ export function getChats(from = 0, offset = 0, orderBy = 'desc') {
       recordVerifiedHeight(receivedTransaction)
 
       if (!isChatTransactionVisible(receivedTransaction)) {
-        return Promise.resolve(null)
+        return null
       }
 
       const transaction = omitLocalTransactionFields(receivedTransaction)
 
       if (transaction.type === Transactions.SEND) {
-        return Promise.resolve(transaction)
+        return transaction
       }
 
       const isIncoming = isStringEqualCI(transaction.recipientId, accountAddress)
@@ -911,7 +1084,7 @@ export function getChats(from = 0, offset = 0, orderBy = 'desc') {
 
     return Promise.all(promises).then(async (decoded) => {
       let lastProcessedHeight = 0
-      if (highestCandidateTx && highestCandidateHeight > 0) {
+      if (corroborateWatermark && highestCandidateTx && highestCandidateHeight > 0) {
         // Height is not covered by the ADM signature, so do not advance the skip cursor from
         // a single node's claim. Corroborate the watermark transaction's inclusion height with
         // independent peer nodes whenever the candidate would move past `from`.
@@ -926,7 +1099,8 @@ export function getChats(from = 0, offset = 0, orderBy = 'desc') {
         transactions: decoded.filter((v) => v),
         nodeTimestamp,
         fetchedCount,
-        lastProcessedHeight
+        lastProcessedHeight,
+        verifiedIds
       }
     })
   })
@@ -1236,66 +1410,69 @@ export async function getChatRooms(address, params) {
   })
   const fetchedCount = chats.length
 
-  const messages = chats.flatMap((chat) => {
-    if (!ALLOWED_CHAT_TX_TYPES.has(Number(chat.lastTransaction?.type))) {
-      return []
-    }
-
-    if (!isChatTransactionVisible(chat.lastTransaction)) {
-      return []
-    }
-
-    if (!isTransactionParticipant(chat.lastTransaction, address)) {
-      return []
-    }
-
-    if (!isTransactionSignatureValidOrAbsent(chat.lastTransaction)) {
-      logger.error('adamant-api', 'Dropped chatroom message with invalid signature or ID', {
-        id: chat.lastTransaction?.id
-      })
-      return []
-    }
-
-    const isSignatureVerified =
-      typeof chat.lastTransaction.signature === 'string' &&
-      chat.lastTransaction.signature.length > 0
-    const lastTransaction = {
-      ...omitLocalTransactionFields(chat.lastTransaction),
-      isSignatureVerified
-    }
-    const isOutgoing = isStringEqualCI(lastTransaction.senderId, address)
-    const partner = isOutgoing
-      ? {
-          publicKey: lastTransaction.recipientPublicKey,
-          address: lastTransaction.recipientId
-        }
-      : {
-          publicKey: lastTransaction.senderPublicKey,
-          address: lastTransaction.senderId
-        }
-
-    // Bulk chatroom responses are the main source of public keys in the app, so the binding
-    // check belongs here as much as in `getPublicKey`.
-    if (partner.address && partner.publicKey) {
-      if (!cacheVerifiedPublicKey(partner.address, partner.publicKey)) {
+  const messageBatches = await Promise.all(
+    chats.map(async (chat) => {
+      if (!ALLOWED_CHAT_TX_TYPES.has(Number(chat.lastTransaction?.type))) {
         return []
       }
-    }
 
-    try {
-      if (lastTransaction.type === Transactions.SEND) {
-        return [lastTransaction]
+      if (!isChatTransactionVisible(chat.lastTransaction)) {
+        return []
       }
 
-      return [decodeChat(lastTransaction, partner.publicKey)]
-    } catch (err) {
-      logger.log('index.js', 'warn', 'Failed to parse chat message', {
-        id: lastTransaction?.id,
-        err: err?.name || 'Error'
-      })
-      return []
-    }
-  })
+      if (!isTransactionParticipant(chat.lastTransaction, address)) {
+        return []
+      }
+
+      if (!(await verifyTransactionSignatureOrAbsent(chat.lastTransaction))) {
+        logger.error('adamant-api', 'Dropped chatroom message with invalid signature or ID', {
+          id: chat.lastTransaction?.id
+        })
+        return []
+      }
+
+      const isSignatureVerified =
+        typeof chat.lastTransaction.signature === 'string' &&
+        chat.lastTransaction.signature.length > 0
+      const lastTransaction = {
+        ...omitLocalTransactionFields(chat.lastTransaction),
+        isSignatureVerified
+      }
+      const isOutgoing = isStringEqualCI(lastTransaction.senderId, address)
+      const partner = isOutgoing
+        ? {
+            publicKey: lastTransaction.recipientPublicKey,
+            address: lastTransaction.recipientId
+          }
+        : {
+            publicKey: lastTransaction.senderPublicKey,
+            address: lastTransaction.senderId
+          }
+
+      // Bulk chatroom responses are the main source of public keys in the app, so the binding
+      // check belongs here as much as in `getPublicKey`.
+      if (partner.address && partner.publicKey) {
+        if (!cacheVerifiedPublicKey(partner.address, partner.publicKey)) {
+          return []
+        }
+      }
+
+      try {
+        if (lastTransaction.type === Transactions.SEND) {
+          return [lastTransaction]
+        }
+
+        return [decodeChat(lastTransaction, partner.publicKey)]
+      } catch (err) {
+        logger.log('index.js', 'warn', 'Failed to parse chat message', {
+          id: lastTransaction?.id,
+          err: err?.name || 'Error'
+        })
+        return []
+      }
+    })
+  )
+  const messages = messageBatches.flat()
   // Never derive a poll watermark from unsigned `/api/chatrooms/{address}` previews.
   const lastMessageHeight = messages.reduce((highest, message) => {
     if (message.isSignatureVerified !== true) {
@@ -1361,77 +1538,80 @@ export async function getChatRoomMessages(address1, address2, paramsArg, recursi
     lastOffset += messages.length
     let addedUniqueIds = 0
 
-    const decodedMessages = messages.flatMap((receivedMessage) => {
-      if (!receivedMessage || typeof receivedMessage !== 'object') {
-        return []
-      }
-
-      const message = omitLocalTransactionFields(receivedMessage)
-
-      if (message.id !== undefined) {
-        const idKey = String(message.id)
-        if (seenIds.has(idKey)) {
+    const decodedBatches = await Promise.all(
+      messages.map(async (receivedMessage) => {
+        if (!receivedMessage || typeof receivedMessage !== 'object') {
           return []
         }
-        seenIds.add(idKey)
-        addedUniqueIds++
-      }
 
-      if (!ALLOWED_CHAT_TX_TYPES.has(Number(message.type))) {
-        return []
-      }
+        const message = omitLocalTransactionFields(receivedMessage)
 
-      if (!isChatTransactionVisible(message)) {
-        return []
-      }
-
-      if (
-        !isTransactionSignatureValid(message) ||
-        !isTransactionBetweenPair(message, address1, address2)
-      ) {
-        logger.error(
-          'adamant-api',
-          'Dropped chatroom message with invalid signature, ID, or participants',
-          {
-            id: message.id
+        if (message.id !== undefined) {
+          const idKey = String(message.id)
+          if (seenIds.has(idKey)) {
+            return []
           }
-        )
-        return []
-      }
-
-      message.isSignatureVerified = true
-
-      const isOutgoing = isStringEqualCI(message.senderId, address1)
-      const counterpartyId = isOutgoing ? message.recipientId : message.senderId
-      const publicKey = isOutgoing ? message.recipientPublicKey : message.senderPublicKey
-
-      if (publicKey && !isPublicKeyBoundToAddress(counterpartyId, publicKey)) {
-        logger.error(
-          'adamant-api',
-          'Dropped a message whose public key does not match its address',
-          {
-            counterpartyId,
-            messageId: message.id
-          }
-        )
-
-        return []
-      }
-
-      try {
-        if (message.type === 0) {
-          return [message]
+          seenIds.add(idKey)
+          addedUniqueIds++
         }
 
-        return [decodeChat(message, publicKey)]
-      } catch (err) {
-        logger.log('index.js', 'warn', 'Failed to parse chat message', {
-          id: message?.id,
-          err: err?.name || 'Error'
-        })
-        return []
-      }
-    })
+        if (!ALLOWED_CHAT_TX_TYPES.has(Number(message.type))) {
+          return []
+        }
+
+        if (!isChatTransactionVisible(message)) {
+          return []
+        }
+
+        if (
+          !isTransactionBetweenPair(message, address1, address2) ||
+          !(await verifyTransactionSignature(message))
+        ) {
+          logger.error(
+            'adamant-api',
+            'Dropped chatroom message with invalid signature, ID, or participants',
+            {
+              id: message.id
+            }
+          )
+          return []
+        }
+
+        message.isSignatureVerified = true
+
+        const isOutgoing = isStringEqualCI(message.senderId, address1)
+        const counterpartyId = isOutgoing ? message.recipientId : message.senderId
+        const publicKey = isOutgoing ? message.recipientPublicKey : message.senderPublicKey
+
+        if (publicKey && !isPublicKeyBoundToAddress(counterpartyId, publicKey)) {
+          logger.error(
+            'adamant-api',
+            'Dropped a message whose public key does not match its address',
+            {
+              counterpartyId,
+              messageId: message.id
+            }
+          )
+
+          return []
+        }
+
+        try {
+          if (message.type === 0) {
+            return [message]
+          }
+
+          return [decodeChat(message, publicKey)]
+        } catch (err) {
+          logger.log('index.js', 'warn', 'Failed to parse chat message', {
+            id: message?.id,
+            err: err?.name || 'Error'
+          })
+          return []
+        }
+      })
+    )
+    const decodedMessages = decodedBatches.flat()
     allDecodedMessages = [...allDecodedMessages, ...decodedMessages]
 
     if (recursive && pagesLoaded < MAX_CHATROOM_RECURSIVE_PAGES && addedUniqueIds > 0) {

@@ -32,9 +32,11 @@ describe('ADM history pagination', () => {
 
     await actions.getOldTransactions(context)
     expect(context.state.bottomReached).toBe(false)
+    expect(context.state.oldOffset).toBe(25)
 
     await actions.getOldTransactions(context)
-    expect(getTransactions.mock.calls[1][0].toHeight).toBe(499)
+    expect(getTransactions.mock.calls[1][0]).not.toHaveProperty('toHeight')
+    expect(getTransactions.mock.calls[1][0].offset).toBe(25)
     expect(context.state.bottomReached).toBe(true)
   })
 })

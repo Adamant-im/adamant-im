@@ -282,6 +282,10 @@ adamant.getBytes = function (transaction, skipSignature = false, skipSecondSigna
   switch (transaction.type) {
     case constants.Transactions.SEND:
       break
+    case constants.Transactions.SIGNATURE:
+      assetBytes = this.signatureGetBytes(transaction)
+      assetSize = assetBytes.length
+      break
     case constants.Transactions.CHAT_MESSAGE:
       assetBytes = this.chatGetBytes(transaction)
       assetSize = assetBytes.length
@@ -498,6 +502,15 @@ adamant.verifyTransaction = function (transaction, options = {}) {
     return false
   }
 }
+adamant.signatureGetBytes = function (trs) {
+  const publicKey = trs?.asset?.signature?.publicKey
+  if (typeof publicKey !== 'string' || !/^[0-9a-fA-F]{64}$/.test(publicKey)) {
+    throw new Error('Invalid ADM signature registration asset')
+  }
+
+  return Buffer.from(publicKey, 'hex')
+}
+
 adamant.chatGetBytes = function (trs) {
   let buf
 
