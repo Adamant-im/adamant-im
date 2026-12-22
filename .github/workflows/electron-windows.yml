@@ -35,11 +35,12 @@ jobs:
       - name: Prepare Electron build
         run: npm run electron:build:prepare
 
+      # Without the flag, electron-builder tries to publish a release in CI and fails without a token
       - name: Package Electron App (Windows) 🛠️
         env:
           WIN_CSC_LINK: ${{ secrets.WIN_CSC_LINK }}
           WIN_CSC_KEY_PASSWORD: ${{ secrets.WIN_CSC_KEY_PASSWORD }}
-        run: .\node_modules\.bin\electron-builder.cmd
+        run: .\node_modules\.bin\electron-builder.cmd --publish never
 
       - name: Generate SHA-256 checksums 🔐
         shell: pwsh

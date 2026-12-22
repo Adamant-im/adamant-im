@@ -35,6 +35,7 @@ jobs:
       - name: Prepare Electron build
         run: npm run electron:build:prepare
 
+      # Without the flag, electron-builder tries to publish a release in CI and fails without a token
       - name: Build and Sign Electron App 🛠️
         env:
           CSC_LINK: ${{ secrets.CSC_LINK }}
@@ -43,7 +44,7 @@ jobs:
           APPLE_APP_SPECIFIC_PASSWORD: ${{ secrets.APPLE_APP_SPECIFIC_PASSWORD }}
           APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
           APPLE_NOTARIZE: 'true' # notarize and staple the app and DMGs after build
-        run: ./node_modules/.bin/electron-builder
+        run: ./node_modules/.bin/electron-builder --publish never
 
       - name: Generate SHA-256 checksums 🔐
         run: |
