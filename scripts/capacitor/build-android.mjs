@@ -31,7 +31,8 @@ function loadCapacitorEnv() {
 }
 
 /**
- * Returns a copy of `process.env` with Android signing secrets stripped.
+ * Returns a copy of `process.env` with Android signing secrets stripped and Capacitor CLI
+ * telemetry turned off. Capacitor 9 reports runs started by a coding agent without asking.
  *
  * @returns {NodeJS.ProcessEnv}
  */
@@ -41,6 +42,7 @@ function createSecretFreeBuildEnv() {
   for (const key of SIGNING_ENV_KEYS) {
     delete env[key]
   }
+  env.CAP_TELEMETRY_DISABLED = '1'
   return env
 }
 

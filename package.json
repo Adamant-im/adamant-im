@@ -14,7 +14,7 @@
     "type": "git",
     "url": "git+https://github.com/Adamant-im/adamant-im.git"
   },
-  "packageManager": "npm@12.2.2",
+  "packageManager": "npm@12.2.3",
   "engines": {
     "node": ">=24.15.0",
     "npm": ">=12"
@@ -46,8 +46,8 @@
     "electron:build:mac:arm64:notarize": "cross-env APPLE_NOTARIZE=true npm run electron:build:mac:arm64",
     "electron:dev": "vite dev --config electron-vite.config.ts",
     "electron:serve": "vite preview --config electron-vite.config.ts",
-    "android:run": "cap sync && cap run android",
-    "android:open": "cap sync && cap open android",
+    "android:run": "cross-env CAP_TELEMETRY_DISABLED=1 cap sync && cross-env CAP_TELEMETRY_DISABLED=1 cap run android",
+    "android:open": "cross-env CAP_TELEMETRY_DISABLED=1 cap sync && cross-env CAP_TELEMETRY_DISABLED=1 cap open android",
     "android:prebuild": "vue-tsc && vite build --config vite-android.config.ts",
     "android:build": "node scripts/capacitor/build-android.mjs",
     "android:generate-assets": "npx @capacitor/assets generate --android --assetPath capacitor/assets --iconBackgroundColor '#FFF' --iconBackgroundColorDark '#000' --splashBackgroundColor '#FFF' --splashBackgroundColorDark '#000'",
@@ -68,9 +68,9 @@
   },
   "dependencies": {
     "@capacitor-community/file-opener": "^8.0.1",
-    "@capacitor/android": "^8.7.1",
-    "@capacitor/core": "^8.7.1",
-    "@capacitor/filesystem": "^8.1.6",
+    "@capacitor/android": "^9.2.0",
+    "@capacitor/core": "^9.2.0",
+    "@capacitor/filesystem": "^9.0.0",
     "@emoji-mart/data": "^1.2.1",
     "@mdi/js": "^7.4.47",
     "@noble/hashes": "^2.5.0",
@@ -135,7 +135,7 @@
     "zod": "^4.6.7"
   },
   "devDependencies": {
-    "@capacitor/cli": "^8.7.1",
+    "@capacitor/cli": "^9.2.0",
     "@commitlint/cli": "^21.3.0",
     "@commitlint/config-conventional": "^21.3.0",
     "@commitlint/types": "^21.3.0",
@@ -157,7 +157,7 @@
     "autoprefixer": "^10.7.1",
     "cross-env": "^10.1.0",
     "dotenv": "^18.0.10",
-    "electron": "^44.12.2",
+    "electron": "^45.7.0",
     "electron-builder": "^26.18.1",
     "electron-devtools-installer": "^4.0.0",
     "eslint": "^10.17.0",
@@ -180,7 +180,7 @@
     "typescript": "^6.0.3",
     "user-agent-data-types": "^0.4.3",
     "uuid": "^14.0.3",
-    "vite": "^8.4.3",
+    "vite": "^8.4.4",
     "vite-plugin-electron": "^1.2.0",
     "vite-plugin-pwa": "^2.0.0",
     "vite-plugin-vue-devtools": "^8.2.1",
@@ -238,7 +238,6 @@
   ],
   "overrides": {
     "eslint": {
-      "ajv": "^6.14.0",
       "minimatch": "^11.0.8"
     },
     "editorconfig": {
@@ -255,7 +254,6 @@
     },
     "fast-uri@3.1.5": "^3.1.6",
     "@xmldom/xmldom@0.9.10": "^0.9.12",
-    "valibot": "^1.2.0",
     "tar": "^8.0.2",
     "@electron/rebuild": {
       "node-gyp": "^13.2.0"
@@ -285,9 +283,6 @@
     },
     "@eslint/config-array": {
       "minimatch": "^11.0.8"
-    },
-    "@openapitools/openapi-generator-cli": {
-      "glob": "^14.0.6"
     },
     "plist": "^5.2.2"
   }

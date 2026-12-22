@@ -72,6 +72,12 @@ describe('Security hardening: Electron, Android, CSP, Tor, API & CI/CD contracts
     expect(buildAndroid).toContain('env:ANDROID_KEYSTORE_PASSWORD')
     // The path is documented as relative to `./android`, while the tools run in the project root
     expect(buildAndroid).toContain('path.resolve(androidDir, keystoreEnvPath)')
+    // Capacitor 9 reports agent-driven runs without consent unless this variable is set
+    expect(buildAndroid).toContain("env.CAP_TELEMETRY_DISABLED = '1'")
+    const { scripts } = JSON.parse(readRepoFile('package.json'))
+    for (const command of `${scripts['android:run']} && ${scripts['android:open']}`.split(' && ')) {
+      expect(command).toMatch(/^cross-env CAP_TELEMETRY_DISABLED=1 cap /)
+    }
 
     const gradle = readRepoFile('android/app/build.gradle')
     expect(gradle).toContain('minifyEnabled true')

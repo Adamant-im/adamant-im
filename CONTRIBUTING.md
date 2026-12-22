@@ -438,6 +438,15 @@ CSC_LINK=...
 CSC_KEY_PASSWORD=...
 ```
 
+Android builds require:
+
+- JDK 21
+- Android SDK Platform 37
+- Android Studio 2026.1.4 or later to open the project
+
+Capacitor 9 supports Android 8.0 (API 26) and later. The `android:*` npm scripts turn off Capacitor
+CLI telemetry. Set `CAP_TELEMETRY_DISABLED=1` yourself when running `npx cap` directly.
+
 Prepare and open Android project:
 
 ```bash
