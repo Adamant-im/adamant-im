@@ -37,6 +37,9 @@ import admActions from '@/store/modules/adm/adm-actions'
 import admMutations from '@/store/modules/adm/adm-mutations'
 import getAdmState from '@/store/modules/adm/adm-state'
 
+// The tests sign and verify hundreds of real transactions, which takes long on a slow machine
+vi.setConfig({ testTimeout: 30_000 })
+
 function deriveAccount(passphrase: string) {
   const keypair = adamant.makeKeypair(adamant.createPassphraseHash(passphrase)) as {
     publicKey: Buffer
@@ -113,6 +116,17 @@ const signedTransfer = (
   ),
   height: index
 })
+
+/** Payments of which every four have the same timestamp */
+const equalTimeCache = new Map<number, Record<string, any>>()
+function paymentWithEqualTime(index: number) {
+  if (!equalTimeCache.has(index)) {
+    const timestamp = 1_000 + Math.ceil(index / 4)
+    equalTimeCache.set(index, signedTransfer(index, undefined, { timestamp }))
+  }
+  return equalTimeCache.get(index)!
+}
+
 const secondKeyRegistration = sign({
   type: Transactions.SIGNATURE,
   amount: 0,
@@ -318,9 +332,7 @@ describe('ADM payment history', () => {
     'loads all payments if some nodes are %i payments behind and order equal times differently',
     async (lag) => {
       const rows = (newest: number) =>
-        Array.from({ length: newest }, (_, i) => newest - i).map((index) =>
-          signedTransfer(index, undefined, { timestamp: 1_000 + Math.ceil(index / 4) })
-        )
+        Array.from({ length: newest }, (_, i) => paymentWithEqualTime(newest - i))
       const network = createNetwork(rows(75))
       network.lag = ({ index }) => (index % 2 ? lag : 0)
       network.order = ({ index }) => (index % 2 ? 'reversed' : 'direct')
@@ -883,7 +895,7 @@ describe('Chat polling', () => {
     secondKey.isAvailable = true
     await store.dispatch('chat/getNewMessages')
     expect(receivedHeights(store)).toHaveLength(1_050)
-  }, 30_000)
+  })
 
   it('keeps a chat in the list if the second signature of its last message cannot be checked', async () => {
     const secondKey = createSecondKeyAnswer()
