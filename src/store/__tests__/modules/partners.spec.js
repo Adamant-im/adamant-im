@@ -41,6 +41,7 @@ describe('partners actions.saveContactsList', () => {
 
     const state = {
       list,
+      lastUpdate: Date.now() - 120_000,
       lastChange: Date.now() - 60_000
     }
 
@@ -61,5 +62,16 @@ describe('partners actions.saveContactsList', () => {
     expect(payload[`U1${String(170).padStart(18, '0')}`]).toEqual({ displayName: 'Contact 170' })
     expect(Object.keys(payload)).toHaveLength(172)
     expect(JSON.stringify(payload).length).toBeLessThan(JSON.stringify(list).length)
+  })
+
+  it('does not broadcast contact list overwrite before initial KVS contacts have loaded', async () => {
+    const state = {
+      list: createPartnersListState(),
+      lastUpdate: 0,
+      lastChange: Date.now() - 60_000
+    }
+
+    await actions.saveContactsList({ state })
+    expect(storeValueMock).not.toHaveBeenCalled()
   })
 })

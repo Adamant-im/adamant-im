@@ -87,8 +87,10 @@ describe('Client health-check sync thresholds', () => {
     nodeB.healthcheckAttemptCount = 1
     client.exposeUpdateSyncStatuses()
 
+    // With 2 of 4 nodes responding (50% >= 30%), sync status recalculates; in a 1-vs-1 height tie
+    // neither single node is allowed to eclipse the other, so both remain in sync.
     expect(nodeA.outOfSync).toBe(false)
-    expect(nodeB.outOfSync).toBe(true)
+    expect(nodeB.outOfSync).toBe(false)
   })
 
   it('recalculates sync statuses for subsequent checks only after 100% responses', () => {

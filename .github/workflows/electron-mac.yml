@@ -6,8 +6,8 @@ on:
       - master
       - dev
 
-env:
-  GH_TOKEN: ${{ secrets.github_token }}
+permissions:
+  contents: read
 
 jobs:
   release:
@@ -15,15 +15,16 @@ jobs:
 
     steps:
       - name: Checkout repository 🛎️
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           submodules: true
+          persist-credentials: false
 
       - name: Setup Node version 🍀
         uses: ./.github/actions/setup-node
 
       - name: Install dependencies ⚙️
-        run: npm ci
+        run: npm ci --ignore-scripts
 
       - name: Verify generated wallet data 🔍
         run: npm run wallets:data:check
@@ -44,9 +45,17 @@ jobs:
           APPLE_NOTARIZE: 'true' # notarize and staple the app and DMGs after build
         run: ./node_modules/.bin/electron-builder
 
+      - name: Generate SHA-256 checksums 🔐
+        run: |
+          (
+            cd release-electron
+            shasum -a 256 *.dmg > SHA256SUMS.txt
+          )
+
       - name: Save artifacts
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: macos-release-app
           path: |
             release-electron/*.dmg
+            release-electron/SHA256SUMS.txt

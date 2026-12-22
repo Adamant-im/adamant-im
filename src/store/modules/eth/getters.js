@@ -9,9 +9,5 @@ export default {
     return state.gasPrice || DEFAULT_GAS_PRICE
   },
 
-  privateKey: (state) => state.privateKey,
-
-  web3Account: (state) => state.web3Account,
-
   ...baseGetters
 }

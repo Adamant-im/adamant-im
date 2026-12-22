@@ -2,7 +2,7 @@
   <div :class="classes.root">
     <AChatFileLoader v-if="isImage" :transaction="transaction" :partnerId="partnerId" :file="file">
       <template #default="{ fileUrl, error, isLoading, uploadProgress }">
-        <div v-if="error" :class="classes.errorWrapper">
+        <div v-if="error" :class="classes.errorWrapper" @click="$emit('click')">
           <div :class="classes.error">
             <v-tooltip location="bottom">
               <template #activator="{ props }">
@@ -73,6 +73,10 @@ import { computed } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { NormalizedChatMessageTransaction } from '@/lib/chat/helpers'
 import { LocalFile, isLocalFile, formatBytes, extractFileExtension } from '@/lib/files'
+import {
+  sanitizeAttachmentExtension,
+  sanitizeAttachmentFileName
+} from '@/lib/files/nativeAttachmentPath'
 import { FileAsset } from '@/lib/adamant-api/asset'
 import { MAX_FILE_EXTENSION_DISPLAY_LENGTH } from '@/lib/constants'
 import IconFile from '@/components/icons/common/IconFile.vue'
@@ -118,16 +122,16 @@ const isImage = computed(() => {
   return ['jpg', 'jpeg', 'png'].includes(props.file.extension!)
 })
 
-const fileName = computed(() =>
-  isLocalFile(props.file) ? props.file.file.name : props.file.name || 'UNNAMED'
-)
+const fileName = computed(() => {
+  const rawName = isLocalFile(props.file) ? props.file.file.name : props.file.name || 'UNNAMED'
+  return sanitizeAttachmentFileName(rawName, 'UNNAMED')
+})
 
 const fileExtension = computed(() => {
-  if (isLocalFile(props.file)) {
-    return extractFileExtension(props.file.file.name)
-  } else {
-    return props.file.extension
-  }
+  const rawExtension = isLocalFile(props.file)
+    ? extractFileExtension(props.file.file.name)
+    : props.file.extension
+  return rawExtension ? sanitizeAttachmentExtension(rawExtension) || undefined : undefined
 })
 
 const fileExtensionDisplay = computed(() => {
@@ -228,6 +232,7 @@ const uploadProgress = computed(() => {
     justify-content: space-around;
     width: 100%;
     height: 100%;
+    cursor: pointer;
     font-weight: var(--a-chat-file-error-font-weight);
     background-color: var(--a-chat-attachment-error-surface);
   }

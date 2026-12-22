@@ -22,6 +22,10 @@ import IconFile from '@/components/icons/common/IconFile.vue'
 import { FileAsset } from '@/lib/adamant-api/asset'
 import { formatBytes, formatFileExtension } from '@/lib/files'
 import {
+  buildSafeAttachmentFileName,
+  sanitizeAttachmentExtension
+} from '@/lib/files/nativeAttachmentPath'
+import {
   CHAT_MODAL_FILE_ICON_SIZE,
   CHAT_MODAL_FILE_MAX_HEIGHT,
   CHAT_MODAL_FILE_MAX_WIDTH
@@ -44,18 +48,15 @@ export default defineComponent({
     }
   },
   setup(props) {
-    const fileExtension = computed(() => formatFileExtension(props.file.extension))
+    const fileExtension = computed(() => {
+      const sanitizedExt = props.file.extension
+        ? sanitizeAttachmentExtension(props.file.extension)
+        : undefined
+      return formatFileExtension(sanitizedExt || undefined)
+    })
 
     const fileName = computed(() => {
-      const { name = '', extension } = props.file
-
-      if (extension) {
-        return `${name}.${extension}`
-      } else if (name) {
-        return `${name}`
-      }
-
-      return 'UNNAMED'
+      return buildSafeAttachmentFileName(props.file.name, props.file.extension, 'UNNAMED')
     })
 
     const fileSize = computed(() => props.file.size)

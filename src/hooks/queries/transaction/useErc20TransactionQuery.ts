@@ -1,6 +1,7 @@
 import { MaybeRef, unref } from 'vue'
 import { useStore } from 'vuex'
 import { useQuery } from '@tanstack/vue-query'
+import { getSessionId } from '@/lib/accountSession'
 import { eth } from '@/lib/nodes'
 import { CryptoSymbol } from '@/lib/constants'
 import { Erc20Transaction } from '@/lib/nodes/types/transaction'
@@ -13,16 +14,16 @@ export function useErc20TransactionQuery(crypto: CryptoSymbol) {
     const store = useStore()
 
     return useQuery<Erc20Transaction | PendingTransaction>({
-      queryKey: ['transaction', crypto, transactionId],
+      queryKey: ['transaction', crypto, getSessionId(), transactionId],
       queryFn: () => eth.getErc20Transaction(unref(transactionId), store.state.eth.address, crypto),
       initialData: () => {
-        const pendingTransaction = PendingTxStore.get(crypto)
+        const pendingTransaction = PendingTxStore.get(crypto, store.state.eth.address)
         if (pendingTransaction?.id === unref(transactionId)) {
           return pendingTransaction
         }
       },
-      retry: retryFactory(crypto, unref(transactionId)),
-      retryDelay: retryDelayFactory(crypto, unref(transactionId)),
+      retry: retryFactory(crypto, transactionId, () => store.state.eth.address),
+      retryDelay: retryDelayFactory(crypto, transactionId, () => store.state.eth.address),
       refetchInterval: ({ state }) =>
         refetchIntervalFactory(crypto, state.status, state.data, state.error),
       refetchOnWindowFocus: false,

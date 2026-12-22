@@ -2,7 +2,6 @@ import { mergeConfig, defineConfig } from 'vite'
 import { VitePWA } from 'vite-plugin-pwa'
 
 import viteBaseConfig from './vite-base.config.ts'
-import { manifest } from './vite-config/manifest.ts'
 import { excludeScreenshotsPlugin } from './vite-config/plugins/excludeScreenshotsPlugin.ts'
 import { networkConfigPlugin } from './vite-config/plugins/networkConfigPlugin.ts'
 
@@ -13,21 +12,15 @@ export default mergeConfig(
       outDir: './dist-android'
     },
     plugins: [
-      networkConfigPlugin('android'),
+      // Ship a self-destroying worker under the legacy filename so existing Android upgrades
+      // unregister the previously installed precaching Service Worker instead of staying stuck
+      // on an older cached bundle.
       VitePWA({
-        registerType: 'autoUpdate',
-        srcDir: 'src',
+        selfDestroying: true,
         filename: 'service-worker.js',
-        devOptions: {
-          enabled: false
-        },
-        manifest: manifest,
-        manifestFilename: 'manifest.json',
-        workbox: {
-          globPatterns: ['**/*.{js,css,html,ico,png,svg,wasm}'],
-          maximumFileSizeToCacheInBytes: 5000000 // 5 MiB
-        }
+        manifest: false
       }),
+      networkConfigPlugin('android'),
       excludeScreenshotsPlugin()
     ]
   })

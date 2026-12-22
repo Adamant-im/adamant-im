@@ -71,7 +71,7 @@ describe('indexed DB password startup', () => {
     await vi.waitFor(() => {
       expect(store.dispatch).toHaveBeenCalledWith('removePassword')
     })
-    expect(store.commit).toHaveBeenCalledWith('reset')
+    expect(store.dispatch).toHaveBeenCalledWith('logout')
     expect(routerPushMock).toHaveBeenCalledWith('/')
   })
 
@@ -85,7 +85,7 @@ describe('indexed DB password startup', () => {
     await vi.waitFor(() => {
       expect(store.dispatch).toHaveBeenCalledWith('removePassword')
     })
-    expect(store.commit).toHaveBeenCalledWith('reset')
+    expect(store.dispatch).toHaveBeenCalledWith('logout')
     expect(routerPushMock).toHaveBeenCalledWith('/')
   })
 

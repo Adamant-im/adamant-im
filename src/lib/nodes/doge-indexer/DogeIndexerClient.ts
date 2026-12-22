@@ -2,7 +2,7 @@ import type { AxiosRequestConfig } from 'axios'
 import { NODE_LABELS } from '@/lib/nodes/constants'
 import type { NodeInfo } from '@/types/wallets'
 import { DogeIndexer } from './DogeIndexer'
-import { Client } from '../abstract.client'
+import { Client, RequestCancelledError } from '../abstract.client'
 import { NB_BLOCKS } from './constants'
 import { normalizeTransaction } from './utils'
 import { NodeStatus } from './types/api/node-status'
@@ -24,6 +24,8 @@ export type DogeIndexerHistorySession = {
   node: string
   /** Generation counter of the history session */
   generation: number
+  /** Per-walk cancellation signal aborted when the overall deadline expires or failover occurs */
+  signal?: AbortSignal
   get<Response = any, Params = any>(path: string, params?: Params): Promise<Response>
 }
 
@@ -45,13 +47,18 @@ export class DogeIndexerClient extends Client<DogeIndexer> {
     params?: Params,
     requestConfig?: AxiosRequestConfig<Params, Params>
   ): Promise<Response> {
-    return this.requestWithRetry((node) =>
-      node.request<Response, Params>(method, path, params, requestConfig)
+    return this.requestWithRetry(
+      (node, { signal }) =>
+        node.request<Response, Params>(method, path, params, { ...requestConfig, signal }),
+      { signal: requestConfig?.signal as AbortSignal | undefined }
     )
   }
 
   async getTransaction(transactionId: string, address: string) {
-    const transaction = await this.request<Transaction>('GET', `/api/tx/${transactionId}`)
+    const transaction = await this.request<Transaction>(
+      'GET',
+      `/api/tx/${encodeURIComponent(transactionId)}`
+    )
 
     return normalizeTransaction(transaction, address)
   }
@@ -59,7 +66,7 @@ export class DogeIndexerClient extends Client<DogeIndexer> {
   async getTransactions(address: string, params: GetTransactionsParams = {}) {
     const response = await this.request<GetTransactionsResponse, GetTransactionsParams>(
       'GET',
-      `/api/addrs/${address}/txs`,
+      `/api/addrs/${encodeURIComponent(address)}/txs`,
       params
     )
     const transactions = Array.isArray(response)
@@ -70,7 +77,11 @@ export class DogeIndexerClient extends Client<DogeIndexer> {
   }
 
   async getUnspents(address: string, params: GetUnspentsParams = { noCache: 1 }) {
-    return this.request<UTXO[], GetUnspentsParams>('GET', `/api/addr/${address}/utxo`, params)
+    return this.request<UTXO[], GetUnspentsParams>(
+      'GET',
+      `/api/addr/${encodeURIComponent(address)}/utxo`,
+      params
+    )
   }
 
   /**
@@ -86,11 +97,14 @@ export class DogeIndexerClient extends Client<DogeIndexer> {
   }
 
   async getAddress(address: string) {
-    return this.request<AddressInfo>('GET', `/api/addr/${address}`)
+    return this.request<AddressInfo>('GET', `/api/addr/${encodeURIComponent(address)}`)
   }
 
   async getBalance(address: string) {
-    const balance = await this.request<Balance>('GET', `/api/addr/${address}/balance`)
+    const balance = await this.request<Balance>(
+      'GET',
+      `/api/addr/${encodeURIComponent(address)}/balance`
+    )
 
     return Number(balance)
   }
@@ -113,16 +127,27 @@ export class DogeIndexerClient extends Client<DogeIndexer> {
    * @param walk Callback receiving the scoped session bound to the selected node
    */
   async walkHistory<T>(walk: (session: DogeIndexerHistorySession) => Promise<T>): Promise<T> {
-    return this.requestHistoryWithRetry((node, generation) =>
-      walk(this.createSession(node, generation))
+    return this.requestHistoryWithRetry((node, generation, signal) =>
+      walk(this.createSession(node, generation, signal))
     )
   }
 
-  private createSession(node: DogeIndexer, generation: number): DogeIndexerHistorySession {
+  private createSession(
+    node: DogeIndexer,
+    generation: number,
+    signal?: AbortSignal
+  ): DogeIndexerHistorySession {
     return {
       node: node.url,
       generation,
-      get: (path, params) => node.request('GET', path, params)
+      signal,
+      get: (path, params) => {
+        if (signal?.aborted) {
+          return Promise.reject(new RequestCancelledError('DOGE history walk cancelled'))
+        }
+
+        return node.request('GET', path, params, signal ? { signal } : undefined)
+      }
     }
   }
 }

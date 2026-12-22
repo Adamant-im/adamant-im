@@ -10,28 +10,37 @@ on:
   push:
     branches:
       - master
-      - feat/release-drafter
   workflow_dispatch:
+
+permissions:
+  contents: read
 
 jobs:
   release-draft:
     runs-on: ubuntu-latest
+    permissions:
+      contents: write
     steps:
       - name: Checkout target repository
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
 
       - name: Setup Node.js
         uses: ./.github/actions/setup-node
 
-      - name: Install dependencies
-        run: npm install @octokit/rest @octokit/graphql
+      - name: Install pinned release-notes dependencies
+        run: npm install --no-save --ignore-scripts @octokit/rest@22.0.1 @octokit/graphql@9.0.6
 
-      - name: Download release-notes.js
+      - name: Download and verify pinned release-notes.js
         run: |
           mkdir -p .github/scripts
           curl -fsSL \
-            "https://raw.githubusercontent.com/Adamant-im/.github/main/.github/scripts/release-notes.js" \
+            "https://raw.githubusercontent.com/Adamant-im/.github/4ffde6598a3dc2d6c65e21dfad1108f87f556abd/.github/scripts/release-notes.js" \
             -o .github/scripts/release-notes.js
+          printf '%s  %s\n' \
+            '32b9d87287e3f8f507a47471d447680e68cd3fc6899197df5b917abc5f350123' \
+            '.github/scripts/release-notes.js' | sha256sum -c -
 
       - name: Run release notes script
         run: node .github/scripts/release-notes.js

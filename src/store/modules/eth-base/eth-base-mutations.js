@@ -18,12 +18,12 @@ export default {
     state.balanceActualUntil = value
   },
 
-  /** Set ETH account */
+  /** Set public ETH account metadata (secrets are held exclusively in `eth-key-vault.ts`) */
   account(state, account) {
     state.address = account.address
     state.publicKey = account.publicKey
-    state.privateKey = account.privateKey
-    state.web3Account = account.web3Account
+    state.privateKey = ''
+    state.web3Account = undefined
   },
 
   /** Sets a flag, indicating that the oldest transaction has been retrieved for this account */

@@ -51,6 +51,7 @@
         <div v-if="transaction.isReply" class="a-chat__quoted-message">
           <quoted-message
             :message-id="transaction.asset.replyto_id"
+            :partner-id="partnerId"
             @click="$emit('click:quotedMessage', transaction.asset.replyto_id)"
           />
         </div>
@@ -73,20 +74,20 @@
       <ImageLayout
         v-if="hasImagesOnly"
         :partnerId="partnerId"
-        :images="transaction.localFiles || transaction.asset.files"
+        :images="files"
         :transaction="transaction"
         @click:image="openModal"
       />
       <InlineLayout
         v-else
         :partnerId="partnerId"
-        :files="transaction.localFiles || transaction.asset.files"
+        :files="files"
         :transaction="transaction"
         @click:file="openModal"
       />
 
       <AChatImageModal
-        :files="transaction.asset.files"
+        :files="assetFiles"
         :transaction="transaction"
         :index="currentIndex"
         :modal="isModalOpen"
@@ -101,7 +102,6 @@
 </template>
 
 <script lang="ts">
-import { FileAsset } from '@/lib/adamant-api/asset'
 import { ref, computed, defineComponent, PropType } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useStore } from 'vuex'
@@ -110,10 +110,11 @@ import { mdiCheck } from '@mdi/js'
 import { useFormatMessage } from '../hooks/useFormatMessage'
 import { usePartnerId } from '../hooks/usePartnerId'
 import { useTransactionTime } from '../hooks/useTransactionTime'
+import { FileAsset } from '@/lib/adamant-api/asset'
 import { NormalizedChatMessageTransaction } from '@/lib/chat/helpers'
-import { isLocalFile } from '@/lib/files'
+import { isFileAsset, isLocalFile, LocalFile } from '@/lib/files'
 import { downloadFile, isStringEqualCI } from '@/lib/textHelpers'
-import { TransactionStatus, tsIcon } from '@/lib/constants'
+import { TransactionStatus, tsIcon, RECEIVED_MAX_FILE_COUNT } from '@/lib/constants'
 import QuotedMessage from '../QuotedMessage.vue'
 import SafeHtml from '@/components/common/SafeHtml'
 import { useSwipeLeft } from '@/hooks/useSwipeLeft'
@@ -205,17 +206,28 @@ export default defineComponent({
       emit('longpress')
     }
 
-    const hasImagesOnly = computed(() => {
-      const files = props.transaction.localFiles || (props.transaction.asset.files as FileAsset[])
+    // Messages saved by the versions that did not check the files may still have malformed ones
+    const assetFiles = computed<FileAsset[]>(() => {
+      const files: unknown = props.transaction.asset?.files
 
-      return files.every((file) => {
-        if (isLocalFile(file)) {
-          return file.file.isImage
-        }
-
-        return ['jpg', 'jpeg', 'png'].includes(file.extension!)
-      })
+      return Array.isArray(files) ? files.filter(isFileAsset).slice(0, RECEIVED_MAX_FILE_COUNT) : []
     })
+
+    const files = computed<Array<FileAsset | LocalFile>>(() => {
+      const localFiles = (props.transaction.localFiles ?? []).filter(isLocalFile)
+
+      return localFiles.length > 0 ? localFiles : assetFiles.value
+    })
+
+    const hasImagesOnly = computed(
+      () =>
+        files.value.length > 0 &&
+        files.value.every((file) =>
+          isLocalFile(file)
+            ? file.file.isImage
+            : ['jpg', 'jpeg', 'png'].includes(file.extension ?? '')
+        )
+    )
 
     return {
       t,
@@ -237,6 +249,8 @@ export default defineComponent({
       isModalOpen,
       openModal,
       closeModal,
+      assetFiles,
+      files,
       hasImagesOnly
     }
   }

@@ -70,6 +70,8 @@ export function signTransaction(
   timeDelta: number
 ): RegisterAnyTransaction
 
+export function lock(): void
+
 export function unlock(passphrase: string): string
 
 export type CurrentAccount = Omit<AccountDto, 'balance' | 'unconfirmedBalance'> & {
@@ -116,7 +118,12 @@ export function storeValue(
   encode?: boolean
 ): Promise<SetKVSResponseDto>
 
-export function getStored(key: string, ownerAddress: string, records?: number): Promise<unknown>
+export function getStored(
+  key: string,
+  ownerAddress?: string,
+  records?: number,
+  options?: { requireEncrypted?: boolean; throwOnUnavailable?: boolean }
+): Promise<unknown>
 
 export function sendTokens(to: string, amount: number): Promise<TransferTokenResponseDto>
 export function getDelegates(limit: number, offset: number): Promise<GetDelegatesResponseDto>
@@ -133,30 +140,57 @@ export function storeCryptoAddress(crypto: CryptoSymbol, address: string): Promi
 
 type GetTransactionsOptions = Pick<
   TransactionsApiGetTransactionsRequest,
-  'minAmount' | 'toHeight' | 'fromHeight' | 'type' | 'orderBy'
+  'minAmount' | 'toHeight' | 'fromHeight' | 'type' | 'orderBy' | 'offset'
 >
+
+/** Position of an authentic transaction in a list, see `walkOffsetPages()` */
+type TransactionRow = { id: string; timestamp: number; height: number | null }
+
+type VerifiedHistoryTransactions = Pick<GetTransactionsResponseDto, 'transactions'> & {
+  rows: TransactionRow[]
+  postponed: GetTransactionsResponseDto['transactions']
+  minHeight: number
+  maxHeight: number
+}
+
 export function getTransactions(
   options: GetTransactionsOptions
-): Promise<GetTransactionsResponseDto>
+): Promise<GetTransactionsResponseDto & VerifiedHistoryTransactions & { fetchedCount: number }>
+
+export function verifyPostponedTransactions(
+  transactions: GetTransactionsResponseDto['transactions']
+): Promise<VerifiedHistoryTransactions>
 
 export function getTransaction(
-  id: string,
-  returnAsset?: 0 | 1
-): Promise<AnyTransaction | QueuedTransaction | null>
+  id: string
+): Promise<((AnyTransaction | QueuedTransaction) & { isInclusionCorroborated: boolean }) | null>
 
 export function getChats(
   from?: number,
   offset?: number,
-  orderBy?: 'asc' | 'desc'
-): Promise<{
-  count: number
+  orderBy?: 'asc' | 'desc',
+  options?: { limit?: number; isProcessed?: (id: string) => boolean }
+): Promise<
+  ProcessedChatTransactions & { count: number; nodeTimestamp: number; fetchedCount: number }
+>
+
+export function retryPostponedChats(
+  transactions: ChatMessageTransaction[]
+): Promise<ProcessedChatTransactions>
+
+type ProcessedChatTransactions = {
   transactions: Array<DecodedChatMessageTransaction>
-  nodeTimestamp: number
-}>
+  rows: TransactionRow[]
+  highestTransaction: { id: string; height: number } | null
+  postponed: ChatMessageTransaction[]
+}
+
+export function confirmChatHeight(transaction: { id: string; height: number }): Promise<number>
 
 export type DecodedChatMessageTransaction = ChatMessageTransaction & {
   message: string | object
   i18n: boolean
+  isInclusionCorroborated?: boolean
 }
 
 export function decodeChat(
@@ -175,6 +209,26 @@ export function getVerifiedCounterpartyPublicKey(
   address: string
 ): string
 
+export function isPublicKeyBoundToAddress(address: string, publicKey: string): boolean
+
+export function isTransactionParticipant(transaction: unknown, address: string): boolean
+
+export function isTransactionBetweenPair(
+  transaction: unknown,
+  address1: string,
+  address2: string
+): boolean
+
+export function isTransactionSignatureValid(transaction: unknown): boolean
+
+export function verifyTransactionSignature(transaction: unknown): Promise<boolean>
+
+/** Accepts a missing signature: only for the `/api/chatrooms/{address}` previews */
+export function isTransactionSignatureValidOrAbsent(transaction: unknown): boolean
+
+/** Removes `status` and `isInclusionCorroborated`, which only the app itself may set */
+export function omitLocalTransactionFields<T>(transaction: T): T
+
 export function cacheVerifiedPublicKey(address: string, publicKey: string): boolean
 
 export function getI18nMessage(message: string, senderId: string): string
@@ -187,7 +241,11 @@ export type CurrentAccountWithPassphrase = CurrentAccount & {
 
 export function loginViaPassword(
   password: string,
-  store: Store<RootState>
+  store: Store<RootState>,
+  options?: {
+    isAttemptActive?: () => boolean
+    onOfflineUnlock?: (account: CurrentAccountWithPassphrase) => Promise<void> | void
+  }
 ): Promise<CurrentAccountWithPassphrase>
 
 type GetChatRoomsParams = Pick<
@@ -208,6 +266,14 @@ type GetChatRoomMessagesParams = Pick<
 export function getChatRoomMessages(
   address1: string,
   address2: string,
-  params: GetChatRoomMessagesParams,
-  recursive: boolean = false
-): Promise<Array<ReturnType<typeof decodeChat>>>
+  params?: GetChatRoomMessagesParams,
+  recursive?: boolean,
+  position?: { oldestTimestamp?: number }
+): Promise<{
+  participants: unknown
+  messages: Array<ReturnType<typeof decodeChat>>
+  lastOffset: number
+  oldestTimestamp?: number
+  isComplete: boolean
+  error?: Error
+}>

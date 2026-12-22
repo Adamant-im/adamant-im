@@ -1,7 +1,11 @@
 import { Marked } from 'marked'
 import DOMPurify, { type Config as DOMPurifyConfig } from 'dompurify'
 
-import { ALLOWED_URI_SCHEME_ALTERNATION, hasAllowedUriScheme } from '@/lib/uriSchemes'
+import {
+  ALLOWED_URI_SCHEME_ALTERNATION,
+  hasAllowedUriScheme,
+  stripIgnoredUriChars
+} from '@/lib/uriSchemes'
 
 // The U+2028 character (LINE SEPARATOR) is sometimes used as a line break, but it is treated as a space in some web environments,
 // causing unexpected rendering issues. To avoid this, it's recommended to replace it with a standard line break character such as `\n`.
@@ -12,24 +16,19 @@ const LINE_SEPARATOR = /\u2028/g
 export const LINE_BREAK_SYMBOL = '↵'
 const LINE_BREAK_VISUAL = `${LINE_BREAK_SYMBOL} `
 
-/**
- * Whether `href` is a `mailto:` address with a dotted domain: one `@` in the recipient part,
- * a non-empty local part, no whitespace or ASCII control characters, and no empty domain label.
- * A second `@` anywhere (including query/fragment) is still rejected so extra recipients or
- * hidden headers fall back to displaying the raw URL. Plain string checks run in linear time
- * and constant extra space. The old `/^(mailto):[^@]+@[^@]+\.[^@]+$/i` let both domain
- * quantifiers take dots, which backtracked quadratically on dot-heavy targets (#1053).
- */
-export function isMailtoAddress(href: string): boolean {
-  if (href.slice(0, 7).toLowerCase() !== 'mailto:') return false
-
-  const rest = href.slice(7)
-  if (/\s/.test(rest)) return false
-
-  for (let i = 0; i < rest.length; i++) {
-    const code = rest.charCodeAt(i)
-    if (code <= 0x1f || code === 0x7f) return false
+function hasControlOrLineBreakChars(value: string): boolean {
+  for (let i = 0; i < value.length; i++) {
+    const code = value.charCodeAt(i)
+    if (code <= 0x1f || code === 0x7f || code === 0x85 || code === 0x2028 || code === 0x2029) {
+      return true
+    }
   }
+  return false
+}
+
+function isValidMailtoPayload(rest: string, { allowQuerySpaces = false } = {}): boolean {
+  if (hasControlOrLineBreakChars(rest)) return false
+  if (!allowQuerySpaces && /\s/.test(rest)) return false
 
   const at = rest.indexOf('@')
   if (at <= 0 || rest.includes('@', at + 1)) return false
@@ -41,6 +40,9 @@ export function isMailtoAddress(href: string): boolean {
   if (fragmentIndex !== -1 && fragmentIndex < addressEnd) addressEnd = fragmentIndex
   if (at >= addressEnd) return false
 
+  const address = rest.slice(0, addressEnd)
+  if (/\s/.test(address)) return false
+
   const domain = rest.slice(at + 1, addressEnd)
   return (
     domain.includes('.') &&
@@ -48,6 +50,29 @@ export function isMailtoAddress(href: string): boolean {
     !domain.endsWith('.') &&
     !domain.includes('..')
   )
+}
+
+/**
+ * Whether `href` is a `mailto:` address with a dotted domain: one `@` in the recipient part,
+ * a non-empty local part, no whitespace or ASCII control characters, and no empty domain label.
+ * A second `@` anywhere (including query/fragment) is rejected in both raw and percent-decoded
+ * forms so extra recipients (`%40`) or header-injection sequences (`%0d`, `%0a`, `%00`) fall back
+ * to plain text. Plain string checks run in linear time and constant extra space (#1053).
+ */
+export function isMailtoAddress(href: string): boolean {
+  if (href.slice(0, 7).toLowerCase() !== 'mailto:') return false
+
+  const rest = href.slice(7)
+  if (!isValidMailtoPayload(rest, { allowQuerySpaces: false })) return false
+
+  let decodedRest: string
+  try {
+    decodedRest = decodeURIComponent(rest)
+  } catch {
+    return false
+  }
+
+  return isValidMailtoPayload(decodedRest, { allowQuerySpaces: true })
 }
 
 /**
@@ -155,10 +180,12 @@ renderer.link = function ({ href, text }) {
   // Both the attribute and the label are escaped: an unescaped quote in `href` used to close
   // the inline `onClick` attribute and let the rest of the URL become a second,
   // attacker-chosen attribute such as `onmouseover`.
-  const isEmail = isMailtoAddress(href)
-  const isLink = !isEmail && hasAllowedUriScheme(href)
+  const normalizedHref = stripIgnoredUriChars(href)
+  const isMailtoScheme = normalizedHref.slice(0, 7).toLowerCase() === 'mailto:'
+  const isEmail = isMailtoScheme && isMailtoAddress(href)
+  const isLink = !isMailtoScheme && hasAllowedUriScheme(href)
 
-  // Unsupported protocol: render the label as plain text, as before
+  // Unsupported or malformed protocol (including invalid `mailto:`): render label as plain text
   if (!isLink && !isEmail) {
     return escapeHtml(text)
   }
@@ -166,7 +193,11 @@ renderer.link = function ({ href, text }) {
   const safeHref = escapeHtml(href)
 
   if (isEmail) {
-    return `<a href="${safeHref}">${escapeHtml(text)}</a>`
+    // Display the actual email target rather than attacker-controlled link text to prevent label
+    // spoofing, without adding an unnecessary `mailto:` prefix for plain email addresses.
+    const emailTarget = href.slice(7)
+    const displayLabel = text === emailTarget ? text : emailTarget
+    return `<a href="${safeHref}">${escapeHtml(displayLabel)}</a>`
   }
 
   // The URL itself is shown as the label, which is the pre-existing behaviour

@@ -18,6 +18,8 @@
           :type="showPassword ? 'text' : 'password'"
           variant="underlined"
           :label="t('login_via_password.enter_password')"
+          :hint="t('login_via_password.popup_hint')"
+          persistent-hint
           :name="Date.now().toString()"
           @keyup.enter="submit"
         >
@@ -107,6 +109,7 @@ const store = useStore()
 const { t } = useI18n()
 const className = 'password-set-dialog'
 
+const MIN_PASSWORD_LENGTH = 8
 const password = ref('')
 const showSpinner = ref(false)
 const disabledButton = ref(false)
@@ -116,11 +119,15 @@ const userPasswordAgreementLink = UserPasswordArticleLink
 const show = computed({
   get: () => props.modelValue,
   set: (value) => {
+    if (!value) {
+      password.value = ''
+      showPassword.value = false
+    }
     emit('update:modelValue', value)
   }
 })
 
-const isValidForm = computed(() => password.value.length > 0)
+const isValidForm = computed(() => password.value.length >= MIN_PASSWORD_LENGTH)
 
 const openLink = (link: string) => {
   openExternalLink(link)
@@ -156,6 +163,8 @@ const submit = () => {
       logger.log('password-set-dialog', 'warn', err)
     })
     .finally(() => {
+      password.value = ''
+      showPassword.value = false
       disabledButton.value = false
       showSpinner.value = false
       show.value = false

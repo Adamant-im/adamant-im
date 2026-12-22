@@ -3,6 +3,12 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 const addOutputMock = vi.fn()
 
 vi.mock('bitcoinjs-lib', () => ({
+  Transaction: {
+    fromHex: () => ({
+      getId: () => 'a'.repeat(64),
+      outs: [{ value: 6000n }]
+    })
+  },
   Psbt: class {
     setVersion() {}
 

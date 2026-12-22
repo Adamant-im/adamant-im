@@ -1,5 +1,6 @@
 import Queue from 'promise-queue'
 import * as admApi from '@/lib/adamant-api'
+import { createSessionGuard } from '@/lib/accountSession'
 
 const maxConcurent = 1
 const maxQueue = Infinity
@@ -14,7 +15,11 @@ const queue = new Queue(maxConcurent, maxQueue)
  * @returns {Promise}
  */
 export function queueMessage(message, recipientId, type) {
+  const session = createSessionGuard()
+
   return queue.add(() => {
+    session.assertActive()
+
     return admApi.sendMessage({
       to: recipientId,
       message,
@@ -29,5 +34,11 @@ export function queueMessage(message, recipientId, type) {
  * @returns {Promise}
  */
 export function queueSignedMessage(signedTransaction) {
-  return queue.add(() => admApi.sendSignedTransaction(signedTransaction))
+  const session = createSessionGuard()
+
+  return queue.add(() => {
+    session.assertActive()
+
+    return admApi.sendSignedTransaction(signedTransaction)
+  })
 }

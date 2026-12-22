@@ -1,8 +1,11 @@
 import { FetchStatus, TransactionStatus } from '@/lib/constants'
+import { createSessionGuard, SessionChangedError } from '@/lib/accountSession'
+import { RequestCancelledError } from '@/lib/nodes/abstract.client'
 import baseActions from '../btc-base/btc-base-actions'
 import BtcApi from '../../../lib/bitcoin/bitcoin-api'
 import { btcIndexer } from '../../../lib/nodes'
 import { logger } from '@/utils/devTools/logger'
+import { MAX_BTC_FEE_RATE_SAT_PER_VBYTE } from './btc-getters'
 
 const TX_CHUNK_SIZE = 25
 
@@ -31,32 +34,53 @@ const latestConfirmedHash = (context) => {
   return latest && latest.hash
 }
 
+const assertWalkActive = (accountSession, session) => {
+  accountSession.assertActive()
+  if (session?.signal?.aborted) {
+    throw new RequestCancelledError('BTC history walk cancelled')
+  }
+}
+
 const customActions = (getApi) => ({
   updateStatus(context) {
     const api = getApi()
 
     if (!api) return
+    const session = createSessionGuard()
+    const address = context.state.address
+
     btcIndexer
-      .getBalance(context.state.address)
+      .getBalance(address)
       .then((balance) => {
+        if (!session.isActive()) return
         context.commit('status', { balance })
         context.commit('setBalanceStatus', FetchStatus.Success)
       })
       .catch((err) => {
+        if (!session.isActive()) return
         context.commit('setBalanceStatus', FetchStatus.Error)
         logger.log('btc-actions', 'warn', err)
       })
 
     // The unspent transactions are needed to estimate the fee
     btcIndexer
-      .getUnspents(context.state.address)
-      .then((utxo) => context.commit('utxo', utxo))
+      .getUnspents(address)
+      .then((utxo) => {
+        if (!session.isActive()) return
+        context.commit('utxo', utxo)
+      })
       .catch((err) => logger.log('btc-actions', 'warn', err))
 
     // The estimated fee rate is also needed
     btcIndexer
       .getFeeRate()
-      .then((rate) => context.commit('feeRate', rate['2']))
+      .then((rate) => {
+        if (!session.isActive()) return
+        const feeRate = Number(rate?.['2'])
+        if (Number.isFinite(feeRate) && feeRate > 0) {
+          context.commit('feeRate', Math.min(feeRate, MAX_BTC_FEE_RATE_SAT_PER_VBYTE))
+        }
+      })
       .catch((err) => logger.log('btc-actions', 'warn', err))
 
     // Last block height
@@ -66,10 +90,14 @@ const customActions = (getApi) => ({
   updateHeight({ commit }) {
     const api = getApi()
     if (!api) return
+    const session = createSessionGuard()
 
     btcIndexer
       .getHeight()
-      .then((height) => commit('height', height))
+      .then((height) => {
+        if (!session.isActive()) return
+        commit('height', height)
+      })
       .catch((err) => logger.log('btc-actions', 'warn', err))
   }
 })
@@ -90,12 +118,22 @@ const customActions = (getApi) => ({
  *   - `cycled` — this node repeated a cursor.
  *   Only `reached` proves continuity: the last two are facts about one node
  */
-const retrieveNewTransactions = async (context, session, latestHash, startCursor) => {
+const retrieveNewTransactions = async (
+  context,
+  session,
+  latestHash,
+  startCursor,
+  accountSession
+) => {
+  assertWalkActive(accountSession, session)
+  const address = context.state.address
   const visitedCursors = new Set()
   let toTx = startCursor
 
   for (let page = 0; page < MAX_NEW_TX_PAGES; page++) {
-    const transactions = await session.getTransactions(context.state.address, toTx)
+    assertWalkActive(accountSession, session)
+    const transactions = await session.getTransactions(address, toTx)
+    assertWalkActive(accountSession, session)
 
     if (transactions.length === 0) {
       // Nothing to prove on the very first page of an empty history
@@ -146,6 +184,7 @@ const retrieveNewTransactions = async (context, session, latestHash, startCursor
  * @returns {Promise<void>}
  */
 const getNewTransactions = async (api, context) => {
+  const accountSession = createSessionGuard()
   context.commit('areRecentLoading', true)
 
   try {
@@ -166,6 +205,7 @@ const getNewTransactions = async (api, context) => {
     // a cursor only means something within the dataset it came from
     const { outcome, cursor, node, walkTarget, isNodeExhaustedOnSession } =
       await btcIndexer.walkHistory(async (session) => {
+        assertWalkActive(accountSession, session)
         // If this node already exhausted its history without reaching gapTarget on a previous pass,
         // do not repeat the full walk down to the missing target on consecutive refreshes on this node;
         // only check for new transactions above headTarget, while preserving gapTarget.
@@ -174,7 +214,13 @@ const getNewTransactions = async (api, context) => {
         const walkTarget = isNodeExhaustedOnSession ? headTarget : gapTarget
         const startCursor = session.node === pendingNode ? pendingCursor : undefined
 
-        const result = await retrieveNewTransactions(context, session, walkTarget, startCursor)
+        const result = await retrieveNewTransactions(
+          context,
+          session,
+          walkTarget,
+          startCursor,
+          accountSession
+        )
 
         return {
           ...result,
@@ -183,6 +229,8 @@ const getNewTransactions = async (api, context) => {
           isNodeExhaustedOnSession
         }
       })
+
+    if (!accountSession.isActive()) return
 
     if (outcome === 'reached') {
       // If this session was in exhausted mode, reaching the head target only proves
@@ -222,8 +270,14 @@ const getNewTransactions = async (api, context) => {
         exhausted: true
       })
     }
+  } catch (error) {
+    if (!(error instanceof SessionChangedError)) {
+      throw error
+    }
   } finally {
-    context.commit('areRecentLoading', false)
+    if (accountSession.isActive()) {
+      context.commit('areRecentLoading', false)
+    }
   }
 }
 
@@ -237,7 +291,9 @@ const getNewTransactions = async (api, context) => {
  *
  * @returns `{ end }` — `true` when this node has nothing older than that page
  */
-const readOlderPage = async (context, session) => {
+const readOlderPage = async (context, session, accountSession) => {
+  assertWalkActive(accountSession, session)
+  const address = context.state.address
   const current = context.state.oldTxState
   const isSameNode =
     current && current.node === session.node && current.generation === session.generation
@@ -253,7 +309,8 @@ const readOlderPage = async (context, session) => {
     cursor = undefined
   }
 
-  const chunk = await session.getTransactions(context.state.address, cursor)
+  const chunk = await session.getTransactions(address, cursor)
+  assertWalkActive(accountSession, session)
 
   context.commit('transactions', chunk)
 
@@ -282,6 +339,7 @@ const readOlderPage = async (context, session) => {
  * @returns {Promise<void>}
  */
 const getOldTransactions = async (api, context) => {
+  const accountSession = createSessionGuard()
   const currentHistoryNode = btcIndexer.getHistoryNodeUrl()
   const currentGeneration = btcIndexer.getHistorySessionGeneration()
   const oldState = context.state.oldTxState
@@ -300,15 +358,21 @@ const getOldTransactions = async (api, context) => {
     // An offset/cursor is a position in one node's list, so history is read on one node
     // without fanning out address queries across other indexers
     const { end } = await btcIndexer.walkHistory(async (session) => ({
-      ...(await readOlderPage(context, session)),
+      ...(await readOlderPage(context, session, accountSession)),
       node: session.node
     }))
 
-    if (end) {
+    if (accountSession.isActive() && end) {
       context.commit('bottom', true)
     }
+  } catch (error) {
+    if (!(error instanceof SessionChangedError)) {
+      throw error
+    }
   } finally {
-    context.commit('areOlderLoading', false)
+    if (accountSession.isActive()) {
+      context.commit('areOlderLoading', false)
+    }
   }
 }
 

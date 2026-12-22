@@ -351,4 +351,82 @@ describe('TransactionListItem.vue', () => {
     expect(participants.value).toEqual(['U222222', 'U111111'])
     expect(options).toEqual({ searchAllChats: false })
   })
+
+  describe.each(['ETH', 'USDT'])('%s row that the indexer could not confirm', (crypto) => {
+    const mountRow = () =>
+      mount(TransactionListItem, {
+        shallow: true,
+        props: {
+          id: '0xhash',
+          senderId: '0xsender',
+          recipientId: '0xrecipient',
+          amount: 1,
+          status: 'REGISTERED',
+          timestamp: 1_710_000_000_000,
+          crypto
+        },
+        global: {
+          mocks: {
+            $t: (key) => key,
+            $te: () => false,
+            $store: {
+              state: {
+                address: 'U1',
+                [crypto.toLowerCase()]: { address: '0xrecipient' },
+                chat: { chats: {} },
+                adm: { transactions: {} }
+              },
+              getters: {
+                'rate/historyRate': () => '',
+                'partners/displayName': () => '',
+                'chat/isPartnerInChatList': () => false
+              },
+              dispatch: vi.fn()
+            }
+          }
+        }
+      })
+
+    it.each(['pending', 'error'])('keeps its status while the node query is: %s', (status) => {
+      queryStatus.value = status
+
+      expect(mountRow().vm.resolvedStatus).toBe('REGISTERED')
+    })
+
+    it.each(['CONFIRMED', 'REJECTED'])('takes the status %s from the receipt', async (status) => {
+      queryStatus.value = 'pending'
+      const wrapper = mountRow()
+      queryStatus.value = 'success'
+      queryData.value = {
+        id: '0xhash',
+        senderId: '0xsender',
+        recipientId: '0xrecipient',
+        amount: 1,
+        timestamp: 1_710_000_000_000,
+        status
+      }
+      await nextTick()
+
+      expect(wrapper.vm.resolvedStatus).toBe(status)
+    })
+
+    it('marks an indexed row INVALID when the live transfer is between two unrelated addresses', async () => {
+      queryStatus.value = 'pending'
+      const wrapper = mountRow()
+      queryStatus.value = 'success'
+      queryData.value = {
+        id: '0xhash',
+        senderId: '0xunrelatedsender',
+        recipientId: '0xunrelatedrecipient',
+        amount: 50,
+        timestamp: 1_710_000_000_000,
+        status: 'CONFIRMED'
+      }
+      await nextTick()
+
+      expect(wrapper.vm.resolvedStatus).toBe('INVALID')
+      expect(wrapper.vm.isStatusVisibleTransaction).toBe(true)
+      expect(wrapper.vm.directionClass).toBe('')
+    })
+  })
 })

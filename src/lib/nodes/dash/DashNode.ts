@@ -2,6 +2,7 @@ import { AxiosInstance, AxiosRequestConfig } from 'axios'
 import { createBtcLikeClient } from '../utils/createBtcLikeClient'
 import { Node } from '@/lib/nodes/abstract.node'
 import { NODE_LABELS } from '@/lib/nodes/constants'
+import { NodeOfflineError } from '@/lib/nodes/utils/errors'
 import type { NodeInfo } from '@/types/wallets'
 import { RpcRequest, RpcResponse } from './types/api/common'
 import { NetworkInfo } from './types/api/network-info'
@@ -23,13 +24,25 @@ export class DashNode extends Node<AxiosInstance> {
 
   protected async checkHealth() {
     const time = Date.now()
-    const { blocks } = await this.invoke<BlockchainInfo>({
+    const info = await this.invoke<BlockchainInfo>({
       method: 'getblockchaininfo'
     })
+    const rawBlocks = info?.blocks
+    const height = typeof rawBlocks === 'number' ? rawBlocks : Number(rawBlocks)
+    if (rawBlocks === null || rawBlocks === undefined || !Number.isFinite(height) || height < 0) {
+      throw new NodeOfflineError()
+    }
+
+    const rawTipTime = info?.time ?? info?.mediantime
+    const tipTime =
+      typeof rawTipTime === 'number' && Number.isFinite(rawTipTime) && rawTipTime > 0
+        ? rawTipTime
+        : undefined
 
     return {
-      height: blocks,
-      ping: Date.now() - time
+      height,
+      ping: Date.now() - time,
+      tipTime
     }
   }
 
@@ -64,11 +77,29 @@ export class DashNode extends Node<AxiosInstance> {
         method: 'POST',
         data: params
       })
+      .catch((error) => {
+        // Dash Core answers JSON-RPC errors (such as -5 for an unknown txid) with HTTP 500.
+        // Preserve the JSON-RPC error body without an HTTP 5xx status so `requestWithRetry`
+        // keeps the node online instead of marking all DASH nodes offline.
+        const rpcError = error?.response?.data?.error
+        if (rpcError && Number.isInteger(rpcError.code)) {
+          return { data: { result: undefined as unknown as Result, error: rpcError } }
+        }
+        throw error
+      })
       .then((res) => res.data)
       .then(({ result, error }) => {
-        if (error) throw new Error(error.message)
+        if (error) {
+          const rpcErr = new Error(error.message || 'Dash RPC error') as Error & {
+            code?: string
+            details?: typeof error
+          }
+          rpcErr.code = 'DASH_API'
+          rpcErr.details = error
+          throw rpcErr
+        }
 
-        return result
+        return result as Result
       })
   }
 

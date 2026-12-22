@@ -141,6 +141,7 @@ export default {
       if (!newVal) {
         this.recipientAddress = ''
         this.recipientName = ''
+        this.uriMessage = ''
       }
     }
   },
@@ -165,6 +166,7 @@ export default {
       this.$emit('update:modelValue', false)
       this.recipientAddress = ''
       this.recipientName = ''
+      this.uriMessage = ''
     },
 
     /**
@@ -180,7 +182,7 @@ export default {
      * @param {string} error Error instance
      */
     onDetectQrcodeError(error) {
-      this.cryptoAddress = ''
+      this.recipientAddress = ''
       this.$store.dispatch('snackbar/show', {
         message: this.$t('transfer.invalid_qr_code')
       })

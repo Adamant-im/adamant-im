@@ -72,6 +72,28 @@ describe('uri', () => {
         protocol: 'adm'
       })
     })
+
+    it('parses standard dogecoin: payment URIs', () => {
+      const dogeAddress = 'D8vFz4p1L37jdg47HXKtSujChhP9f3doTK'
+
+      expect(parseURIasAIP(`dogecoin:${dogeAddress}?amount=5`)).toEqual({
+        address: dogeAddress,
+        params: {
+          amount: '5'
+        },
+        crypto: Cryptos.DOGE,
+        protocol: 'dogecoin'
+      })
+
+      expect(parseURIasAIP(`DOGECOIN:${dogeAddress}?amount=12.5`)).toEqual({
+        address: dogeAddress,
+        params: {
+          amount: '12.5'
+        },
+        crypto: Cryptos.DOGE,
+        protocol: 'dogecoin'
+      })
+    })
   })
 
   describe('generateURI', () => {

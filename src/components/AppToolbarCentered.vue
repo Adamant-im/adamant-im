@@ -29,6 +29,7 @@ import { useRoute, useRouter } from 'vue-router'
 import { useStore } from 'vuex'
 import { useConsiderOffline } from '@/hooks/useConsiderOffline'
 import { filterRouteParams } from '@/router/filterRouteParams'
+import { getSafeChatsRedirect } from '@/router/safeRedirect'
 import { COMMON_INLINE_SPINNER_SIZE } from '@/components/common/helpers/uiMetrics'
 import { sidebarLayoutKey } from '@/lib/constants'
 
@@ -82,8 +83,9 @@ const classes = computed(() => {
 })
 
 const goBack = () => {
-  if (route.query.from?.includes('chats')) {
-    router.push(route.query.from as string)
+  const safeChatsFrom = getSafeChatsRedirect(route.query.from)
+  if (safeChatsFrom) {
+    router.push(safeChatsFrom)
     return
   }
 

@@ -25,14 +25,15 @@ export class DogeNode extends Node<AxiosInstance> {
   protected async checkHealth() {
     const time = Date.now()
 
-    const { blocks } = await this.invoke<BlockchainInfo>({
+    const { blocks, mediantime } = await this.invoke<BlockchainInfo>({
       method: 'getblockchaininfo',
       params: []
     })
 
     return {
       height: Number(blocks),
-      ping: Date.now() - time
+      ping: Date.now() - time,
+      tipTime: mediantime
     }
   }
 

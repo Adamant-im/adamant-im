@@ -1,6 +1,7 @@
 import '@/lib/configureZod'
 import { createApp } from 'vue'
 import { VueQueryPlugin } from '@tanstack/vue-query'
+import { queryClient } from '@/plugins/vueQuery'
 
 import App from './App.vue'
 import { router } from './router'
@@ -19,7 +20,7 @@ app.use(store)
 app.use(pinia)
 app.use(i18n)
 app.use(vuetify)
-app.use(VueQueryPlugin)
+app.use(VueQueryPlugin, { queryClient })
 app.directive('longpress', longPressDirective)
 
 registerGlobalComponents(app)
