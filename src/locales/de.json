@@ -112,6 +112,7 @@
       "text": "Neue Nachrichten können nicht abgerufen werden – keine aktiven {coin}-Blockchain-Knoten verfügbar. Da Sie einige deaktiviert haben, überprüfen Sie bitte die Knotenliste.",
       "open_nodes_button": "{coin}-Knotenliste überprüfen"
     },
+    "adm_transfer_preview": "ADM-Überweisung",
     "unsupported_transaction_type": "Dieser Transaktionstyp wird nicht unterstützt. Bitte aktualisieren Sie auf die neueste App-Version."
   },
   "common": {

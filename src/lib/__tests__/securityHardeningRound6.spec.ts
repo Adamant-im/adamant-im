@@ -321,15 +321,17 @@ describe('PR #1064 Round 6 security and reliability regressions', () => {
       expect(state.minHeight).toBe(480)
       expect(state.bottomReached).toBe(false)
 
-      // Next getOldTransactions must ask for toHeight: 479, never toHeight: 0
+      // Next getOldTransactions must page by offset rather than trusting unsigned `toHeight`
       admMocks.get.mockResolvedValueOnce({
         success: true,
         transactions: [makeSignedSend(alice, bob, 100_000_000, 9_900, 450)]
       })
       await admActions.getOldTransactions(context)
 
-      expect(admMocks.get.mock.calls[1][1]).toMatchObject({ 'and:toHeight': 479 })
+      expect(admMocks.get.mock.calls[1][1]).not.toHaveProperty('and:toHeight')
+      expect(admMocks.get.mock.calls[1][1]).toMatchObject({ offset: 3 })
       expect(state.minHeight).toBe(450)
+      expect(state.oldOffset).toBe(4)
       expect(state.bottomReached).toBe(false)
     })
 
@@ -358,7 +360,7 @@ describe('PR #1064 Round 6 security and reliability regressions', () => {
       await admActions.getOldTransactions(context)
       expect(admMocks.get.mock.calls[1][1]).toMatchObject({ offset: 1 })
       expect(state.minHeight).toBe(400)
-      expect(state.oldOffset).toBe(0)
+      expect(state.oldOffset).toBe(2)
     })
 
     it('requests intervening ADM transfers on refresh even if a node inflated height to syncedHeight + 1000', async () => {
@@ -528,10 +530,10 @@ describe('PR #1064 Round 6 security and reliability regressions', () => {
       ])
     })
 
-    it('drops fabricated unsigned previews after signed /api/chats/get poll covers the window', async () => {
+    it('preserves unsigned previews for unrelated rooms and prunes only rooms that receive signed records', async () => {
       admApi.unlock(bob.passphrase)
 
-      const fabricatedPreview = {
+      const charlieTransferPreview = {
         id: '777777777777',
         type: Transactions.SEND,
         senderId: charlie.address,
@@ -541,12 +543,25 @@ describe('PR #1064 Round 6 security and reliability regressions', () => {
         timestamp: 20_005,
         height: 9_600
       }
+      const aliceUnverifiedPreview = {
+        id: '666666666666',
+        type: Transactions.SEND,
+        senderId: alice.address,
+        senderPublicKey: alice.publicKeyHex,
+        recipientId: bob.address,
+        amount: 555_000_000,
+        timestamp: 20_001,
+        height: 9_501
+      }
       const realSigned = makeSignedChat(alice, bob, 'real', 20_000, 9_500)
 
       admMocks.get
         .mockResolvedValueOnce({
-          count: 1,
-          chats: [{ lastTransaction: fabricatedPreview }]
+          count: 2,
+          chats: [
+            { lastTransaction: charlieTransferPreview },
+            { lastTransaction: aliceUnverifiedPreview }
+          ]
         })
         .mockResolvedValueOnce({
           count: 1,
@@ -562,9 +577,22 @@ describe('PR #1064 Round 6 security and reliability regressions', () => {
 
       await store.dispatch('chat/loadChats')
       expect(store.getters['chat/messages'](charlie.address)).toHaveLength(1)
+      expect(store.getters['chat/messages'](alice.address)).toHaveLength(1)
 
       await store.dispatch('chat/getNewMessages')
-      expect(store.getters['chat/messages'](charlie.address)).toHaveLength(0)
+      // Charlie was absent from this /api/chats/get page, so Charlie's chat stays intact
+      // with unverified payment amount stripped and neutral preview text.
+      const charlieMessages = store.getters['chat/messages'](charlie.address)
+      expect(charlieMessages).toHaveLength(1)
+      expect(charlieMessages[0]).toMatchObject({
+        id: charlieTransferPreview.id,
+        type: 'message',
+        amount: 0,
+        message: 'chats.adm_transfer_preview',
+        i18n: true,
+        isSignatureVerified: false
+      })
+      // Alice received a signed record, so Alice's stale unsigned preview is pruned.
       expect(store.getters['chat/messages'](alice.address).map((m: any) => m.id)).toEqual([
         realSigned.id
       ])

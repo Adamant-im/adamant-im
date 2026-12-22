@@ -63,8 +63,7 @@ function createThrottles() {
   // throttle chat module
   throttles.chat = throttle(
     ({ name, value }) => {
-      const chat = cloneState(value)
-      delete chat.chats
+      const chat = toPersistedModule('chat', cloneState(value))
 
       return Modules.set({ name, value: chat })
     },

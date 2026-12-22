@@ -6,7 +6,8 @@ vi.mock('@/lib/idb', () => ({
 vi.mock('@/lib/idb/state', () => ({
   modules: [],
   restoreState: vi.fn(() => Promise.resolve()),
-  saveState: vi.fn(() => Promise.resolve())
+  saveState: vi.fn(() => Promise.resolve()),
+  toPersistedModule: vi.fn((_name, value) => value)
 }))
 vi.mock('@/lib/idb/crypto', () => ({
   encryptPassword: vi.fn(),

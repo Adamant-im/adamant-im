@@ -112,6 +112,7 @@
       "text": "无法请求新消息 — 没有活动的 {coin} 区块链节点。由于您已停用其中一些节点，请考虑查看节点列表。",
       "open_nodes_button": "查看 {coin} 节点列表"
     },
+    "adm_transfer_preview": "ADM 转账",
     "unsupported_transaction_type": "不支持此交易类型。请更新到最新的应用程序版本。"
   },
   "common": {

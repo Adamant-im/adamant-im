@@ -112,6 +112,7 @@
       "text": "Unable to request new messages — No active {coin} blockchain nodes. As you've deactivated some of them, consider reviewing the node list.",
       "open_nodes_button": "Review {coin} node list"
     },
+    "adm_transfer_preview": "ADM transfer",
     "unsupported_transaction_type": "This transaction type is not supported. Please update to the latest app version."
   },
   "common": {

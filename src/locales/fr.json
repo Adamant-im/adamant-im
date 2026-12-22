@@ -112,6 +112,7 @@
       "text": "Impossible de récupérer de nouveaux messages — aucun nœud blockchain {coin} actif. Comme vous en avez désactivé certains, veuillez vérifier la liste des nœuds.",
       "open_nodes_button": "Vérifier la liste des nœuds {coin}"
     },
+    "adm_transfer_preview": "Transfert ADM",
     "unsupported_transaction_type": "Ce type de transaction n'est pas pris en charge. Veuillez mettre à jour l'application vers la dernière version."
   },
   "common": {

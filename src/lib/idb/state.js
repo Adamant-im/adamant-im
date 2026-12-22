@@ -14,6 +14,12 @@ const modules = ['adm', 'eth', 'doge', 'bnb', 'dash', 'usds', 'res', 'partners',
 const ALLOWED_IDB_MODULES = new Set([...modules, 'chat'])
 const ALLOWED_IDB_SECURITY_KEYS = new Set(['passphrase', 'balance', 'address', 'publicKeys'])
 const UNSAFE_OBJECT_KEYS = new Set(['__proto__', 'constructor', 'prototype'])
+/**
+ * Schema version for `chat.lastMessageHeight`.
+ * Legacy snapshots without this version persisted heights from unsigned `/api/chatrooms` previews
+ * and must be reset to `0` so polling re-establishes the cursor from signed history.
+ */
+export const CHAT_LAST_MESSAGE_HEIGHT_VERSION = 2
 
 function isBoundPublicKey(address, publicKey) {
   if (typeof address !== 'string' || typeof publicKey !== 'string' || !address || !publicKey) {
@@ -37,6 +43,12 @@ function sanitizeRestoredModule(name, value) {
   delete sanitized.web3Account
   if (name === 'partners') {
     delete sanitized.transientNames
+  }
+  if (name === 'chat') {
+    if (sanitized.lastMessageHeightVersion !== CHAT_LAST_MESSAGE_HEIGHT_VERSION) {
+      sanitized.lastMessageHeight = 0
+    }
+    delete sanitized.lastMessageHeightVersion
   }
 
   return name === 'partners' ? migratePersistedPartners(sanitized) : sanitized
@@ -138,6 +150,14 @@ export function toPersistedModule(name, value) {
     delete module.transientNames
   }
 
+  if (name === 'chat') {
+    notSavedStates.chat.forEach((field) => {
+      delete module[field]
+    })
+    delete module.chats
+    module.lastMessageHeightVersion = CHAT_LAST_MESSAGE_HEIGHT_VERSION
+  }
+
   if (Cryptos[name.toUpperCase()]) {
     module.transactions = {}
 
@@ -146,6 +166,12 @@ export function toPersistedModule(name, value) {
     }
     if ('oldTxState' in module) {
       module.oldTxState = null
+    }
+    if ('oldOffset' in module) {
+      module.oldOffset = 0
+    }
+    if ('syncedIds' in module) {
+      module.syncedIds = {}
     }
     if ('newTxCatchUp' in module) {
       module.newTxCatchUp = null
@@ -178,11 +204,7 @@ function cloneModules(state) {
 
   // clone `chat` module, except `chats` key
   if (state.chat) {
-    const chat = cloneModuleState('chat', state.chat)
-    notSavedStates.chat.forEach((field) => {
-      delete chat[field]
-    })
-    delete chat.chats
+    const chat = toPersistedModule('chat', cloneModuleState('chat', state.chat))
 
     modulesToStore.push({
       name: 'chat',

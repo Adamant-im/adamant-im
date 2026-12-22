@@ -112,6 +112,7 @@
       "text": "No se pueden solicitar mensajes nuevos: no hay nodos de blockchain de {coin} activos. Dado que ha desactivado algunos de ellos, considere revisar la lista de nodos.",
       "open_nodes_button": "Revisar lista de nodos de {coin}"
     },
+    "adm_transfer_preview": "Transferencia ADM",
     "unsupported_transaction_type": "Este tipo de transacción no es compatible. Actualice a la última versión de la aplicación."
   },
   "common": {

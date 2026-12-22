@@ -51,6 +51,10 @@ let loadChatsRetryTimer = null
 const activeUploadControllers = new Set()
 /** Tracks state instances that have completed at least one signed `/api/chats/get` poll */
 const signedPollBaselineStates = new WeakSet()
+/** Tracks verified transaction IDs from completed `/api/chats/get` polls for single-node catch-up */
+const syncedChatPollIds = new WeakMap()
+/** Tracks in-progress baseline offset when an account exceeds `MAX_GET_CHATS_PAGES` */
+const pendingBaselineOffsets = new WeakMap()
 
 const SOCKET_ENABLED_TIMEOUT = 10000
 const SOCKET_DISABLED_TIMEOUT = 3000
@@ -212,7 +216,7 @@ const getters = {
   },
 
   /**
-   * Returns last message by senderId.
+   * Returns last message by senderId using the same chronological order as `getters.messages`.
    * @param {string} senderId
    * @returns {Message}
    */
@@ -221,7 +225,12 @@ const getters = {
 
     if (senderIds.includes(senderId)) {
       const chat = state.chats[senderId]
-      const messages = chat.messages
+      const messages =
+        typeof getters?.messages === 'function'
+          ? getters.messages(senderId)
+          : [...(chat?.messages || [])].sort(
+              (left, right) => (left?.timestamp ?? 0) - (right?.timestamp ?? 0)
+            )
       const length = messages.length
 
       if (length > 0) {
@@ -709,29 +718,24 @@ const mutations = {
 
   /**
    * Removes unconfirmed unsigned `/api/chatrooms/{address}` preview rows once signed history
-   * covering the room or polling window has arrived.
+   * for that specific room (or the exact transaction ID) has arrived.
+   *
+   * Absence from an account-wide `/api/chats/get` page is never treated as proof that a preview
+   * was fabricated, so other rooms stay intact until they receive signed room or poll records.
    */
-  pruneUnverifiedPreviews(
-    state,
-    { contactId, partnerIds = [], minConfirmedTimestamp, allHistoryCovered = false } = {}
-  ) {
+  pruneUnverifiedPreviews(state, { contactId, partnerIds = [], messageIds = [] } = {}) {
+    const confirmedMessageIds = new Set(messageIds.map(String))
+
     const pruneChat = (partnerId) => {
       const chat = state.chats?.[partnerId]
       if (!chat || !Array.isArray(chat.messages)) return
 
+      const hasSignedPartnerMatch = partnerIds.some((id) => isStringEqualCI(id, partnerId))
       const beforeLength = chat.messages.length
       chat.messages = chat.messages.filter((msg) => {
         if (msg?.isSignatureVerified !== false) return true
-        if (contactId || allHistoryCovered) return false
-        if (partnerIds.some((id) => isStringEqualCI(id, partnerId))) return false
-        if (
-          typeof minConfirmedTimestamp === 'number' &&
-          Number.isFinite(minConfirmedTimestamp) &&
-          typeof msg.timestamp === 'number' &&
-          msg.timestamp >= minConfirmedTimestamp
-        ) {
-          return false
-        }
+        if (contactId || hasSignedPartnerMatch) return false
+        if (msg?.id !== undefined && confirmedMessageIds.has(String(msg.id))) return false
         return true
       })
 
@@ -780,13 +784,14 @@ const mutations = {
     state.noActiveNodesDialog = value
   },
 
-  addPendingMessage(state, { messageId, recipientId, timeout, type, files, cids }) {
+  addPendingMessage(state, { messageId, recipientId, timeout, type, files, cids, uploadedCids }) {
     state.pendingMessages[messageId] = {
       recipientId,
       timeout,
       type,
       files,
-      cids
+      cids,
+      ...(uploadedCids ? { uploadedCids } : {})
     }
   },
 
@@ -797,15 +802,20 @@ const mutations = {
     }
   },
 
-  updatePendingMessage(state, { messageId, cids }) {
+  updatePendingMessage(state, { messageId, cids, uploadedCids }) {
     if (state.pendingMessages[messageId]) {
       state.pendingMessages[messageId].cids = cids
+      if (uploadedCids !== undefined) {
+        state.pendingMessages[messageId].uploadedCids = uploadedCids
+      }
     }
   },
 
   reset(state) {
     pollingSessionId++
     signedPollBaselineStates.delete(state)
+    syncedChatPollIds.delete(state)
+    pendingBaselineOffsets.delete(state)
     clearTimeout(interval)
     interval = null
     clearTimeout(loadChatsRetryTimer)
@@ -1057,16 +1067,41 @@ const actions = {
     }
 
     const session = createSessionGuard()
-    const isBaselineRecentWindow = !(state.lastMessageHeight > 0)
-    const pollPromise = isBaselineRecentWindow
-      ? getChats(0, 0, false, 'desc')
+    const isBaselineOrSingleNode = !(state.lastMessageHeight > 0)
+    const knownSyncedIds = syncedChatPollIds.get(state)
+    const baselineStartOffset = isBaselineOrSingleNode ? pendingBaselineOffsets.get(state) || 0 : 0
+
+    const pollPromise = isBaselineOrSingleNode
+      ? getChats(0, baselineStartOffset, true, 'desc', {
+          stopAtIds: baselineStartOffset === 0 ? knownSyncedIds : undefined,
+          includeSyncMeta: true
+        })
       : getChats(state.lastMessageHeight)
 
     return pollPromise.then((result) => {
       if (!session.isActive()) return
 
-      const { messages, lastMessageHeight, nodeTimestamp, fetchedCount } = result
+      const {
+        messages,
+        lastMessageHeight,
+        nodeTimestamp,
+        fetchedCount = 0,
+        isComplete,
+        verifiedIds
+      } = result
       const chatsActualInterval = getters.chatsActualityTimeout
+      const isWalkComplete = isComplete !== false
+
+      // Descending polls return newest records first; sort chronologically ascending before
+      // pushing so chat arrays and previews stay aligned with the conversation order.
+      const orderedMessages =
+        isBaselineOrSingleNode && Array.isArray(messages) && messages.length > 1
+          ? [...messages].sort(
+              (left, right) =>
+                (Number(left?.timestamp) || 0) - (Number(right?.timestamp) || 0) ||
+                (Number(left?.height) || 0) - (Number(right?.height) || 0)
+            )
+          : messages
 
       // `offset` is not a baseline: paging an empty chat list moves it to -1 before the first
       // transfer of a new account arrives
@@ -1074,8 +1109,33 @@ const actions = {
         state.lastMessageHeight > 0 ||
         state.isInitialChatListEmpty ||
         signedPollBaselineStates.has(state)
-      dispatch(hasReliableUnreadBaseline ? 'pushNewMessages' : 'pushMessages', messages)
-      signedPollBaselineStates.add(state)
+      dispatch(hasReliableUnreadBaseline ? 'pushNewMessages' : 'pushMessages', orderedMessages)
+
+      if (isBaselineOrSingleNode) {
+        let syncedIds = syncedChatPollIds.get(state)
+        if (!syncedIds) {
+          syncedIds = new Set()
+          syncedChatPollIds.set(state, syncedIds)
+        }
+
+        const idsToRecord = Array.isArray(verifiedIds)
+          ? verifiedIds
+          : Array.isArray(messages)
+            ? messages
+                .map((msg) => (msg?.id !== undefined && msg?.id !== null ? String(msg.id) : ''))
+                .filter(Boolean)
+            : []
+
+        if (isWalkComplete) {
+          idsToRecord.forEach((id) => syncedIds.add(String(id)))
+          pendingBaselineOffsets.delete(state)
+          signedPollBaselineStates.add(state)
+        } else if (fetchedCount > 0) {
+          pendingBaselineOffsets.set(state, baselineStartOffset + fetchedCount)
+        }
+      } else {
+        signedPollBaselineStates.add(state)
+      }
 
       const hasUnverifiedPreviews = Object.values(state.chats || {}).some((chat) =>
         chat?.messages?.some((msg) => msg?.isSignatureVerified === false)
@@ -1091,23 +1151,18 @@ const actions = {
               )
               .filter(Boolean)
           : []
-        const normalizedTimestamps = Array.isArray(messages)
-          ? safeNormalizeMessages(messages)
-              .map((msg) => msg.timestamp)
-              .filter((ts) => typeof ts === 'number' && Number.isFinite(ts))
+        const messageIds = Array.isArray(messages)
+          ? messages
+              .map((msg) => (msg?.id !== undefined && msg?.id !== null ? String(msg.id) : ''))
+              .filter(Boolean)
           : []
-        const minConfirmedTimestamp =
-          isBaselineRecentWindow && normalizedTimestamps.length > 0
-            ? Math.min(...normalizedTimestamps)
-            : undefined
-        const allHistoryCovered =
-          isBaselineRecentWindow && typeof fetchedCount === 'number' && fetchedCount < 25
 
-        commit('pruneUnverifiedPreviews', {
-          partnerIds,
-          minConfirmedTimestamp,
-          allHistoryCovered
-        })
+        if (partnerIds.length > 0 || messageIds.length > 0) {
+          commit('pruneUnverifiedPreviews', {
+            partnerIds,
+            messageIds
+          })
+        }
       }
 
       const validUntil =
@@ -1115,7 +1170,12 @@ const actions = {
 
       commit('setChatsActualUntil', validUntil)
 
-      if (lastMessageHeight > 0 && lastMessageHeight >= state.lastMessageHeight) {
+      // Never advance the persisted height watermark from a truncated baseline walk.
+      const canAdvanceHeight =
+        (!isBaselineOrSingleNode || (isWalkComplete && baselineStartOffset === 0)) &&
+        lastMessageHeight > 0 &&
+        lastMessageHeight >= state.lastMessageHeight
+      if (canAdvanceHeight) {
         commit('setHeight', lastMessageHeight)
       }
     })
@@ -1385,6 +1445,7 @@ const actions = {
         messageId: messageObject.id,
         type: MessageType.RICH_CONTENT_MESSAGE,
         cids: uploadData.newCids,
+        ...(uploadData.uploadedCids ? { uploadedCids: uploadData.uploadedCids } : {}),
         recipientId,
         timeout,
         files
@@ -1461,6 +1522,7 @@ const actions = {
             messageId: messageObject.id,
             type: MessageType.RICH_CONTENT_MESSAGE,
             cids: uploadData.newCids,
+            ...(uploadData.uploadedCids ? { uploadedCids: uploadData.uploadedCids } : {}),
             recipientId,
             timeout,
             files
@@ -1547,7 +1609,10 @@ const actions = {
    * @param {cids} cids (in case some files were successfully uploaded and their cids changed)
    * @returns {Promise}
    */
-  async resendAttachment({ getters, commit, dispatch }, { recipientId, messageId, files, cids }) {
+  async resendAttachment(
+    { state, getters, commit, dispatch },
+    { recipientId, messageId, files, cids, uploadedCids }
+  ) {
     const session = createSessionGuard()
     const message = getters.partnerMessageById(recipientId, messageId)
     if (!message) {
@@ -1560,12 +1625,14 @@ const actions = {
       partnerId: recipientId
     })
 
+    const existingUploadedCids = uploadedCids ?? state?.pendingMessages?.[messageId]?.uploadedCids
     let uploadData
 
     try {
       uploadData = await dispatch('uploadConsistently', {
         files,
-        cids
+        cids,
+        ...(existingUploadedCids ? { uploadedCids: existingUploadedCids } : {})
       })
       session.assertActive()
 
@@ -1603,6 +1670,7 @@ const actions = {
 
         commit('updatePendingMessage', {
           cids: uploadData.newCids,
+          ...(uploadData.uploadedCids ? { uploadedCids: uploadData.uploadedCids } : {}),
           messageId
         })
       }
@@ -1626,6 +1694,7 @@ const actions = {
 
     commit('updatePendingMessage', {
       cids: uploadData.newCids,
+      ...(uploadData.uploadedCids ? { uploadedCids: uploadData.uploadedCids } : {}),
       messageId
     })
 
@@ -1657,7 +1726,7 @@ const actions = {
       })
   },
 
-  async uploadConsistently({ commit, rootGetters }, { files, cids }) {
+  async uploadConsistently({ commit, rootGetters }, { files, cids, uploadedCids }) {
     const session = createSessionGuard()
     const { subscribeOffline } = useConsiderOffline({ getters: rootGetters })
 
@@ -1668,27 +1737,42 @@ const actions = {
       commit('attachment/setUploadProgress', { cid, progress }, { root: true })
     }
 
-    const fileByCid = files.reduce((acc, file) => {
-      acc[file.cid] = file
-      return acc
-    }, {})
+    const completed = Array.isArray(files)
+      ? files.map((_, index) =>
+          Array.isArray(uploadedCids) && uploadedCids[index] ? uploadedCids[index] : null
+        )
+      : []
+    const resolvedCids = Array.isArray(files)
+      ? files.map(
+          (file, index) => completed[index] ?? cids?.[index] ?? [file.cid, file.preview?.cid]
+        )
+      : []
 
-    const uploaded = []
+    for (let index = 0; index < files.length; index += 1) {
+      const file = files[index]
+      const originalCid = file.cid
 
-    for (const [cid, previewCid] of cids) {
       if (!session.isActive()) {
         return {
-          newCids: uploaded.concat(cids.slice(uploaded.length)),
+          newCids: resolvedCids,
+          uploadedCids: completed,
           error: new SessionChangedError()
         }
       }
 
-      if (getProgress(cid) === 100) {
-        uploaded.push([cid, previewCid])
+      // Skip files already uploaded on a previous attempt, preserving the node-returned CIDs
+      // even when they differ from the original locally computed `file.cid`.
+      if (completed[index]) {
+        resolvedCids[index] = completed[index]
         continue
       }
 
-      setUploadProgress(cid, 0)
+      if (getProgress(originalCid) === 100) {
+        completed[index] = resolvedCids[index]
+        continue
+      }
+
+      setUploadProgress(originalCid, 0)
 
       const controller = new AbortController()
       activeUploadControllers.add(controller)
@@ -1698,26 +1782,27 @@ const actions = {
 
       try {
         const { cids: newCids } = await uploadFile(
-          fileByCid[cid],
-          (progress) => setUploadProgress(cid, progress),
+          file,
+          (progress) => setUploadProgress(originalCid, progress),
           controller.signal
         )
 
         if (!session.isActive()) {
           return {
-            newCids: uploaded.concat(cids.slice(uploaded.length)),
+            newCids: resolvedCids,
+            uploadedCids: completed,
             error: new SessionChangedError()
           }
         }
 
-        commit('attachment/resetUploadProgress', { cid }, { root: true })
-        uploaded.push(newCids)
+        commit('attachment/resetUploadProgress', { cid: originalCid }, { root: true })
+        completed[index] = newCids
+        resolvedCids[index] = newCids
       } catch (error) {
         if (session.isActive()) {
-          setUploadProgress(cid, 0)
+          setUploadProgress(originalCid, 0)
         }
 
-        const fallback = uploaded.concat(cids.slice(uploaded.length))
         const errorToThrow = !session.isActive()
           ? new SessionChangedError()
           : controller.signal.aborted || isAllNodesOfflineError(error)
@@ -1725,7 +1810,8 @@ const actions = {
             : error
 
         return {
-          newCids: fallback,
+          newCids: resolvedCids,
+          uploadedCids: completed,
           error: errorToThrow
         }
       } finally {
@@ -1734,7 +1820,7 @@ const actions = {
       }
     }
 
-    return { newCids: uploaded }
+    return { newCids: resolvedCids, uploadedCids: completed }
   },
 
   registerPendingMessage({ commit }, { messageId, recipientId, transactionId }) {

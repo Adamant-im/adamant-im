@@ -150,10 +150,25 @@ export function normalizeMessage(abstract) {
     // ADM transaction or Message
     // A direct transfer has no on-chain chat comment. Ignore any `message` field supplied by a
     // non-canonical projection instead of presenting it as part of the transfer.
-    transaction.message = abstract.type === Transactions.SEND ? '' : asString(msg)
-    transaction.hash = abstract.id // adm transaction id (hash)
+    const text = abstract.type === Transactions.SEND ? '' : asString(msg)
+    const isUnverifiedAdmTransfer =
+      isUnsignedPreview && (abstract.type === Transactions.SEND || Number(abstract.amount) > 0)
 
+    transaction.hash = abstract.id // adm transaction id (hash)
     transaction.type = abstract.amount > 0 && !isUnsignedPreview ? 'ADM' : 'message'
+
+    if (isUnverifiedAdmTransfer) {
+      transaction.isUnverifiedTransfer = true
+    }
+
+    if (isUnverifiedAdmTransfer && !text) {
+      // Never show an unverified ADM amount from `/api/chatrooms/{address}`, while keeping
+      // transfer-only chats readable with a neutral localized placeholder until signed data arrives.
+      transaction.message = 'chats.adm_transfer_preview'
+      transaction.i18n = true
+    } else {
+      transaction.message = text
+    }
   } else if (isObjectMessage && isFileList(msg.files)) {
     transaction.recipientPublicKey = abstract.recipientPublicKey
     transaction.senderPublicKey = abstract.senderPublicKey
