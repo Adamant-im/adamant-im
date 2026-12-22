@@ -15,10 +15,13 @@ vi.mock('@/lib/nodes/abstract.client', async (importOriginal) => {
   const actual = await importOriginal<typeof import('@/lib/nodes/abstract.client')>()
 
   return {
+    ...actual,
     Client: class extends actual.Client<any> {
       // Bypass node selection and health-check wiring in tests
-      async requestWithRetry<T>(request: (node: unknown) => Promise<T>): Promise<T> {
-        return request({})
+      async requestWithRetry<T>(
+        request: (node: unknown, context: any) => Promise<T> | T
+      ): Promise<T> {
+        return request({}, { signal: new AbortController().signal, touchProgress: () => {} })
       }
     }
   }

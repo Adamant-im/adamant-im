@@ -12,7 +12,7 @@ import {
   normalizeTransaction
 } from './utils'
 import { Transaction } from './types/api/get-transactions/transaction'
-import { Client } from '../abstract.client'
+import { Client, RequestCancelledError } from '../abstract.client'
 import { NodeOfflineError } from '../utils/errors'
 import type { EthTransaction } from '@/lib/nodes/types/transaction'
 
@@ -47,6 +47,8 @@ export type EthIndexerHistorySession = {
   node: string
   /** Generation counter of the history session */
   generation: number
+  /** Per-walk cancellation signal aborted when the overall deadline expires or failover occurs */
+  signal?: AbortSignal
   getTransactions(params: GetTransactionsParams): Promise<EthTransaction[]>
   getTransactionsPage(params: GetTransactionsParams): Promise<EthIndexerHistoryPage>
   getTimestampGroup(params: GetTimestampGroupParams): Promise<EthTransaction[]>
@@ -116,8 +118,13 @@ export class EthIndexerClient extends Client<EthIndexer> {
     params?: Endpoints[E]['params'],
     axiosRequestConfig?: AxiosRequestConfig<Endpoints[E]['params'], Endpoints[E]['params']>
   ): Promise<Endpoints[E]['result']> {
-    return this.requestWithRetry((node) =>
-      this.requestFrom(node, endpoint, params, axiosRequestConfig)
+    return this.requestWithRetry(
+      (node, context) =>
+        this.requestFrom(node, endpoint, params, {
+          ...axiosRequestConfig,
+          ...(context?.signal ? { signal: context.signal } : {})
+        }),
+      { signal: axiosRequestConfig?.signal as AbortSignal | undefined }
     )
   }
 
@@ -138,17 +145,28 @@ export class EthIndexerClient extends Client<EthIndexer> {
    * @param walk Callback receiving the scoped session bound to the selected node
    */
   async walkHistory<T>(walk: (session: EthIndexerHistorySession) => Promise<T>): Promise<T> {
-    return this.requestHistoryWithRetry((node, generation) =>
-      walk(this.createSession(node, generation))
+    return this.requestHistoryWithRetry((node, generation, signal) =>
+      walk(this.createSession(node, generation, signal))
     )
   }
 
-  private createSession(node: EthIndexer, generation: number): EthIndexerHistorySession {
-    const send: EthtxsSender = (params) => this.requestFrom(node, 'GET /ethtxs', params)
+  private createSession(
+    node: EthIndexer,
+    generation: number,
+    signal?: AbortSignal
+  ): EthIndexerHistorySession {
+    const send: EthtxsSender = (params) => {
+      if (signal?.aborted) {
+        return Promise.reject(new RequestCancelledError('ETH history walk cancelled'))
+      }
+
+      return this.requestFrom(node, 'GET /ethtxs', params, signal ? { signal } : undefined)
+    }
 
     return {
       node: node.url,
       generation,
+      signal,
       getTransactions: (params) =>
         this.queryTransactionsPage(send, params).then((page) => page.items),
       getTransactionsPage: (params) => this.queryTransactionsPage(send, params),

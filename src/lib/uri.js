@@ -11,6 +11,7 @@ const SCHEME_TO_CRYPTO = new Map(
     .map(([symbol, info]) => [info.qqPrefix.toLowerCase(), symbol])
 )
 SCHEME_TO_CRYPTO.set('ethereum', Cryptos.ETH)
+SCHEME_TO_CRYPTO.set('dogecoin', Cryptos.DOGE)
 
 /**
  * Get an ADAMANT URI from the address bar or argv[]

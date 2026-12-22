@@ -6,6 +6,7 @@ import {
 import adamant from '@/lib/adamant'
 import { NODE_LABELS } from '@/lib/nodes/constants'
 import { AllNodesOfflineError } from '@/lib/nodes/utils/errors'
+import { getConnectionAwareTimeout } from '@/lib/network/connection'
 import { isStringEqualCI } from '@/lib/textHelpers'
 import type { NodeInfo } from '@/types/wallets'
 import { AdmNode, Payload, RequestConfig } from './AdmNode'
@@ -62,7 +63,7 @@ export class AdmClient extends Client<AdmNode> {
     let hasEvaluatedPayload = false
     let expectedTransactionId: string | null = null
 
-    return this.requestWithRetry(async (node) => {
+    return this.requestWithRetry(async (node, { signal }) => {
       if (!hasEvaluatedPayload) {
         evaluatedPayload =
           typeof payload === 'function'
@@ -83,7 +84,8 @@ export class AdmClient extends Client<AdmNode> {
       const response = await node.request({
         method: 'post',
         url,
-        payload: evaluatedPayload
+        payload: evaluatedPayload,
+        signal
       })
 
       if (isAlreadyAcceptedTransactionResponse(response, expectedTransactionId)) {
@@ -155,7 +157,9 @@ export class AdmClient extends Client<AdmNode> {
    * @param {RequestConfig} config request config
    */
   async request<P extends Payload = Payload, R = any>(config: RequestConfig<P>): Promise<R> {
-    return this.requestWithRetry((node) => node.request(config))
+    return this.requestWithRetry((node, { signal }) => node.request({ ...config, signal }), {
+      signal: config.signal
+    })
   }
 
   async getHeight() {
@@ -181,12 +185,20 @@ export class AdmClient extends Client<AdmNode> {
    * name the same block at the same height; a single deviating node can neither confirm the
    * transaction nor block its confirmation.
    *
+   * A shared time budget bounds the whole peer loop so slow peers cannot hold back chat delivery
+   * or stall polling across multiple sequential timeouts.
+   *
    * @param id Transaction ID
    * @param isAcceptable Must return `true` for a record that is authentic and has the requested ID
+   * @param options Optional shared budget configuration
    */
   async getTransactionWithCorroboration(
     id: string,
-    isAcceptable: (transaction: AdmTransactionRecord) => boolean
+    isAcceptable: (transaction: AdmTransactionRecord) => boolean | Promise<boolean>,
+    options?: {
+      timeoutMs?: number
+      returnOnTimeout?: boolean
+    }
   ): Promise<{ transaction: AdmTransactionRecord | null; isInclusionCorroborated: boolean }> {
     await this.ready
 
@@ -197,22 +209,79 @@ export class AdmClient extends Client<AdmNode> {
     const acceptedRecords: AdmTransactionRecord[] = []
     let provisionalRecord: AdmTransactionRecord | null = null
     let hasAnswer = false
+    let budgetExpired = false
+
+    const budgetMs =
+      typeof options?.timeoutMs === 'number' && options.timeoutMs > 0
+        ? options.timeoutMs
+        : getConnectionAwareTimeout(this.overallRequestDeadlineMs)
+    const deadlineAt = Date.now() + budgetMs
     let nextNode: AdmNode | undefined = this.getNode()
 
+    const requestWithBudget = async (
+      node: AdmNode,
+      url: string
+    ): Promise<{ timedOut: true } | { timedOut: false; response: any }> => {
+      const remainingMs = deadlineAt - Date.now()
+      if (remainingMs <= 0) {
+        return { timedOut: true }
+      }
+
+      const controller = new AbortController()
+      let timer: ReturnType<typeof setTimeout> | undefined
+      const requestPromise = Promise.resolve(
+        node.request({ url, payload, signal: controller.signal })
+      )
+      const timeoutPromise = new Promise<{ timedOut: true }>((resolve) => {
+        timer = setTimeout(() => {
+          controller.abort()
+          requestPromise.catch(() => {})
+          resolve({ timedOut: true })
+        }, remainingMs)
+      })
+
+      try {
+        return await Promise.race([
+          requestPromise.then((response) => ({ timedOut: false as const, response })),
+          timeoutPromise
+        ])
+      } finally {
+        if (timer !== undefined) {
+          clearTimeout(timer)
+        }
+      }
+    }
+
     while (nextNode) {
+      if (deadlineAt - Date.now() <= 0) {
+        budgetExpired = true
+        break
+      }
+
       const node: AdmNode = nextNode
       triedNodes.add(node.url)
 
       try {
-        let response = await node.request({ url: '/api/transactions/get', payload })
+        let result = await requestWithBudget(node, '/api/transactions/get')
+        if (result.timedOut) {
+          budgetExpired = true
+          break
+        }
+
+        let response = result.response
         if (!response?.success && acceptedRecords.length === 0) {
-          response = await node.request({ url: '/api/transactions/unconfirmed/get', payload })
+          result = await requestWithBudget(node, '/api/transactions/unconfirmed/get')
+          if (result.timedOut) {
+            budgetExpired = true
+            break
+          }
+          response = result.response
         }
 
         const record: AdmTransactionRecord | undefined = response?.transaction
         hasAnswer = true
 
-        if (record && isAcceptable(record)) {
+        if (record && (await isAcceptable(record))) {
           // Retain an acceptable unconfirmed record as fallback, and continue checking bounded
           // independent peers so a lagging fastest node cannot pin a confirmed transfer forever.
           if (!isIncluded(record)) {
@@ -242,6 +311,12 @@ export class AdmClient extends Client<AdmNode> {
     }
 
     if (!hasAnswer) {
+      if (budgetExpired && options?.returnOnTimeout) {
+        return {
+          transaction: null,
+          isInclusionCorroborated: false
+        }
+      }
       this.checkHealth()
       throw new AllNodesOfflineError(this.type)
     }

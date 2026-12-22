@@ -17,6 +17,34 @@ class OverallDeadlineExceededError extends Error {
   }
 }
 
+class InactivityTimeoutError extends Error {
+  constructor() {
+    super('Request inactivity timeout exceeded')
+    this.name = 'InactivityTimeoutError'
+  }
+}
+
+export class RequestCancelledError extends Error {
+  constructor(message = 'Request cancelled') {
+    super(message)
+    this.name = 'RequestCancelledError'
+  }
+}
+
+export type RequestAttemptContext = {
+  signal: AbortSignal
+  touchProgress: () => void
+}
+
+export type RequestRetryOptions = {
+  /** Base overall deadline in ms (scaled by connection-aware timeout). Defaults to `overallRequestDeadlineMs`. */
+  deadlineMs?: number
+  /** Optional inactivity timeout in ms (scaled by connection-aware timeout), reset by `touchProgress()`. */
+  inactivityTimeoutMs?: number
+  /** Optional caller AbortSignal propagated into each attempt. */
+  signal?: AbortSignal
+}
+
 export abstract class Client<N extends Node> {
   /**
    * List of the available nodes
@@ -320,35 +348,137 @@ export abstract class Client<N extends Node> {
     }
   }
 
-  private raceWithDeadline<T>(promise: Promise<T>, remainingMs: number): Promise<T> {
-    if (remainingMs <= 0) {
-      promise.catch(() => {})
+  private runAttemptWithBudgets<T>(
+    startAttempt: (context: RequestAttemptContext) => Promise<T> | T,
+    overallDeadlineAt: number,
+    inactivityTimeoutMs?: number,
+    callerSignal?: AbortSignal
+  ): Promise<T> {
+    if (callerSignal?.aborted) {
+      return Promise.reject(
+        callerSignal.reason instanceof Error ? callerSignal.reason : new RequestCancelledError()
+      )
+    }
+
+    const overallRemainingMs = overallDeadlineAt - Date.now()
+    if (overallRemainingMs <= 0) {
       return Promise.reject(new OverallDeadlineExceededError())
     }
 
-    let timer: ReturnType<typeof setTimeout> | undefined
-    const timeoutPromise = new Promise<never>((_resolve, reject) => {
-      timer = setTimeout(() => {
-        // Silence any late rejection from the abandoned request after the deadline fires.
-        promise.catch(() => {})
-        reject(new OverallDeadlineExceededError())
-      }, remainingMs)
-    })
+    const attemptController = new AbortController()
+    let settled = false
+    let overallTimer: ReturnType<typeof setTimeout> | undefined
+    let inactivityTimer: ReturnType<typeof setTimeout> | undefined
 
-    return Promise.race([promise, timeoutPromise]).finally(() => {
-      if (timer !== undefined) {
-        clearTimeout(timer)
+    const clearTimers = () => {
+      if (overallTimer !== undefined) {
+        clearTimeout(overallTimer)
+        overallTimer = undefined
       }
+      if (inactivityTimer !== undefined) {
+        clearTimeout(inactivityTimer)
+        inactivityTimer = undefined
+      }
+    }
+
+    return new Promise<T>((resolve, reject) => {
+      const cleanup = () => {
+        clearTimers()
+        callerSignal?.removeEventListener('abort', onCallerAbort)
+      }
+
+      const fail = (error: unknown) => {
+        if (settled) return
+        settled = true
+        cleanup()
+        reject(error)
+      }
+
+      const succeed = (value: T) => {
+        if (settled) return
+        settled = true
+        cleanup()
+        resolve(value)
+      }
+
+      const onCallerAbort = () => {
+        attemptController.abort(callerSignal?.reason)
+        fail(
+          callerSignal?.reason instanceof Error ? callerSignal.reason : new RequestCancelledError()
+        )
+      }
+
+      if (callerSignal) {
+        callerSignal.addEventListener('abort', onCallerAbort, { once: true })
+      }
+
+      const scheduleInactivityTimer = () => {
+        if (settled || inactivityTimeoutMs === undefined || inactivityTimeoutMs <= 0) return
+
+        if (inactivityTimer !== undefined) {
+          clearTimeout(inactivityTimer)
+        }
+
+        const remainingOverall = overallDeadlineAt - Date.now()
+        if (remainingOverall <= 0) return
+
+        const delayMs = Math.min(inactivityTimeoutMs, remainingOverall)
+        inactivityTimer = setTimeout(() => {
+          attemptController.abort()
+          fail(new InactivityTimeoutError())
+        }, delayMs)
+      }
+
+      overallTimer = setTimeout(() => {
+        attemptController.abort()
+        fail(new OverallDeadlineExceededError())
+      }, overallRemainingMs)
+
+      scheduleInactivityTimer()
+
+      let attemptPromise: Promise<T>
+      try {
+        attemptPromise = Promise.resolve(
+          startAttempt({
+            signal: attemptController.signal,
+            touchProgress: scheduleInactivityTimer
+          })
+        )
+      } catch (error) {
+        attemptController.abort()
+        fail(error)
+        return
+      }
+
+      attemptPromise.then(succeed, (error) => {
+        // Silence late rejections once the attempt has already been settled by a budget timeout.
+        fail(error)
+      })
     })
   }
 
-  protected async requestWithRetry<T>(request: (node: N) => Promise<T> | T): Promise<T> {
+  protected async requestWithRetry<T>(
+    request: (node: N, context: RequestAttemptContext) => Promise<T> | T,
+    options?: RequestRetryOptions
+  ): Promise<T> {
     await this.ready
 
-    const deadlineAt = Date.now() + getConnectionAwareTimeout(this.overallRequestDeadlineMs)
+    const baseDeadlineMs = options?.deadlineMs ?? this.overallRequestDeadlineMs
+    const deadlineAt = Date.now() + getConnectionAwareTimeout(baseDeadlineMs)
+    const inactivityTimeoutMs =
+      typeof options?.inactivityTimeoutMs === 'number' && options.inactivityTimeoutMs > 0
+        ? getConnectionAwareTimeout(options.inactivityTimeoutMs)
+        : undefined
+    const callerSignal = options?.signal
     const triedNodes = new Set<string>()
 
     while (true) {
+      if (callerSignal?.aborted) {
+        throw callerSignal.reason instanceof Error
+          ? callerSignal.reason
+          : new RequestCancelledError()
+      }
+
       const remainingMs = deadlineAt - Date.now()
       if (remainingMs <= 0) {
         this.checkHealth()
@@ -358,13 +488,28 @@ export abstract class Client<N extends Node> {
       const node = this.getNode(triedNodes)
 
       try {
-        return await this.raceWithDeadline(Promise.resolve(request(node)), remainingMs)
+        return await this.runAttemptWithBudgets(
+          (context) => request(node, context),
+          deadlineAt,
+          inactivityTimeoutMs,
+          callerSignal
+        )
       } catch (error) {
+        if (callerSignal?.aborted || error instanceof RequestCancelledError) {
+          throw error
+        }
+
         if (error instanceof OverallDeadlineExceededError) {
           // Do not permanently disable `node` solely because the shared overall deadline cut
           // its turn short; fail the caller promptly and trigger a background healthcheck.
           this.checkHealth()
           throw new AllNodesOfflineError(this.type)
+        }
+
+        if (error instanceof InactivityTimeoutError) {
+          triedNodes.add(node.url)
+          this.markNodeAsUnavailable(node)
+          continue
         }
 
         if (!this.isNodeUnavailableError(error)) {
@@ -385,10 +530,13 @@ export abstract class Client<N extends Node> {
    * it is marked unavailable, unpinned from the history session, and excluded from
    * immediate retries so the subsequent loop iteration selects and pins a replacement node.
    *
-   * @param request Callback taking the active pinned node and generation, returning a Promise or value
+   * Each attempt receives a dedicated `AbortSignal` that is aborted when the overall deadline
+   * expires or the attempt fails over, so abandoned walks stop instead of mutating store state.
+   *
+   * @param request Callback taking the active pinned node, generation, and cancellation signal
    */
   protected async requestHistoryWithRetry<T>(
-    request: (node: N, generation: number) => Promise<T> | T
+    request: (node: N, generation: number, signal: AbortSignal) => Promise<T> | T
   ): Promise<T> {
     await this.ready
 
@@ -406,7 +554,10 @@ export abstract class Client<N extends Node> {
       const generation = this.historySessionGeneration
 
       try {
-        return await this.raceWithDeadline(Promise.resolve(request(node, generation)), remainingMs)
+        return await this.runAttemptWithBudgets(
+          ({ signal }) => request(node, generation, signal),
+          deadlineAt
+        )
       } catch (error) {
         if (error instanceof OverallDeadlineExceededError) {
           this.checkHealth()
@@ -433,6 +584,10 @@ export abstract class Client<N extends Node> {
       return false
     }
 
+    if (error instanceof RequestCancelledError) {
+      return false
+    }
+
     if (isNodeOfflineError(error as Error)) {
       return true
     }
@@ -445,7 +600,12 @@ export abstract class Client<N extends Node> {
       message?: string
     }
 
-    if (networkError.code === 'ERR_CANCELED' || networkError.name === 'CanceledError') {
+    if (
+      networkError.code === 'ERR_CANCELED' ||
+      networkError.name === 'CanceledError' ||
+      networkError.name === 'AbortError' ||
+      networkError.name === 'SessionChangedError'
+    ) {
       return false
     }
 

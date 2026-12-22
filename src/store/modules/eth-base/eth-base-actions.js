@@ -25,6 +25,7 @@ import Erc20 from '../erc20/erc20.abi.json'
 import { Base64 } from 'js-base64'
 import { logger } from '@/utils/devTools/logger'
 import { createSessionGuard, SessionChangedError } from '@/lib/accountSession'
+import { RequestCancelledError } from '@/lib/nodes/abstract.client'
 import { clearEthAccountSecrets, getEthPrivateKey, setEthAccountSecrets } from './eth-key-vault'
 
 const MIN_ESTIMATED_GAS_LIMIT = 21_000
@@ -85,15 +86,25 @@ const normalizeHistoryPage = (result) => {
   return result
 }
 
-const runHistoryFetch = async (accountSession, fetchFn) => {
+const assertWalkActive = (accountSession, session) => {
   accountSession.assertActive()
+  if (session?.signal?.aborted) {
+    throw new RequestCancelledError('ETH history walk cancelled')
+  }
+}
+
+const runHistoryFetch = async (accountSession, session, fetchFn) => {
+  assertWalkActive(accountSession, session)
   try {
     const result = await fetchFn()
-    accountSession.assertActive()
+    assertWalkActive(accountSession, session)
     return result
   } catch (error) {
     if (!accountSession.isActive()) {
       throw new SessionChangedError()
+    }
+    if (session?.signal?.aborted) {
+      throw new RequestCancelledError('ETH history walk cancelled')
     }
     throw error
   }
@@ -101,7 +112,7 @@ const runHistoryFetch = async (accountSession, fetchFn) => {
 
 const fetchHistoryPage = async (session, options, accountSession) =>
   normalizeHistoryPage(
-    await runHistoryFetch(accountSession, () =>
+    await runHistoryFetch(accountSession, session, () =>
       session.getTransactionsPage
         ? session.getTransactionsPage(options)
         : session.getTransactions(options)
@@ -110,7 +121,7 @@ const fetchHistoryPage = async (session, options, accountSession) =>
 
 const fetchTimestampGroupPage = async (session, options, accountSession) =>
   normalizeHistoryPage(
-    await runHistoryFetch(accountSession, () =>
+    await runHistoryFetch(accountSession, session, () =>
       session.getTimestampGroupPage
         ? session.getTimestampGroupPage(options)
         : session.getTimestampGroup(options)
@@ -168,7 +179,7 @@ const readTimestampGroup = async (
   { address, contract, decimals, time },
   accountSession
 ) => {
-  accountSession.assertActive()
+  assertWalkActive(accountSession, session)
   const cursor = context.state.timestampGroupCursor
   // Resume where a previous update ran out of pages. The group order is total and
   // stable, so the records already read are exactly the prefix before `offset` —
@@ -191,6 +202,7 @@ const readTimestampGroup = async (
     )
 
     if (!groupPage) break
+    assertWalkActive(accountSession, session)
 
     if (groupPage.items.length > 0) {
       // Every record shares `time`, so the boundaries are not affected here:
@@ -207,7 +219,7 @@ const readTimestampGroup = async (
     }
   }
 
-  accountSession.assertActive()
+  assertWalkActive(accountSession, session)
   // Out of page budget: remember the progress so the next update continues
   // instead of rereading the same records forever
   context.commit('setTimestampGroupCursor', { time, offset, node: session.node })
@@ -224,7 +236,7 @@ const readTimestampGroup = async (
  *   its end early and the session remains pinned to that node
  */
 const readOlderPage = async (context, session, accountSession) => {
-  accountSession.assertActive()
+  assertWalkActive(accountSession, session)
   const { address, contractAddress: contract, minHeight, decimals } = context.state
 
   const options = {
@@ -241,6 +253,7 @@ const readOlderPage = async (context, session, accountSession) => {
   const page = await fetchHistoryPage(session, options, accountSession)
 
   if (!page || page.rawCount === 0) return { end: true }
+  assertWalkActive(accountSession, session)
 
   if (page.items.length > 0) {
     context.commit('transactions', page.items)
@@ -272,7 +285,7 @@ const readOlderPage = async (context, session, accountSession) => {
     )
 
     if (complete) {
-      accountSession.assertActive()
+      assertWalkActive(accountSession, session)
       context.commit('setMinHeight', oldestTime)
     }
 
@@ -311,6 +324,7 @@ const fetchNewestTransactions = async (
   )
 
   if (!page || page.rawCount === 0) return
+  assertWalkActive(accountSession, session)
 
   if (page.items.length > 0) {
     context.commit('transactions', page.items)
@@ -344,7 +358,7 @@ const fetchNewestTransactions = async (
     )
 
     if (complete) {
-      accountSession.assertActive()
+      assertWalkActive(accountSession, session)
       context.commit('setMaxHeight', newestTime)
       context.commit('setMinHeight', newestTime)
     }
@@ -392,6 +406,7 @@ const catchUpNewTransactions = async (
     )
 
     if (!historyPage || historyPage.rawCount === 0) break
+    assertWalkActive(accountSession, session)
 
     if (historyPage.items.length > 0) {
       context.commit('transactions', historyPage.items)
@@ -442,7 +457,7 @@ const catchUpNewTransactions = async (
     from = newestTime
   }
 
-  accountSession.assertActive()
+  assertWalkActive(accountSession, session)
   if (readUpTo > maxHeight) {
     context.commit('setMaxHeight', readUpTo)
   }
@@ -771,7 +786,7 @@ export default function createActions(config) {
         // One indexer for the whole walk. The state is read inside it so that a
         // restart on another node starts from whatever has been proven by then
         await ethIndexer.walkHistory(async (session) => {
-          accountSession.assertActive()
+          assertWalkActive(accountSession, session)
           syncHistorySession(context, session)
 
           const { address, maxHeight, contractAddress, decimals } = context.state
@@ -833,7 +848,7 @@ export default function createActions(config) {
         // The page and the group resolution it may need must agree on one dataset,
         // so they share a single indexer and do not fan out address queries across operators
         const { end } = await ethIndexer.walkHistory(async (session) => {
-          accountSession.assertActive()
+          assertWalkActive(accountSession, session)
           syncHistorySession(context, session)
 
           return readOlderPage(context, session, accountSession)

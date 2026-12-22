@@ -42,6 +42,7 @@ export type RequestConfig<P extends Payload> = {
   url: string
   method?: string
   payload?: P
+  signal?: AbortSignal
 }
 
 /**
@@ -78,7 +79,7 @@ export class AdmNode extends Node<AxiosInstance> {
    * accepts `ApiNode` as a first argument and returns an object.
    */
   request<P extends Payload = Payload, R = any>(cfg: RequestConfig<P>): Promise<R> {
-    const { url, method = 'get', payload } = cfg
+    const { url, method = 'get', payload, signal } = cfg
     const baseURL = this.getBaseURL(this)
 
     const config: AxiosRequestConfig = {
@@ -86,6 +87,7 @@ export class AdmNode extends Node<AxiosInstance> {
       url,
       method: method.toLowerCase(),
       timeout: getConnectionAwareTimeout(DEFAULT_ADM_REQUEST_TIMEOUT_MS),
+      signal,
       [method === 'get' ? 'params' : 'data']:
         typeof payload === 'function' ? payload(this) : payload
     }
@@ -109,6 +111,15 @@ export class AdmNode extends Node<AxiosInstance> {
         return body
       },
       (error) => {
+        if (
+          axios.isCancel(error) ||
+          signal?.aborted ||
+          error?.code === 'ERR_CANCELED' ||
+          error?.name === 'CanceledError'
+        ) {
+          throw error
+        }
+
         // According to https://github.com/axios/axios#handling-errors this means, that request was sent,
         // but server could not respond.
         if (!error.response && error.request) {
