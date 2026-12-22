@@ -7,13 +7,11 @@ on:
       - dev
   workflow_dispatch:
 
+permissions:
+  contents: read
+
 env:
-  GH_TOKEN: ${{ secrets.github_token }}
-  ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
   ANDROID_KEYSTORE_PATH: './app.keystore' # relative to `./android` dir
-  ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
-  ANDROID_KEYSTORE_ALIAS: ${{ secrets.ANDROID_KEYSTORE_ALIAS }}
-  ANDROID_KEYSTORE_ALIAS_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_ALIAS_PASSWORD }}
 
 jobs:
   release:
@@ -21,27 +19,28 @@ jobs:
 
     steps:
       - name: Checkout repository 🛎️
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           submodules: true
+          persist-credentials: false
 
       - name: Set up JDK LTS
-        uses: actions/setup-java@v6
+        uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6
         with:
           java-version: '21'
           distribution: 'jetbrains'
 
       - name: Setup Android SDK
-        uses: android-actions/setup-android@v4
+        uses: android-actions/setup-android@be39fa834029ff78f1a44aa3bb0819b8fc2bd8fd # v4
 
       - name: Install ApkSigner
-        run: sudo apt install -y apksigner
+        run: sudo apt-get update && sudo apt-get install -y apksigner
 
       - name: Setup Node version 🍀
         uses: ./.github/actions/setup-node
 
       - name: Install dependencies ⚙️
-        run: npm ci
+        run: npm ci --ignore-scripts
 
       - name: Verify generated wallet data 🔍
         run: npm run wallets:data:check
@@ -51,55 +50,80 @@ jobs:
           npm run schema:generate
           npm run android:prebuild
 
+      - name: Build unsigned Android artifacts (APK & AAB) 🛠️
+        run: |
+          npx cap sync android
+          (cd android && ./gradlew :app:assembleRelease :app:bundleRelease)
+
       - name: Extract Android signing key from ENV 🔑
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
         run: |
-          echo "$ANDROID_KEYSTORE_BASE64" > android/keystore.base64
-          base64 -d android/keystore.base64 > android/app.keystore
-          rm android/keystore.base64
+          umask 077
+          printf '%s\n' "$ANDROID_KEYSTORE_BASE64" | base64 -d > android/app.keystore
 
-      - name: Build and Sign Android App (APK) 🛠️
-        run: |
-          npx cap sync
-          npx cap build android \
-            --keystorepath $ANDROID_KEYSTORE_PATH \
-            --keystorepass $ANDROID_KEYSTORE_PASSWORD \
-            --keystorealias $ANDROID_KEYSTORE_ALIAS \
-            --keystorealiaspass $ANDROID_KEYSTORE_ALIAS_PASSWORD \
-            --androidreleasetype APK \
-            --signing-type apksigner
-
-      - name: Rename APK with version from package.json
+      - name: Sign and verify Android artifacts (APK & AAB) ✍️
+        env:
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEYSTORE_ALIAS: ${{ secrets.ANDROID_KEYSTORE_ALIAS }}
+          ANDROID_KEYSTORE_ALIAS_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_ALIAS_PASSWORD }}
         run: |
           VERSION=$(node -p "require('./package.json').version")
-          SRC="android/app/build/outputs/apk/release/app-release-signed.apk"
-          DEST="android/app/build/outputs/apk/release/ADAMANT.Messenger-${VERSION}-signed.apk"
-          mv "$SRC" "$DEST"
 
-      - name: Build and Sign Android App (AAB) 🛠️
-        run: |
-          npx cap sync
-          npx cap build android \
-            --keystorepath $ANDROID_KEYSTORE_PATH \
-            --keystorepass $ANDROID_KEYSTORE_PASSWORD \
-            --keystorealias $ANDROID_KEYSTORE_ALIAS \
-            --keystorealiaspass $ANDROID_KEYSTORE_ALIAS_PASSWORD \
-            --androidreleasetype AAB
+          APK_SRC="android/app/build/outputs/apk/release/app-release-unsigned.apk"
+          APK_DEST="android/app/build/outputs/apk/release/ADAMANT.Messenger-${VERSION}-signed.apk"
+          # Read keystore passwords from environment variables rather than CLI argv.
+          apksigner sign \
+            --ks "android/${ANDROID_KEYSTORE_PATH}" \
+            --ks-key-alias "$ANDROID_KEYSTORE_ALIAS" \
+            --ks-pass env:ANDROID_KEYSTORE_PASSWORD \
+            --key-pass env:ANDROID_KEYSTORE_ALIAS_PASSWORD \
+            --out "$APK_DEST" \
+            "$APK_SRC"
+          apksigner verify --verbose "$APK_DEST"
 
-      - name: Rename AAB with version from package.json
+          AAB_SRC="android/app/build/outputs/bundle/release/app-release.aab"
+          AAB_DEST="android/app/build/outputs/bundle/release/ADAMANT.Messenger-${VERSION}-signed.aab"
+          # Sign directly with SHA-256; @capacitor/cli hardcodes SHA1withRSA/SHA1 for jarsigner.
+          jarsigner \
+            -sigalg SHA256withRSA \
+            -digestalg SHA-256 \
+            -keystore "android/${ANDROID_KEYSTORE_PATH}" \
+            -storepass:env ANDROID_KEYSTORE_PASSWORD \
+            -keypass:env ANDROID_KEYSTORE_ALIAS_PASSWORD \
+            -signedjar "$AAB_DEST" \
+            "$AAB_SRC" \
+            "$ANDROID_KEYSTORE_ALIAS"
+          VERIFY_OUT=$(jarsigner -verify "$AAB_DEST")
+          printf '%s\n' "$VERIFY_OUT"
+          printf '%s\n' "$VERIFY_OUT" | grep -q "jar verified\."
+          ! printf '%s\n' "$VERIFY_OUT" | grep -qE "SHA1 \(disabled\)|SHA1withRSA \(disabled\)|treated as unsigned"
+
+          rm -f android/app.keystore
+
+      - name: Generate SHA-256 checksums 🔐
         run: |
           VERSION=$(node -p "require('./package.json').version")
-          SRC="android/app/build/outputs/bundle/release/app-release-signed.aab"
-          DEST="android/app/build/outputs/bundle/release/ADAMANT.Messenger-${VERSION}-signed.aab"
-          mv "$SRC" "$DEST"
+          (
+            cd android/app/build/outputs/apk/release
+            sha256sum "ADAMANT.Messenger-${VERSION}-signed.apk"
+          ) > android-SHA256SUMS.txt
+          (
+            cd android/app/build/outputs/bundle/release
+            sha256sum "ADAMANT.Messenger-${VERSION}-signed.aab"
+          ) >> android-SHA256SUMS.txt
 
       - name: Save artifacts 💾
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: android-release-app
+          if-no-files-found: error
           path: |
-            android/app/build/outputs/apk/release/*
-            android/app/build/outputs/bundle/release/*
+            android/app/build/outputs/apk/release/ADAMANT.Messenger-*-signed.apk
+            android/app/build/outputs/bundle/release/ADAMANT.Messenger-*-signed.aab
+            android-SHA256SUMS.txt
 
       - name: Clean Keystore file 🧹
+        if: always()
         run: |
-          rm android/app.keystore
+          rm -f android/app.keystore

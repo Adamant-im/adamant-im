@@ -6,6 +6,7 @@ import socketClient from '@/lib/sockets'
 const handlers = {}
 const getPublicKey = vi.fn()
 const cacheVerifiedPublicKey = vi.fn()
+const isTransactionSignatureValid = vi.fn(() => true)
 const decodeChat = vi.fn((transaction) => ({ ...transaction, decoded: true }))
 const mutationSubscribers = []
 let chatFulfilledWatcher
@@ -26,7 +27,13 @@ vi.mock('@/lib/sockets', () => ({
 vi.mock('@/lib/adamant-api', () => ({
   cacheVerifiedPublicKey: (...args) => cacheVerifiedPublicKey(...args),
   decodeChat: (...args) => decodeChat(...args),
-  getPublicKey: (...args) => getPublicKey(...args)
+  getPublicKey: (...args) => getPublicKey(...args),
+  isTransactionSignatureValid: (...args) => isTransactionSignatureValid(...args),
+  omitLocalTransactionFields: ({
+    status: _status,
+    isInclusionCorroborated: _isInclusionCorroborated,
+    ...transaction
+  }) => transaction
 }))
 
 const { default: socketsPlugin } = await import('../socketsPlugin')
@@ -98,6 +105,16 @@ beforeEach(() => {
 const flush = () => new Promise((resolve) => setTimeout(resolve, 0))
 
 describe('socketsPlugin request budget', () => {
+  it('drops a transaction that is unsigned or has a wrong signature', async () => {
+    isTransactionSignatureValid.mockReturnValueOnce(false)
+    const transaction = incoming({ type: 0, amount: 10_000_000 })
+    handlers.newMessage(transaction)
+    await flush()
+
+    expect(isTransactionSignatureValid).toHaveBeenCalledWith(transaction)
+    expect(store.dispatch).not.toHaveBeenCalled()
+  })
+
   it.each([0, 8])(
     'does not overwrite a reconciled ADM transfer on a repeated type %s socket event',
     async (type) => {
@@ -247,6 +264,37 @@ describe('socketsPlugin request budget', () => {
         status: 'REGISTERED'
       })
     ])
+  })
+
+  it('forces amount === 0 socket messages to provisional status and does not overwrite existing messages', async () => {
+    const msg = incoming({
+      id: 'zero-amt-1',
+      amount: 0,
+      confirmations: 50,
+      height: 999_999,
+      status: 'CONFIRMED'
+    })
+    handlers.newMessage(msg)
+    await flush()
+
+    expect(store.dispatch).toHaveBeenCalledWith('chat/pushNewMessages', [
+      expect.objectContaining({
+        id: 'zero-amt-1',
+        confirmations: 0,
+        height: 0,
+        status: 'REGISTERED'
+      })
+    ])
+
+    store.dispatch.mockClear()
+    store.state.chat.chats = {
+      [PARTNER_ADDRESS]: {
+        messages: [{ id: 'zero-amt-1', type: 'message', status: 'CONFIRMED', confirmations: 3 }]
+      }
+    }
+    handlers.newMessage(msg)
+    await flush()
+    expect(store.dispatch).not.toHaveBeenCalled()
   })
 
   it('does not push signal messages into the chat', async () => {

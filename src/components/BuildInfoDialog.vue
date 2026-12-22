@@ -11,8 +11,7 @@
         <div :class="`${className}__about`">
           {{ t('build_info.about_text') }}
           <a :class="`${className}__link`" href="#" @click.prevent="openRepoLink">
-            {{ GITHUB_REPO_URL }}</a
-          >.
+            {{ GITHUB_REPO_URL }}</a>.
         </div>
 
         <div :class="`${className}__section-title`">
@@ -23,7 +22,7 @@
           <div
             :class="[
               `${className}__meta-row`,
-              { [`${className}__meta-row--clickable`]: allowDevModeUnlock }
+              { [`${className}__meta-row--clickable`]: canUnlockDevMode }
             ]"
             data-test-id="dialog-version-row"
             @click="onVersionRowClick"
@@ -197,6 +196,7 @@ const show = computed({
 })
 
 const info = computed<BuildMetadata>(() => props.buildInfo || defaultBuildInfo)
+const canUnlockDevMode = computed(() => import.meta.env.DEV && props.allowDevModeUnlock)
 
 const canForceRefresh = computed(() => {
   if (typeof window !== 'undefined' && window.adamantDesktop?.isElectron) {
@@ -228,7 +228,7 @@ const openPrLink = () => {
 }
 
 const onVersionRowClick = () => {
-  if (props.allowDevModeUnlock) {
+  if (canUnlockDevMode.value) {
     dialogTapCount.value++
     if (dialogTapCount.value === 10 && store) {
       store.commit('options/updateOption', {

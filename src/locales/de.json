@@ -21,11 +21,13 @@
     "unable_to_retrieve_no_public_key": "`Nachricht kann nicht entschlüsselt werden: Öffentlicher Schlüssel des Partners fehlt`",
     "max_files": "Laden Sie nicht mehr als {count} Dateien hoch",
     "max_file_size": "Maximal zulässige Dateigröße: 250 MB",
+    "image_metadata_warning": "Standort und andere Metadaten konnten nicht aus {name} entfernt werden. Datei unverändert senden?",
     "file": "0 Dateien | 1 Datei | {n} Dateien | {n} Dateien",
     "files": "Datei(en)",
     "file_loading_error": "Datei konnte nicht geladen werden",
     "image_loading_error": "Medien konnten nicht geladen werden",
     "file_not_found": "Datei nicht gefunden",
+    "unsupported_file_type": "Dieser Dateityp kann auf diesem Gerät nicht geöffnet werden",
     "me": "Ich",
     "message": "Nachricht",
     "message_rejected": "Nachricht abgelehnt",
@@ -110,9 +112,11 @@
       "text": "Neue Nachrichten können nicht abgerufen werden – keine aktiven {coin}-Blockchain-Knoten verfügbar. Da Sie einige deaktiviert haben, überprüfen Sie bitte die Knotenliste.",
       "open_nodes_button": "{coin}-Knotenliste überprüfen"
     },
+    "adm_transfer_preview": "ADM-Überweisung",
     "unsupported_transaction_type": "Dieser Transaktionstyp wird nicht unterstützt. Bitte aktualisieren Sie auf die neueste App-Version."
   },
   "common": {
+    "clearnet_link_warning": "Sie verwenden die Tor-Version. Dieser Link ({origin}) wird außerhalb von Tor geöffnet und kann Ihre IP-Adresse preisgeben. Fortfahren?",
     "cancel": "Abbrechen",
     "confirm": "Bestätigen",
     "no": "Nein",
@@ -225,7 +229,7 @@
     "incorrect_password": "Ungültiges Passwort",
     "login_via_password": "Mit Passwort anmelden",
     "popup_confirm_text": "Festlegen",
-    "popup_hint": "Mindestens 8 Zeichen empfohlen…",
+    "popup_hint": "Mindestens 8 Zeichen erforderlich",
     "popup_title": "Passwort festlegen",
     "remove_password": "Passwort entfernen",
     "remove_password_hint": "Oder Passwort entfernen, um sich per Passphrase anzumelden",
@@ -295,6 +299,7 @@
       "disclaimer": "Alle integrierten ADAMANT-Wallets sind durch Ihre Passphrase gesichert. Sie können private Schlüssel zwar exportieren, um sie extern zu verwenden, aber beachten Sie: Die Sicherheit liegt allein in Ihrer Verantwortung.",
       "eth": "Ethereum und ERC-20-Token",
       "passphrase": "Passphrase",
+      "shared_key_warning": "Bitcoin-, Dogecoin- und Dash-Wallets verwenden denselben privaten Schlüssel. Wer einen dieser Schlüssel erhält, kontrolliert Ihr Guthaben in allen drei Netzwerken.",
       "title": "Private Schlüssel exportieren"
     },
     "format_messages": "Markdown-Formatierung",
@@ -401,6 +406,7 @@
     "error_all_nodes_offline": "Alle {crypto}-Knoten sind offline",
     "error_precision": "Zu viele Dezimalstellen – Reduzieren Sie die Genauigkeit",
     "error_field_is_required": "Feld ist erforderlich",
+    "error_gas_estimate": "Die Netzwerkgebühr konnte nicht berechnet werden. Bitte versuchen Sie es erneut.",
     "error_incorrect_address": "Ungültige {crypto}-Adresse",
     "error_incorrect_amount": "Ungültiger Betrag",
     "error_no_address": "Geben Sie die Wallet-Adresse des Empfängers ein",
@@ -426,6 +432,7 @@
     "send_button": "Senden",
     "to_address_label": "An Adresse",
     "to_name_label": "An {name}",
+    "warning_high_gas_price": "Achtung: Der Gaspreis ist derzeit hoch ({gwei} Gwei).",
     "warning_on_partner_address": {
       "warning": "Warnung",
       "headline": "Das Konto des Partners ist möglicherweise kompromittiert",

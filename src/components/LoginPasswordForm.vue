@@ -68,6 +68,7 @@ import { logger } from '@/utils/devTools/logger'
 
 import { clearDb } from '@/lib/idb'
 import { isAllNodesDisabledError, isAllNodesOfflineError } from '@/lib/nodes/utils/errors'
+import { SessionChangedError } from '@/lib/accountSession'
 import { mdiEye, mdiEyeOff } from '@mdi/js'
 import { useSaveCursor } from '@/hooks/useSaveCursor'
 import { useConsiderOffline } from '@/hooks/useConsiderOffline'
@@ -132,31 +133,41 @@ const submit = () => {
       emit('login')
     })
     .catch((err) => {
+      if (err instanceof SessionChangedError) {
+        return
+      }
+      const canEnterOffline = Boolean(err?.idbUnlocked)
+
       if (err?.message === 'Invalid password') {
         emit('error', t('login_via_password.incorrect_password'))
-      } else if (consideredOffline.value) {
+      } else if (canEnterOffline && consideredOffline.value) {
         emit('error', t('connection.offline'))
         emit('login')
 
         router.push({ name: 'Chats' })
       } else if (isAxiosError(err)) {
         emit('error', t('login.invalid_passphrase'))
-      } else if (isAllNodesOfflineError(err)) {
+      } else if (canEnterOffline && isAllNodesOfflineError(err)) {
         if (admNodesDisabled.value) {
           emit('error', t('errors.all_nodes_offline', { crypto: err.nodeLabel.toUpperCase() }))
         }
         emit('login')
 
         router.push({ name: 'Chats' })
-      } else if (isAllNodesDisabledError(err)) {
+      } else if (canEnterOffline && isAllNodesDisabledError(err)) {
         emit('error', t('errors.all_nodes_disabled', { crypto: err.nodeLabel.toUpperCase() }))
         emit('login')
 
         router.push({ name: 'Chats' })
+      } else if (isAllNodesOfflineError(err)) {
+        emit('error', t('errors.all_nodes_offline', { crypto: err.nodeLabel.toUpperCase() }))
+      } else if (isAllNodesDisabledError(err)) {
+        emit('error', t('errors.all_nodes_disabled', { crypto: err.nodeLabel.toUpperCase() }))
       } else {
         emit('error', t('errors.something_went_wrong'))
       }
-      logger.log('LoginPasswordForm', 'info', err)
+      // Log only a safe error code/name — never dump the full error object to console
+      logger.log('LoginPasswordForm', 'info', err?.code || err?.name || 'LoginError')
     })
     .finally(() => {
       showSpinner.value = false

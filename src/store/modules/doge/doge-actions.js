@@ -2,6 +2,15 @@ import baseActions from '../btc-base/btc-base-actions'
 import DogeApi, { CHUNK_SIZE } from '../../../lib/bitcoin/doge-api'
 import { dogeIndexer } from '../../../lib/nodes'
 import { CryptosInfo } from '@/lib/constants/index.js'
+import { createSessionGuard, SessionChangedError } from '@/lib/accountSession'
+import { RequestCancelledError } from '@/lib/nodes/abstract.client'
+
+const assertWalkActive = (accountSession, session) => {
+  accountSession.assertActive()
+  if (session?.signal?.aborted) {
+    throw new RequestCancelledError('DOGE history walk cancelled')
+  }
+}
 
 /**
  * Records re-requested in front of every older-history window.
@@ -28,15 +37,28 @@ const OFFSET_OVERLAP = 5
  * @returns {Promise<void>}
  */
 const getNewTransactions = async (api, context) => {
+  const accountSession = createSessionGuard()
   context.commit('areRecentLoading', true)
 
   try {
-    const result = await dogeIndexer.walkHistory((session) => api.getTransactionsVia(session, {}))
-    if (result) {
+    const result = await dogeIndexer.walkHistory(async (session) => {
+      assertWalkActive(accountSession, session)
+      const response = await api.getTransactionsVia(session, {})
+      assertWalkActive(accountSession, session)
+      return response
+    })
+
+    if (accountSession.isActive() && result) {
       context.commit('transactions', result.items)
     }
+  } catch (error) {
+    if (!(error instanceof SessionChangedError)) {
+      throw error
+    }
   } finally {
-    context.commit('areRecentLoading', false)
+    if (accountSession.isActive()) {
+      context.commit('areRecentLoading', false)
+    }
   }
 }
 
@@ -49,7 +71,8 @@ const getNewTransactions = async (api, context) => {
  *
  * @returns `{ end }` — `true` when this node lists nothing beyond the window
  */
-const readOlderWindow = async (api, context, session) => {
+const readOlderWindow = async (api, context, session, accountSession) => {
+  assertWalkActive(accountSession, session)
   const known = context.state.transactions
   const current = context.state.oldTxState
   const isSameNode =
@@ -70,6 +93,7 @@ const readOlderWindow = async (api, context, session) => {
   const to = offset + CHUNK_SIZE
 
   const result = await api.getTransactionsVia(session, { from, to })
+  assertWalkActive(accountSession, session)
 
   if (!result) return { end: false }
 
@@ -132,6 +156,7 @@ const readOlderWindow = async (api, context, session) => {
  * @returns {Promise<void>}
  */
 const getOldTransactions = async (api, context) => {
+  const accountSession = createSessionGuard()
   const currentHistoryNode = dogeIndexer.getHistoryNodeUrl()
   const currentGeneration = dogeIndexer.getHistorySessionGeneration()
   const oldState = context.state.oldTxState
@@ -150,15 +175,21 @@ const getOldTransactions = async (api, context) => {
     // An offset is a position in one node's list, so a window is read on one node
     // without fanning out address queries across other indexers
     const { end } = await dogeIndexer.walkHistory(async (session) => ({
-      ...(await readOlderWindow(api, context, session)),
+      ...(await readOlderWindow(api, context, session, accountSession)),
       node: session.node
     }))
 
-    if (end) {
+    if (accountSession.isActive() && end) {
       context.commit('bottom', true)
     }
+  } catch (error) {
+    if (!(error instanceof SessionChangedError)) {
+      throw error
+    }
   } finally {
-    context.commit('areOlderLoading', false)
+    if (accountSession.isActive()) {
+      context.commit('areOlderLoading', false)
+    }
   }
 }
 

@@ -21,11 +21,13 @@
     "unable_to_retrieve_no_public_key": "`メッセージを復号できません：相手の公開鍵がありません`",
     "max_files": "{count} 個を超えるファイルをアップロードすることはできません",
     "max_file_size": "最大ファイルサイズ：250 MB",
+    "image_metadata_warning": "{name} から位置情報などのメタデータを削除できませんでした。このまま送信しますか？",
     "file": "0 件のファイル | 1 件のファイル | {n} 件のファイル | {n} 件のファイル",
     "files": "ファイル",
     "file_loading_error": "ファイルの読み込みに失敗しました",
     "image_loading_error": "メディアの読み込みに失敗しました",
     "file_not_found": "ファイルが見つかりません",
+    "unsupported_file_type": "このファイル形式はこの端末で開くことができません",
     "me": "自分",
     "message": "メッセージ",
     "message_rejected": "メッセージが拒否されました",
@@ -110,9 +112,11 @@
       "text": "新着メッセージを取得できません — アクティブな {coin} ブロックチェーンノードがありません。一部のノードを無効にしている場合は、ノード一覧をご確認ください。",
       "open_nodes_button": "{coin} ノード一覧を確認"
     },
+    "adm_transfer_preview": "ADM送金",
     "unsupported_transaction_type": "このトランザクションタイプはサポートされていません。アプリを最新バージョンに更新してください。"
   },
   "common": {
+    "clearnet_link_warning": "Tor版を使用しています。このリンク（{origin}）はTorの外で開かれ、IPアドレスが知られる可能性があります。続行しますか？",
     "cancel": "キャンセル",
     "confirm": "確認",
     "no": "いいえ",
@@ -225,7 +229,7 @@
     "incorrect_password": "パスワードが正しくありません",
     "login_via_password": "パスワードでログイン",
     "popup_confirm_text": "設定",
-    "popup_hint": "8文字以上を推奨…",
+    "popup_hint": "8文字以上で入力してください",
     "popup_title": "パスワードを設定",
     "remove_password": "パスワードを削除",
     "remove_password_hint": "またはパスフレーズログインに戻すためにパスワードを削除",
@@ -295,6 +299,7 @@
       "disclaimer": "すべての内蔵ADAMANTウォレットはパスフレーズによって保護されています。外部で利用するために秘密鍵をエクスポートできますが、セキュリティの維持はすべてご自身の責任となります。",
       "eth": "Ethereum および ERC-20 トークン",
       "passphrase": "パスフレーズ",
+      "shared_key_warning": "Bitcoin、Dogecoin、Dashのウォレットは同じ秘密鍵を共有しています。いずれかの鍵を入手した人は、3つのネットワークすべてであなたの資金を操作できます。",
       "title": "秘密鍵のエクスポート"
     },
     "format_messages": "Markdown記法",
@@ -401,6 +406,7 @@
     "error_all_nodes_offline": "すべての {crypto} ノードがオフラインです",
     "error_precision": "小数点以下の桁数が多すぎます。桁数を減らしてください",
     "error_field_is_required": "この項目は必須です",
+    "error_gas_estimate": "ネットワーク手数料を計算できませんでした。もう一度お試しください。",
     "error_incorrect_address": "無効な {crypto} アドレスです",
     "error_incorrect_amount": "金額が正しくありません",
     "error_no_address": "受取人のウォレットアドレスを入力してください",
@@ -426,6 +432,7 @@
     "send_button": "送金",
     "to_address_label": "受取先アドレス",
     "to_name_label": "宛先: {name}",
+    "warning_high_gas_price": "注意：現在ガス価格が高くなっています（{gwei} Gwei）。",
     "warning_on_partner_address": {
       "warning": "警告",
       "headline": "相手のアカウントが侵害されている可能性があります",

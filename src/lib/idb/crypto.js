@@ -1,13 +1,16 @@
 import ed2curve from 'ed2curve'
 import nacl from 'tweetnacl/nacl-fast'
+import { hmac } from '@noble/hashes/hmac.js'
+import { sha256 } from '@noble/hashes/sha2.js'
 
-import { hexToBytes } from '@/lib/hex'
+import { bytesToHex, hexToBytes } from '@/lib/hex'
 import store from '@/store'
 import { Buffer } from 'buffer'
 import { derivePasswordHash } from './passwordKdf'
 
 const NONCE_LENGTH = 24
 const textDecoder = new TextDecoder('utf-8', { fatal: true })
+const textEncoder = new TextEncoder()
 
 function getPasswordHash(password) {
   if (password && typeof password === 'object' && password.hash) {
@@ -17,8 +20,10 @@ function getPasswordHash(password) {
   return password
 }
 
-function getSecretKey() {
-  const passwordHash = getPasswordHash(store.state.password)
+function getSecretKey(passwordOverride) {
+  const passwordHash = getPasswordHash(
+    passwordOverride !== undefined ? passwordOverride : store.state.password
+  )
 
   if (typeof passwordHash !== 'string' || !/^[0-9a-f]{64}$/.test(passwordHash)) {
     throw new Error('Invalid password hash')
@@ -34,6 +39,19 @@ function getSecretKey() {
 }
 
 /**
+ * Derives a deterministic, keyed storage identifier for IndexedDB object store keys.
+ * Allows `put()` to overwrite existing records in place without exposing plaintext IDs.
+ * @param {string} namespace
+ * @param {string} key
+ * @param {string} [passwordOverride]
+ * @returns {string}
+ */
+export function deriveStorageKey(namespace, key, passwordOverride) {
+  const secretKey = getSecretKey(passwordOverride)
+  return bytesToHex(hmac(sha256, secretKey, textEncoder.encode(`${namespace}:${String(key)}`)))
+}
+
+/**
  * Stored layout is `nonce || ciphertext`.
  *
  * There is deliberately no support for the previous layout, which shared one nonce across
@@ -41,11 +59,12 @@ function getSecretKey() {
  * cleared, and the user signs in with the passphrase once — only cached blockchain data is
  * lost. A compatibility path would be more code than the data is worth at this point.
  * @param {string|number|Object} data
+ * @param {string} [passwordOverride]
  * @returns {Buffer}
  */
-export function encrypt(data) {
+export function encrypt(data, passwordOverride) {
   const stringified = JSON.stringify(data)
-  const secretKey = getSecretKey()
+  const secretKey = getSecretKey(passwordOverride)
 
   // A fresh nonce per record. One shared nonce means every record is encrypted with the same
   // keystream, so XOR of any two of them cancels the keystream out, and the known JSON
@@ -59,10 +78,11 @@ export function encrypt(data) {
 
 /**
  * @param {Buffer|Uint8Array} encryptedData
+ * @param {string} [passwordOverride]
  * @returns {string|number|Object}
  */
-export function decrypt(encryptedData) {
-  const secretKey = getSecretKey()
+export function decrypt(encryptedData, passwordOverride) {
+  const secretKey = getSecretKey(passwordOverride)
   const bytes = encryptedData instanceof Uint8Array ? encryptedData : new Uint8Array(encryptedData)
 
   const nonce = bytes.subarray(0, NONCE_LENGTH)

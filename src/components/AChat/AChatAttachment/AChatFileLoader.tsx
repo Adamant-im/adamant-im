@@ -2,9 +2,13 @@ import { computed, defineComponent, PropType, unref } from 'vue'
 import { useStore } from 'vuex'
 import { useQuery } from '@tanstack/vue-query'
 
+import { getSessionId } from '@/lib/accountSession'
 import { FileAsset } from '@/lib/adamant-api/asset'
 import { NormalizedChatMessageTransaction } from '@/lib/chat/helpers'
 import { LocalFile, isLocalFile } from '@/lib/files'
+
+/** Bound inline auto-fetched previews when declared `size` is omitted or preview blob is loaded */
+const INLINE_PREVIEW_MAX_SIZE = 10 * 1024 * 1024
 
 export const AChatFileLoader = defineComponent(
   (props, { slots }) => {
@@ -33,21 +37,54 @@ export const AChatFileLoader = defineComponent(
       }
     })
 
+    const targetAsset = computed(() => {
+      if (isLocalFile(props.file)) return null
+
+      const file = props.file as FileAsset
+      if (file.preview?.id && file.preview?.nonce) {
+        return {
+          cid: file.preview.id,
+          nonce: file.preview.nonce,
+          size: INLINE_PREVIEW_MAX_SIZE
+        }
+      }
+
+      const inlineSize =
+        typeof file.size === 'number' && Number.isFinite(file.size) && file.size > 0
+          ? Math.min(file.size, INLINE_PREVIEW_MAX_SIZE)
+          : INLINE_PREVIEW_MAX_SIZE
+
+      return {
+        cid: file.id,
+        nonce: file.nonce,
+        size: inlineSize
+      }
+    })
+
     const { data, isLoading, error } = useQuery({
-      queryKey: ['file', (props.file as FileAsset).id],
+      // The query cache outlives a logout, while the URLs in it are revoked. The key and the nonce
+      // are listed because the same CID in another message may decrypt differently.
+      queryKey: [
+        'file',
+        getSessionId(),
+        publicKey,
+        computed(() => targetAsset.value?.nonce),
+        computed(() => targetAsset.value?.cid)
+      ],
       queryFn: async () => {
-        const file = props.file as FileAsset
+        const asset = targetAsset.value
+        if (!asset) return undefined
 
         const fileUrl = await store.dispatch('attachment/getAttachmentUrl', {
-          cid: file.id,
+          cid: asset.cid,
           publicKey: publicKey.value,
-          nonce: file.nonce,
-          size: file.size
+          nonce: asset.nonce,
+          size: asset.size
         })
 
         return fileUrl
       },
-      enabled: !isLocalFile(props.file),
+      enabled: computed(() => !isLocalFile(props.file)),
       retry: false,
       refetchOnWindowFocus: false,
       refetchOnMount: true
@@ -55,7 +92,13 @@ export const AChatFileLoader = defineComponent(
 
     const fileUrl = computed(() => {
       if (isLocalFile(props.file)) {
-        return store.getters['attachment/getImageUrl'](props.file.file.cid)
+        const { cid, encoded } = props.file.file
+
+        return store.getters['attachment/getImageUrl']({
+          cid,
+          publicKey: publicKey.value,
+          nonce: encoded.nonce
+        })
       }
 
       return data.value

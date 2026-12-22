@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import chatModule from '@/store/modules/chat'
 import adamant from '@/lib/adamant'
 import { CHAT_ACTUALITY_BUFFER_MS } from '@/lib/constants'
-import { getChats } from '@/lib/chat/helpers'
+import { getChats } from '@/lib/adamant-api'
 
 vi.mock('@/store', () => {
   return {
@@ -20,12 +20,12 @@ vi.mock('@/lib/idb/state', () => ({
 }))
 
 vi.mock('@/lib/adamant-api', () => ({
-  getPublicKey: vi.fn()
+  getPublicKey: vi.fn(),
+  getChats: vi.fn()
 }))
 
 vi.mock('@/lib/chat/helpers', () => ({
   createChat: vi.fn(),
-  getChats: vi.fn(),
   queueMessage: vi.fn(),
   createMessage: vi.fn(),
   createTransaction: vi.fn(),
@@ -86,8 +86,11 @@ describe('Store: chat actuality on slow connection', () => {
   it('writes extended chatsActualUntil when slow-connection timeout is provided', async () => {
     const nodeTimestamp = 1234
     vi.mocked(getChats).mockResolvedValue({
-      messages: [],
-      lastMessageHeight: 0,
+      transactions: [],
+      fetchedCount: 0,
+      rows: [],
+      postponed: [],
+      highestTransaction: null,
       nodeTimestamp
     })
 
@@ -103,7 +106,6 @@ describe('Store: chat actuality on slow connection', () => {
 
     await actions.getNewMessages({ state, getters: moduleGetters, commit, dispatch })
 
-    expect(dispatch).toHaveBeenCalledWith('pushNewMessages', [])
     expect(commit).toHaveBeenCalledWith(
       'setChatsActualUntil',
       adamant.toTimestamp(nodeTimestamp) +

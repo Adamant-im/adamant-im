@@ -25,6 +25,15 @@ export function formatSendTxError(error) {
       formattedError.errorMessage +=
         typeof errorData === 'object' ? ` ${JSON.stringify(errorData, 0, 2)}` : errorData.toString()
     }
+  } else if (
+    error.details &&
+    typeof error.details === 'object' &&
+    ('code' in error.details || 'message' in error.details)
+  ) {
+    const codeString = error.details.code ? `[${error.details.code}]` : ''
+    const messageString = error.details.message ? ` ${error.details.message}` : ''
+    formattedError.errorCode = error.details.code
+    formattedError.errorMessage += ` ${codeString}${messageString}`
   } else {
     if (error.message) {
       // Doge-like

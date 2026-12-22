@@ -2,10 +2,52 @@ import type { HealthcheckInterval, NodeKind, NodeType } from '@/lib/nodes/types'
 import { TNodeLabel } from '@/lib/nodes/constants'
 import { AllNodesDisabledError, AllNodesOfflineError, isNodeOfflineError } from './utils/errors'
 import { filterSyncedNodes } from './utils/filterSyncedNodes'
+import { getConnectionAwareTimeout } from '@/lib/network/connection'
 import { Node } from './abstract.node'
 import { nodesStorage } from './storage'
 
 const INITIAL_HEALTHCHECK_SYNC_THRESHOLD = 0.3
+/** Overall ceiling for a single retried request across failover nodes (#962) */
+const DEFAULT_OVERALL_REQUEST_DEADLINE_MS = 45_000
+
+class OverallDeadlineExceededError extends Error {
+  constructor() {
+    super('Overall request deadline exceeded')
+    this.name = 'OverallDeadlineExceededError'
+  }
+}
+
+class InactivityTimeoutError extends Error {
+  constructor() {
+    super('Request inactivity timeout exceeded')
+    this.name = 'InactivityTimeoutError'
+  }
+}
+
+export class RequestCancelledError extends Error {
+  constructor(message = 'Request cancelled') {
+    super(message)
+    this.name = 'RequestCancelledError'
+  }
+}
+
+export type RequestAttemptContext = {
+  signal: AbortSignal
+  /**
+   * Restarts the inactivity timeout. `extraMs` extends it once, for a part of the transfer that is
+   * known to report no progress.
+   */
+  touchProgress: (extraMs?: number) => void
+}
+
+export type RequestRetryOptions = {
+  /** Base overall deadline in ms (scaled by connection-aware timeout). Defaults to `overallRequestDeadlineMs`. */
+  deadlineMs?: number
+  /** Optional inactivity timeout in ms (scaled by connection-aware timeout), reset by `touchProgress()`. */
+  inactivityTimeoutMs?: number
+  /** Optional caller AbortSignal propagated into each attempt. */
+  signal?: AbortSignal
+}
 
 export abstract class Client<N extends Node> {
   /**
@@ -43,6 +85,8 @@ export abstract class Client<N extends Node> {
   ready: Promise<void>
   resolve = () => {}
   initialized = false
+  /** Base overall retry deadline (ms), scaled by `getConnectionAwareTimeout()` */
+  protected overallRequestDeadlineMs = DEFAULT_OVERALL_REQUEST_DEADLINE_MS
 
   constructor(type: NodeType, kind: NodeKind, label: TNodeLabel) {
     this.type = type
@@ -308,17 +352,170 @@ export abstract class Client<N extends Node> {
     }
   }
 
-  protected async requestWithRetry<T>(request: (node: N) => Promise<T> | T): Promise<T> {
+  private runAttemptWithBudgets<T>(
+    startAttempt: (context: RequestAttemptContext) => Promise<T> | T,
+    overallDeadlineAt: number,
+    inactivityTimeoutMs?: number,
+    callerSignal?: AbortSignal
+  ): Promise<T> {
+    if (callerSignal?.aborted) {
+      return Promise.reject(
+        callerSignal.reason instanceof Error ? callerSignal.reason : new RequestCancelledError()
+      )
+    }
+
+    const overallRemainingMs = overallDeadlineAt - Date.now()
+    if (overallRemainingMs <= 0) {
+      return Promise.reject(new OverallDeadlineExceededError())
+    }
+
+    const attemptController = new AbortController()
+    let settled = false
+    let overallTimer: ReturnType<typeof setTimeout> | undefined
+    let inactivityTimer: ReturnType<typeof setTimeout> | undefined
+
+    const clearTimers = () => {
+      if (overallTimer !== undefined) {
+        clearTimeout(overallTimer)
+        overallTimer = undefined
+      }
+      if (inactivityTimer !== undefined) {
+        clearTimeout(inactivityTimer)
+        inactivityTimer = undefined
+      }
+    }
+
+    return new Promise<T>((resolve, reject) => {
+      const cleanup = () => {
+        clearTimers()
+        callerSignal?.removeEventListener('abort', onCallerAbort)
+      }
+
+      const fail = (error: unknown) => {
+        if (settled) return
+        settled = true
+        cleanup()
+        reject(error)
+      }
+
+      const succeed = (value: T) => {
+        if (settled) return
+        settled = true
+        cleanup()
+        resolve(value)
+      }
+
+      const onCallerAbort = () => {
+        attemptController.abort(callerSignal?.reason)
+        fail(
+          callerSignal?.reason instanceof Error ? callerSignal.reason : new RequestCancelledError()
+        )
+      }
+
+      if (callerSignal) {
+        callerSignal.addEventListener('abort', onCallerAbort, { once: true })
+      }
+
+      const scheduleInactivityTimer = (extraMs = 0) => {
+        if (settled || inactivityTimeoutMs === undefined || inactivityTimeoutMs <= 0) return
+
+        if (inactivityTimer !== undefined) {
+          clearTimeout(inactivityTimer)
+        }
+
+        const remainingOverall = overallDeadlineAt - Date.now()
+        if (remainingOverall <= 0) return
+
+        const delayMs = Math.min(inactivityTimeoutMs + extraMs, remainingOverall)
+        inactivityTimer = setTimeout(() => {
+          attemptController.abort()
+          fail(new InactivityTimeoutError())
+        }, delayMs)
+      }
+
+      overallTimer = setTimeout(() => {
+        attemptController.abort()
+        fail(new OverallDeadlineExceededError())
+      }, overallRemainingMs)
+
+      scheduleInactivityTimer()
+
+      let attemptPromise: Promise<T>
+      try {
+        attemptPromise = Promise.resolve(
+          startAttempt({
+            signal: attemptController.signal,
+            touchProgress: scheduleInactivityTimer
+          })
+        )
+      } catch (error) {
+        attemptController.abort()
+        fail(error)
+        return
+      }
+
+      attemptPromise.then(succeed, (error) => {
+        // Silence late rejections once the attempt has already been settled by a budget timeout.
+        fail(error)
+      })
+    })
+  }
+
+  protected async requestWithRetry<T>(
+    request: (node: N, context: RequestAttemptContext) => Promise<T> | T,
+    options?: RequestRetryOptions
+  ): Promise<T> {
     await this.ready
 
+    const baseDeadlineMs = options?.deadlineMs ?? this.overallRequestDeadlineMs
+    const deadlineAt = Date.now() + getConnectionAwareTimeout(baseDeadlineMs)
+    const inactivityTimeoutMs =
+      typeof options?.inactivityTimeoutMs === 'number' && options.inactivityTimeoutMs > 0
+        ? getConnectionAwareTimeout(options.inactivityTimeoutMs)
+        : undefined
+    const callerSignal = options?.signal
     const triedNodes = new Set<string>()
 
     while (true) {
+      if (callerSignal?.aborted) {
+        throw callerSignal.reason instanceof Error
+          ? callerSignal.reason
+          : new RequestCancelledError()
+      }
+
+      const remainingMs = deadlineAt - Date.now()
+      if (remainingMs <= 0) {
+        this.checkHealth()
+        throw new AllNodesOfflineError(this.type)
+      }
+
       const node = this.getNode(triedNodes)
 
       try {
-        return await Promise.resolve(request(node))
+        return await this.runAttemptWithBudgets(
+          (context) => request(node, context),
+          deadlineAt,
+          inactivityTimeoutMs,
+          callerSignal
+        )
       } catch (error) {
+        if (callerSignal?.aborted || error instanceof RequestCancelledError) {
+          throw error
+        }
+
+        if (error instanceof OverallDeadlineExceededError) {
+          // Do not permanently disable `node` solely because the shared overall deadline cut
+          // its turn short; fail the caller promptly and trigger a background healthcheck.
+          this.checkHealth()
+          throw new AllNodesOfflineError(this.type)
+        }
+
+        if (error instanceof InactivityTimeoutError) {
+          triedNodes.add(node.url)
+          this.markNodeAsUnavailable(node)
+          continue
+        }
+
         if (!this.isNodeUnavailableError(error)) {
           throw error
         }
@@ -337,22 +534,40 @@ export abstract class Client<N extends Node> {
    * it is marked unavailable, unpinned from the history session, and excluded from
    * immediate retries so the subsequent loop iteration selects and pins a replacement node.
    *
-   * @param request Callback taking the active pinned node and generation, returning a Promise or value
+   * Each attempt receives a dedicated `AbortSignal` that is aborted when the overall deadline
+   * expires or the attempt fails over, so abandoned walks stop instead of mutating store state.
+   *
+   * @param request Callback taking the active pinned node, generation, and cancellation signal
    */
   protected async requestHistoryWithRetry<T>(
-    request: (node: N, generation: number) => Promise<T> | T
+    request: (node: N, generation: number, signal: AbortSignal) => Promise<T> | T
   ): Promise<T> {
     await this.ready
 
+    const deadlineAt = Date.now() + getConnectionAwareTimeout(this.overallRequestDeadlineMs)
     const triedNodes = new Set<string>()
 
     while (true) {
+      const remainingMs = deadlineAt - Date.now()
+      if (remainingMs <= 0) {
+        this.checkHealth()
+        throw new AllNodesOfflineError(this.type)
+      }
+
       const node = this.getHistoryNode(triedNodes)
       const generation = this.historySessionGeneration
 
       try {
-        return await Promise.resolve(request(node, generation))
+        return await this.runAttemptWithBudgets(
+          ({ signal }) => request(node, generation, signal),
+          deadlineAt
+        )
       } catch (error) {
+        if (error instanceof OverallDeadlineExceededError) {
+          this.checkHealth()
+          throw new AllNodesOfflineError(this.type)
+        }
+
         if (!this.isNodeUnavailableError(error)) {
           throw error
         }
@@ -368,8 +583,12 @@ export abstract class Client<N extends Node> {
     }
   }
 
-  private isNodeUnavailableError(error: unknown) {
+  protected isNodeUnavailableError(error: unknown) {
     if (!error || typeof error !== 'object') {
+      return false
+    }
+
+    if (error instanceof RequestCancelledError) {
       return false
     }
 
@@ -385,7 +604,12 @@ export abstract class Client<N extends Node> {
       message?: string
     }
 
-    if (networkError.code === 'ERR_CANCELED' || networkError.name === 'CanceledError') {
+    if (
+      networkError.code === 'ERR_CANCELED' ||
+      networkError.name === 'CanceledError' ||
+      networkError.name === 'AbortError' ||
+      networkError.name === 'SessionChangedError'
+    ) {
       return false
     }
 
@@ -419,7 +643,7 @@ export abstract class Client<N extends Node> {
     return message.includes('failed to fetch') || message.includes('network error')
   }
 
-  private markNodeAsUnavailable(node: N) {
+  protected markNodeAsUnavailable(node: N) {
     node.online = false
     node.ping = Infinity
     node.outOfSync = false

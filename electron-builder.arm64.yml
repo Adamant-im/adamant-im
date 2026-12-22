@@ -20,7 +20,7 @@ mac:
   darkModeSupport: true
   icon: './build/osx/icon.icns'
   entitlements: './build/osx/entitlements.mac.plist'
-  entitlementsInherit: './build/osx/entitlements.mac.plist'
+  entitlementsInherit: './build/osx/entitlements.mac.inherit.plist'
   hardenedRuntime: true
   gatekeeperAssess: false
   notarize: false
@@ -31,7 +31,8 @@ mac:
 
 afterSign: 'scripts/electron/notarize.cjs'
 afterAllArtifactBuild: 'scripts/electron/staple.cjs'
-afterPack: 'scripts/electron/sandboxFix.mjs'
+# Sets the Electron fuses on every platform, then installs the Linux sandbox loader
+afterPack: 'scripts/electron/afterPack.mjs'
 
 dmg:
   sign: true

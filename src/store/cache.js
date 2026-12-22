@@ -24,6 +24,12 @@ export default {
     return cachedSeed.get(passphraseHash)
   },
   resetCachedSeed() {
+    for (const seed of cachedSeed.values()) {
+      if (ArrayBuffer.isView(seed)) {
+        new Uint8Array(seed.buffer, seed.byteOffset, seed.byteLength).fill(0)
+      }
+    }
+    cachedSeed.clear()
     cachedSeed = new Map()
   }
 }

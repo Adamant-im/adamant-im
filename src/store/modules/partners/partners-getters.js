@@ -4,7 +4,9 @@ export default {
   /**
    * Gets partner display name or `undefined` if one is not set
    */
-  displayName: (state) => (partner) => state.list[partner] && state.list[partner].displayName,
+  displayName: (state) => (partner) =>
+    (state.list[partner] && state.list[partner].displayName) ||
+    (state.transientNames && state.transientNames[partner]),
 
   /**
    * Gets partner address for the specified crypto or `undefined` if one is not set

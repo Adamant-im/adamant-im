@@ -1,7 +1,7 @@
 import type { AxiosRequestConfig } from 'axios'
 import { NODE_LABELS } from '@/lib/nodes/constants'
 import type { NodeInfo } from '@/types/wallets'
-import { Client } from '../abstract.client'
+import { Client, RequestCancelledError } from '../abstract.client'
 import { BtcIndexer } from './BtcIndexer'
 import { MULTIPLIER, normalizeTransaction } from './utils'
 import { Transaction } from './types/api/common/transaction'
@@ -20,6 +20,8 @@ export type BtcIndexerHistorySession = {
   node: string
   /** Generation counter of the history session */
   generation: number
+  /** Per-walk cancellation signal aborted when the overall deadline expires or failover occurs */
+  signal?: AbortSignal
   getTransactions(address: string, toTx?: string): Promise<BtcTransaction[]>
 }
 
@@ -48,8 +50,10 @@ export class BtcIndexerClient extends Client<BtcIndexer> {
     params?: Params,
     requestConfig?: AxiosRequestConfig<Params, Params>
   ): Promise<Response> {
-    return this.requestWithRetry((node) =>
-      node.request<Response, Params>(method, path, params, requestConfig)
+    return this.requestWithRetry(
+      (node, { signal }) =>
+        node.request<Response, Params>(method, path, params, { ...requestConfig, signal }),
+      { signal: requestConfig?.signal as AbortSignal | undefined }
     )
   }
 
@@ -60,7 +64,10 @@ export class BtcIndexerClient extends Client<BtcIndexer> {
    * @param address Owner BTC address
    */
   async getTransaction(transactionId: string, address: string) {
-    const transaction = await this.request<Transaction>('GET', `/tx/${transactionId}`)
+    const transaction = await this.request<Transaction>(
+      'GET',
+      `/tx/${encodeURIComponent(transactionId)}`
+    )
 
     const height = await this.getHeight().catch((err) => {
       logger.log('BtcIndexerClient', 'warn', 'BtcClient: Failed to get current height:', err)
@@ -86,7 +93,10 @@ export class BtcIndexerClient extends Client<BtcIndexer> {
   }
 
   private historyEndpoint(address: string, toTx?: string) {
-    return toTx ? `/address/${address}/txs/chain/${toTx}` : `/address/${address}/txs`
+    const encodedAddress = encodeURIComponent(address)
+    return toTx
+      ? `/address/${encodedAddress}/txs/chain/${encodeURIComponent(toTx)}`
+      : `/address/${encodedAddress}/txs`
   }
 
   /**
@@ -102,19 +112,30 @@ export class BtcIndexerClient extends Client<BtcIndexer> {
    * @param walk Callback receiving the scoped session bound to the selected node
    */
   async walkHistory<T>(walk: (session: BtcIndexerHistorySession) => Promise<T>): Promise<T> {
-    return this.requestHistoryWithRetry((node, generation) =>
-      walk(this.createSession(node, generation))
+    return this.requestHistoryWithRetry((node, generation, signal) =>
+      walk(this.createSession(node, generation, signal))
     )
   }
 
-  private createSession(node: BtcIndexer, generation: number): BtcIndexerHistorySession {
+  private createSession(
+    node: BtcIndexer,
+    generation: number,
+    signal?: AbortSignal
+  ): BtcIndexerHistorySession {
     return {
       node: node.url,
       generation,
+      signal,
       getTransactions: async (address, toTx) => {
+        if (signal?.aborted) {
+          throw new RequestCancelledError('BTC history walk cancelled')
+        }
+
         const transactions = await node.request<Transaction[]>(
           'GET',
-          this.historyEndpoint(address, toTx)
+          this.historyEndpoint(address, toTx),
+          undefined,
+          signal ? { signal } : undefined
         )
 
         return transactions.map((transaction) => normalizeTransaction(transaction, address))
@@ -127,7 +148,10 @@ export class BtcIndexerClient extends Client<BtcIndexer> {
    * @param address BTC address
    */
   async getUnspents(address: string) {
-    return this.request<UTXO[], GetUnspentsParams>('GET', `/address/${address}/utxo`)
+    return this.request<UTXO[], GetUnspentsParams>(
+      'GET',
+      `/address/${encodeURIComponent(address)}/utxo`
+    )
   }
 
   async getFeeRate() {
@@ -141,7 +165,10 @@ export class BtcIndexerClient extends Client<BtcIndexer> {
   }
 
   async getAddress(address: string) {
-    return this.request<GetAddressResult, GetAddressParams>('GET', `/address/${address}`)
+    return this.request<GetAddressResult, GetAddressParams>(
+      'GET',
+      `/address/${encodeURIComponent(address)}`
+    )
   }
 
   async getBalance(address: string) {

@@ -42,14 +42,17 @@ describe('Android data exposure contract', () => {
 
     expect(cameraPaths).toContain('<external-files-path name="captured_images" path="Pictures/" />')
     expect(attachmentPaths).toContain(
-      '<files-path name="downloaded_attachments" path="attachments/" />'
+      '<cache-path name="downloaded_attachments" path="attachments/" />'
     )
 
-    for (const providerPaths of [cameraPaths, attachmentPaths]) {
-      expect(providerPaths).not.toContain('<external-path')
-      expect(providerPaths).not.toContain('<cache-path')
-      expect(providerPaths).not.toContain('<external-cache-path')
-      expect(providerPaths).not.toContain('path="."')
-    }
+    expect(cameraPaths).not.toContain('<external-path')
+    expect(cameraPaths).not.toContain('<cache-path')
+    expect(cameraPaths).not.toContain('<external-cache-path')
+    expect(cameraPaths).not.toContain('path="."')
+
+    expect(attachmentPaths).not.toContain('<external-path')
+    expect(attachmentPaths).not.toContain('<files-path')
+    expect(attachmentPaths).not.toContain('<external-cache-path')
+    expect(attachmentPaths).not.toContain('path="."')
   })
 })

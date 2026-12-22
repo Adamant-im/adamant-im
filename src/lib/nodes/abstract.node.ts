@@ -13,9 +13,13 @@ type WsProtocol = 'ws:' | 'wss:'
 
 function isValidHttpUrl(url: string): boolean {
   try {
-    const protocol = new URL(url).protocol
+    const parsed = new URL(url)
 
-    return protocol === 'http:' || protocol === 'https:'
+    if (parsed.username || parsed.password) {
+      return false
+    }
+
+    return parsed.protocol === 'http:' || parsed.protocol === 'https:'
   } catch {
     return false
   }
@@ -114,6 +118,11 @@ export abstract class Node<C = unknown> {
    */
   height = 0
   /**
+   * Time of the latest block or data known to the node, Unix time in seconds.
+   * `undefined` if the node does not report it.
+   */
+  tipTime?: number
+  /**
    * Will be updated after `GET /api/node/status`
    */
   socketSupport = false
@@ -201,7 +210,21 @@ export abstract class Node<C = unknown> {
         return new URL(baseURL || this.url).protocol as HttpProtocol
       }
 
-      const setOnlineStatus = ({ height, ping }: HealthcheckResult, protocol: HttpProtocol) => {
+      const setOnlineStatus = (
+        { height, ping, tipTime }: HealthcheckResult,
+        protocol: HttpProtocol
+      ) => {
+        if (typeof height !== 'number' || !Number.isFinite(height) || height < 0) {
+          throw new NodeOfflineError()
+        }
+
+        const validTipTime =
+          typeof tipTime === 'number' && Number.isFinite(tipTime) && tipTime > 0
+            ? tipTime
+            : undefined
+        const validPing =
+          typeof ping === 'number' && Number.isFinite(ping) && ping >= 0 ? ping : Infinity
+
         if (!this.healthcheckCount) {
           logger.log(
             'HealthCheck',
@@ -217,13 +240,14 @@ export abstract class Node<C = unknown> {
 
         this.healthcheckCount++
         this.height = height
+        this.tipTime = validTipTime
         this.online = true
-        this.ping = ping
+        this.ping = validPing
 
         logger.log(
           'HealthCheck',
           'debug',
-          `Node status updated for ${this.getBaseURL(this)}. Height: ${height}. Ping: ${ping}. Count: ${this.healthcheckCount}. Node is online.`
+          `Node status updated for ${this.getBaseURL(this)}. Height: ${height}. Ping: ${validPing}. Count: ${this.healthcheckCount}. Node is online.`
         )
       }
 
@@ -406,8 +430,9 @@ export abstract class Node<C = unknown> {
     const version = semver.coerce(this.version)
     const minVersion = semver.coerce(this.minNodeVersion)
 
+    // Fail closed when either version cannot be parsed as semver.
     if (!version || !minVersion) {
-      return this.version >= this.minNodeVersion
+      return false
     }
 
     return semver.gte(version, minVersion)
@@ -442,6 +467,7 @@ export abstract class Node<C = unknown> {
       this.online = false
       this.outOfSync = false
       this.height = 0
+      this.tipTime = undefined
       this.ping = Infinity
       this.preferDomain = true
       void this.startHealthcheck()
@@ -477,6 +503,9 @@ export abstract class Node<C = unknown> {
   }
 
   formatHeight(height: number) {
+    if (typeof height !== 'number' || !Number.isFinite(height)) {
+      return '0'
+    }
     // Input is a finite JavaScript number converted to a short decimal string.
     // eslint-disable-next-line security/detect-unsafe-regex
     return height.toString().replace(/\B(?=(\d{3})+(?!\d))/g, ',')

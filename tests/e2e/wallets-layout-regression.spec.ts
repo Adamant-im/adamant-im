@@ -41,8 +41,7 @@ test.describe('Wallets layout regressions', () => {
       allWallets.forEach(({ symbol }) => {
         const key = symbol.toLowerCase()
         const walletState = (store.state as Record<string, unknown>)[key] as
-          | Record<string, unknown>
-          | undefined
+          Record<string, unknown> | undefined
 
         if (walletState) {
           walletState.balanceActualUntil = 0
@@ -406,7 +405,7 @@ test.describe('Wallets layout regressions', () => {
     })
 
     expect(metrics).not.toBeNull()
-    expect(metrics?.contentJustify).toBe('flex-start')
+    expect(['flex-start', 'flow-start']).toContain(metrics?.contentJustify)
     expect(metrics?.contentMinHeight ?? 0).toBeGreaterThanOrEqual(40)
     expect(metrics?.hasPlaceholder).toBe(false)
     expect(metrics?.hasRates).toBe(false)

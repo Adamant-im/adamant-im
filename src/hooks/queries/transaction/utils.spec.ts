@@ -15,10 +15,12 @@ import {
 } from './utils'
 
 const pendingGetMock = vi.fn()
+const pendingGetByHashMock = vi.fn()
 
 vi.mock('@/lib/pending-transactions', () => ({
   PendingTxStore: {
-    get: (...args: unknown[]) => pendingGetMock(...args)
+    get: (...args: unknown[]) => pendingGetMock(...args),
+    getByHash: (...args: unknown[]) => pendingGetByHashMock(...args)
   }
 }))
 
@@ -26,6 +28,7 @@ describe('transaction query utils', () => {
   beforeEach(() => {
     vi.useRealTimers()
     pendingGetMock.mockReset()
+    pendingGetByHashMock.mockReset()
   })
 
   it('uses txFetchInfo from wallet metadata for the supported crypto set', () => {
@@ -61,24 +64,33 @@ describe('transaction query utils', () => {
   })
 
   it('uses new pending attempts and delays for the locally pending transaction only', () => {
-    pendingGetMock.mockReturnValue({
-      id: 'tx-new'
-    })
+    pendingGetByHashMock.mockImplementation((_crypto: string, txId: string) =>
+      txId === 'tx-new' ? { id: 'tx-new' } : null
+    )
 
     const btcTxFetchInfo = CryptosInfo[Cryptos.BTC].txFetchInfo!
     const newPendingAttempts = btcTxFetchInfo.newPendingAttempts!
     const oldPendingAttempts = btcTxFetchInfo.oldPendingAttempts!
 
     expect(
-      retryFactory(Cryptos.BTC, 'tx-new')(Math.max(newPendingAttempts - 2, 0), undefined)
+      retryFactory(
+        Cryptos.BTC,
+        'tx-new',
+        'bc1sender'
+      )(Math.max(newPendingAttempts - 2, 0), undefined)
     ).toBe(true)
-    expect(retryFactory(Cryptos.BTC, 'tx-new')(newPendingAttempts - 1, undefined)).toBe(false)
-    expect(retryFactory(Cryptos.BTC, 'tx-old')(oldPendingAttempts - 1, undefined)).toBe(false)
+    expect(
+      retryFactory(Cryptos.BTC, 'tx-new', 'bc1sender')(newPendingAttempts - 1, undefined)
+    ).toBe(false)
+    expect(
+      retryFactory(Cryptos.BTC, 'tx-old', 'bc1sender')(oldPendingAttempts - 1, undefined)
+    ).toBe(false)
+    expect(pendingGetByHashMock).toHaveBeenCalledWith(Cryptos.BTC, 'tx-new', 'bc1sender')
 
-    expect(retryDelayFactory(Cryptos.BTC, 'tx-new')()).toBe(
+    expect(retryDelayFactory(Cryptos.BTC, 'tx-new', 'bc1sender')()).toBe(
       CryptosInfo[Cryptos.BTC].txFetchInfo!.newPendingInterval
     )
-    expect(retryDelayFactory(Cryptos.BTC, 'tx-old')()).toBe(
+    expect(retryDelayFactory(Cryptos.BTC, 'tx-old', 'bc1sender')()).toBe(
       CryptosInfo[Cryptos.BTC].txFetchInfo!.oldPendingInterval
     )
   })

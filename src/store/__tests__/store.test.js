@@ -97,20 +97,28 @@ vi.mock('@/lib/nodes/services', () => {
 })
 
 vi.mock('@/lib/adamant-api', () => ({
+  lock: vi.fn(),
   loginOrRegister: vi.fn(),
   unlock: vi.fn(),
   getCurrentAccount: vi.fn()
 }))
 
 import { Base64 } from 'js-base64'
+import adamant from '@/lib/adamant'
 import storeModule, { store } from '@/store'
 
 const { getters, mutations, actions } = store
 
+const TEST_PASSPHRASE =
+  'abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about'
+const derivedFakeAddress = adamant.getAddressFromPublicKey(
+  adamant.makeKeypair(adamant.createPassphraseHash(TEST_PASSPHRASE)).publicKey
+)
+
 const fakeData = {
-  address: 'U123456',
+  address: derivedFakeAddress,
   balance: 1000,
-  passphrase: 'lorem ipsum',
+  passphrase: TEST_PASSPHRASE,
   password: '',
   IDBReady: false,
   publicKeys: {}
@@ -167,6 +175,7 @@ describe('store', () => {
     expect(state).toEqual({
       address: '',
       balance: 0,
+      unconfirmedBalance: 0,
       passphrase: '',
       password: '',
       IDBReady: false,

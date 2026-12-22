@@ -131,6 +131,7 @@ exports[`SendFundsForm > renders the correct markup 1`] = `
       <v-btn-stub
         class="send-funds-form__button a-btn-primary"
         data-v-7dc72237=""
+        disabled="false"
       />
     </div>
     

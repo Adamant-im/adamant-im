@@ -21,11 +21,13 @@
     "unable_to_retrieve_no_public_key": "`تعذر فك تشفير الرسالة: المفتاح العام لجهة الاتصال مفقود`",
     "max_files": "لا تقم بتحميل أكثر من {count} ملفات",
     "max_file_size": "الحد الأقصى لحجم الملف المسموح به: 250 ميغابايت",
+    "image_metadata_warning": "تعذرت إزالة الموقع الجغرافي والبيانات الوصفية الأخرى من {name}. هل تريد إرسال الملف كما هو؟",
     "file": "لا توجد ملفات | ملف واحد | ملفان | {n} ملفات | {n} ملفًا | {n} ملف",
     "files": "ملف(ملفات)",
     "file_loading_error": "فشل في تحميل الملف",
     "image_loading_error": "فشل في تحميل الوسائط",
     "file_not_found": "الملف غير موجود",
+    "unsupported_file_type": "لا يمكن فتح هذا النوع من الملفات على هذا الجهاز",
     "me": "أنا",
     "message": "الرسالة",
     "message_rejected": "تم رفض الرسالة",
@@ -110,9 +112,11 @@
       "text": "تعذر طلب رسائل جديدة — لا توجد عقد نشطة لبلوكشين {coin}. نظراً لأنك قمت بتعطيل بعضها، يرجى مراجعة قائمة العقد.",
       "open_nodes_button": "مراجعة قائمة عقد {coin}"
     },
+    "adm_transfer_preview": "تحويل ADM",
     "unsupported_transaction_type": "نوع المعاملة هذا غير مدعوم. يرجى التحديث إلى أحدث إصدار من التطبيق."
   },
   "common": {
+    "clearnet_link_warning": "أنت تستخدم إصدار Tor. سيُفتح هذا الرابط ({origin}) خارج Tor وقد يكشف عنوان IP الخاص بك. هل تريد المتابعة؟",
     "cancel": "إلغاء",
     "confirm": "تأكيد",
     "no": "لا",
@@ -225,7 +229,7 @@
     "incorrect_password": "كلمة المرور غير صحيحة",
     "login_via_password": "تسجيل الدخول بكلمة المرور",
     "popup_confirm_text": "تعيين",
-    "popup_hint": "يُنصح باستخدام 8 أحرف أو أكثر…",
+    "popup_hint": "يلزم إدخال 8 أحرف على الأقل",
     "popup_title": "تعيين كلمة المرور",
     "remove_password": "إزالة كلمة المرور",
     "remove_password_hint": "أو قم بإزالة كلمة المرور لتسجيل الدخول بعبارة المرور",
@@ -295,6 +299,7 @@
       "disclaimer": "جميع محافظ ADAMANT المدمجة مؤمنة بعبارة المرور الخاصة بك، مما يمنحك وصولاً حصرياً إليها. على الرغم من أنه يمكنك تصدير المفاتيح الخاصة لاستخدامها في مكان آخر، تذكر: الحفاظ على أمانها مسؤوليتك وحدك.",
       "eth": "Ethereum ورموز ERC-20",
       "passphrase": "عبارة المرور",
+      "shared_key_warning": "تشترك محافظ Bitcoin وDogecoin وDash في مفتاح خاص واحد. من يحصل على أي من هذه المفاتيح يتحكم في أموالك على الشبكات الثلاث.",
       "title": "تصدير المفاتيح الخاصة"
     },
     "format_messages": "تنسيق Markdown",
@@ -401,6 +406,7 @@
     "error_all_nodes_offline": "جميع عقد {crypto} غير متصلة",
     "error_precision": "الكثير من المنازل العشرية — قلل الدقة",
     "error_field_is_required": "هذا الحقل مطلوب",
+    "error_gas_estimate": "تعذر حساب رسوم الشبكة. يرجى المحاولة مرة أخرى.",
     "error_incorrect_address": "عنوان محفظة {crypto} غير صحيح",
     "error_incorrect_amount": "مبلغ غير صحيح",
     "error_no_address": "أدخل عنوان محفظة المستلم",
@@ -426,6 +432,7 @@
     "send_button": "إرسال",
     "to_address_label": "إلى العنوان",
     "to_name_label": "إلى {name}",
+    "warning_high_gas_price": "تنبيه: سعر الغاز مرتفع حاليًا ({gwei} Gwei).",
     "warning_on_partner_address": {
       "warning": "تحذير",
       "headline": "قد يكون حساب جهة الاتصال مخترقاً",

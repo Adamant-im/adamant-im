@@ -1,14 +1,26 @@
 // `electron-builder` notarize hook is loaded as CommonJS.
-// eslint-disable-next-line @typescript-eslint/no-require-imports
 const { notarize } = require('@electron/notarize')
 const fs = require('node:fs')
 const path = require('node:path')
-// eslint-disable-next-line @typescript-eslint/no-require-imports
 const dotenv = require('dotenv')
+
+/**
+ * @typedef {Object} AfterSignContext
+ * @property {string} electronPlatformName
+ * @property {string} appOutDir
+ * @property {{ appInfo: { productFilename: string } }} packager
+ */
+
+/** @param {...unknown} args */
 const logInfo = (...args) => console.info('[notarizing]', ...args)
 
+/**
+ * @param {unknown} value
+ * @returns {value is string}
+ */
 const hasValue = (value) => typeof value === 'string' && value.trim().length > 0
 
+/** @param {string} relativeFilePath */
 const loadEnvIfExists = (relativeFilePath) => {
   const absolutePath = path.resolve(process.cwd(), relativeFilePath)
 
@@ -28,14 +40,15 @@ const loadEnvIfExists = (relativeFilePath) => {
 }
 
 const bootstrapNotarizationEnv = () => {
-  // Local convenience: allow notarization credentials in project env files
-  // without overriding variables that are already provided by CI/shell.
+  // Local convenience: load only Electron-specific env files so unrelated app/test
+  // dotenv files (`.env`, `.env.local`) are never pulled into signing hooks.
   loadEnvIfExists('electron-builder.env.local')
   loadEnvIfExists('electron-builder.env')
-  loadEnvIfExists('.env.local')
-  loadEnvIfExists('.env')
 }
 
+/**
+ * @param {AfterSignContext} context
+ */
 exports.default = async function notarizing(context) {
   const shouldNotarize = process.env.APPLE_NOTARIZE === 'true'
   bootstrapNotarizationEnv()
@@ -58,10 +71,7 @@ exports.default = async function notarizing(context) {
 
   logInfo(`Preparing the app ${appName} for notarization`)
 
-  const options = {
-    appPath: `${appOutDir}/${appName}.app`,
-    tool: 'notarytool'
-  }
+  const appPath = `${appOutDir}/${appName}.app`
 
   const keychainProfile = process.env.APPLE_KEYCHAIN_PROFILE
   const keychain = process.env.APPLE_KEYCHAIN
@@ -76,34 +86,38 @@ exports.default = async function notarizing(context) {
   const teamId = process.env.APPLE_TEAM_ID
 
   if (hasValue(keychainProfile)) {
-    options.keychainProfile = keychainProfile
-
-    if (hasValue(keychain)) {
-      options.keychain = keychain
-    }
-
-    logInfo(`Using notarytool keychain profile "${keychainProfile}"`)
-  } else if (hasValue(appleApiKey) && hasValue(appleApiKeyId)) {
-    options.appleApiKey = path.resolve(appleApiKey)
-    options.appleApiKeyId = appleApiKeyId
-
-    if (hasValue(appleApiIssuer)) {
-      options.appleApiIssuer = appleApiIssuer
-    }
-
-    logInfo(`Using App Store Connect API key "${appleApiKeyId}"`)
-  } else if (hasValue(appleId) && hasValue(appleIdPassword) && hasValue(teamId)) {
-    options.appleId = appleId
-    options.appleIdPassword = appleIdPassword
-    options.teamId = teamId
-
-    logInfo(`Using Apple ID credentials for team "${teamId}"`)
-  } else {
-    throw new Error(
-      'Notarization credentials are missing. Provide one strategy: ' +
-        'APPLE_KEYCHAIN_PROFILE[+APPLE_KEYCHAIN], or APPLE_API_KEY+APPLE_API_KEY_ID[+APPLE_API_ISSUER], or APPLE_ID+APPLE_APP_SPECIFIC_PASSWORD+APPLE_TEAM_ID.'
-    )
+    logInfo('Using notarytool keychain profile')
+    return notarize({
+      appPath,
+      keychainProfile,
+      ...(hasValue(keychain) ? { keychain } : {})
+    })
   }
 
-  return notarize(options)
+  if (hasValue(appleApiKey) && hasValue(appleApiKeyId)) {
+    logInfo('Using App Store Connect API key credentials')
+    return notarize({
+      appPath,
+      appleApiKey: path.resolve(appleApiKey),
+      appleApiKeyId,
+      ...(hasValue(appleApiIssuer) ? { appleApiIssuer } : {})
+    })
+  }
+
+  if (hasValue(appleId) && hasValue(appleIdPassword) && hasValue(teamId)) {
+    logInfo(
+      'Warning: using Apple ID password credentials. Prefer APPLE_KEYCHAIN_PROFILE or APPLE_API_KEY to avoid passing passwords via CLI arguments.'
+    )
+    return notarize({
+      appPath,
+      appleId,
+      appleIdPassword,
+      teamId
+    })
+  }
+
+  throw new Error(
+    'Notarization credentials are missing. Provide one strategy: ' +
+      'APPLE_KEYCHAIN_PROFILE[+APPLE_KEYCHAIN], or APPLE_API_KEY+APPLE_API_KEY_ID[+APPLE_API_ISSUER], or APPLE_ID+APPLE_APP_SPECIFIC_PASSWORD+APPLE_TEAM_ID.'
+  )
 }

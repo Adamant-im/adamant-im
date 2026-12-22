@@ -13,4 +13,6 @@ export type HealthcheckInterval = 'normal' | 'crucial' | 'onScreen'
 export type HealthcheckResult = {
   height: number
   ping: number
+  /** Time of the latest block or data known to the node, Unix time in seconds */
+  tipTime?: number
 }

@@ -1,7 +1,7 @@
 <template>
   <AChatFileLoader :partner-id="partnerId" :file="img" :transaction="transaction">
     <template #default="{ fileUrl, width, height, error, isLoading, uploadProgress }">
-      <v-img v-if="error" :aspect-ratio="width / height" cover>
+      <v-img v-if="error" :aspect-ratio="width / height" cover @click="$emit('click')">
         <div :class="classes.error">
           <v-tooltip location="bottom">
             <template #activator="{ props }">
@@ -121,6 +121,7 @@ export default defineComponent({
     justify-content: space-around;
     width: 100%;
     height: 100%;
+    cursor: pointer;
     font-weight: var(--a-chat-attachment-error-font-weight);
     background-color: var(--a-chat-attachment-error-surface);
   }

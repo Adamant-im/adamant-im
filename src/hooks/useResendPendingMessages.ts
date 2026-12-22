@@ -10,6 +10,7 @@ type PendingMessage = {
   type: number
   files?: FileData[]
   cids?: [string, string | undefined][]
+  uploadedCids?: ([string, string | undefined] | null)[]
 }
 
 export function useResendPendingMessages() {
@@ -50,6 +51,7 @@ export function useResendPendingMessages() {
             recipientId: msg.recipientId,
             files: msg.files,
             cids: msg.cids,
+            uploadedCids: msg.uploadedCids,
             messageId: id
           })
           .then((res) => {

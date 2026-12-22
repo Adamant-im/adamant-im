@@ -4,10 +4,102 @@ import {
   escapeHtml,
   formatChatPreviewMessage,
   formatMessageBasic,
+  isMailtoAddress,
   renderMarkdown,
   renderPlainText
 } from './markdown'
 import { ALL_XSS_PAYLOADS, XSS_PAYLOADS, findExecutableMarkup } from './__fixtures__/xssPayloads'
+
+describe('isMailtoAddress', () => {
+  it('accepts mailto targets with a dotted domain, including query parameters', () => {
+    for (const href of [
+      'mailto:alice@example.com',
+      'MAILTO:alice.smith+tag@mail.example.co.uk',
+      'mailto:alice@example.com?subject=Hi%20there&body=x',
+      'mailto:alice@example.com?subject=Hi.',
+      'mailto:alice@example.com#section.1'
+    ]) {
+      expect(isMailtoAddress(href), href).toBe(true)
+    }
+  })
+
+  it('rejects targets that are not a mailto address with a dotted domain', () => {
+    for (const href of [
+      'mailto:alice@localhost',
+      'mailto:alice@localhost?subject=a.b',
+      'mailto:alice@localhost#a.b',
+      'mailto:@example.com',
+      'mailto:alice@@example.com',
+      'mailto:?subject=a@b.c',
+      'mailto:#a@b.c',
+      'mailto:alice?subject=a@b.c',
+      'mailto:alice@example.com?bcc=evil@attacker.com',
+      'mailto:alice@example..com',
+      'mailto:alice@.example.com',
+      'mailto:alice@example.com.',
+      'mailto:al ice@example.com',
+      'mailto:alice\u0000@example.com',
+      'mailto:alice@example.com\u0000',
+      'mailto:alice@example.com\u007f',
+      'mailto:alice%0d%0aBcc:evil@example.com',
+      'mailto:alice@example.com?bcc=evil%40attacker.com',
+      'mailto:alice%40bob@example.com',
+      'mailto:alice@example.com?subject=hi%00there',
+      'mailto:alice@example.com?subject=hi%0d%0aBcc:evil',
+      'mailto:alice@example.com?subject=hi%09there',
+      'mailto:alice%20bob@example.com',
+      'mailto:alice%zz@example.com',
+      'mailto:alice%40example.com',
+      'https://example.com',
+      'alice@example.com'
+    ]) {
+      expect(isMailtoAddress(href), href).toBe(false)
+    }
+
+    expect(renderMarkdown('[click](mailto:alice%0d%0aBcc:evil@example.com)')).not.toContain('<a')
+    expect(
+      renderMarkdown('[click](mailto:alice@example.com?bcc=evil%40attacker.com)')
+    ).not.toContain('<a')
+  })
+
+  it('evaluates dot-heavy targets in linear time (#1053)', () => {
+    // The old EMAIL_PATTERN regex took ~0.5 s at 40,000 dots and grew quadratically
+    for (const href of [
+      `mailto:a@${'.'.repeat(100_000)}@b`,
+      `mailto:a@b${'.b'.repeat(50_000)}@`,
+      `mailto:a@${'.'.repeat(100_000)}`,
+      `mailto:a@${'b.'.repeat(50_000)}c`
+    ]) {
+      const started = performance.now()
+      isMailtoAddress(href)
+      expect(performance.now() - started).toBeLessThan(100)
+    }
+  })
+
+  it('renders valid mailto links using the target without a mailto: prefix and refuses invalid mailto targets', () => {
+    expect(renderMarkdown('write to alice@example.com please')).toContain(
+      '<a href="mailto:alice@example.com">alice@example.com</a>'
+    )
+    expect(renderMarkdown('write to alice@example.com please')).not.toContain(
+      '>mailto:alice@example.com<'
+    )
+
+    expect(renderMarkdown('[support@adamant.im](mailto:alice@example.com)')).toContain(
+      '<a href="mailto:alice@example.com">alice@example.com</a>'
+    )
+    expect(renderMarkdown('[support@adamant.im](mailto:alice@example.com)')).not.toContain(
+      'support@adamant.im'
+    )
+
+    const invalidMailto = renderMarkdown('[support@adamant.im](mailto:?subject=a@b.c)')
+    expect(invalidMailto).not.toContain('<a')
+    expect(invalidMailto).toContain('support@adamant.im')
+
+    const started = performance.now()
+    renderMarkdown(`[x](mailto:a@${'.'.repeat(20_000)}@b)`)
+    expect(performance.now() - started).toBeLessThan(500)
+  })
+})
 
 describe('renderMarkdown', () => {
   it('sanitizes the HTML the parser produces, not the markdown source', () => {

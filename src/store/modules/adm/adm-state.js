@@ -10,6 +10,11 @@ export default () => {
     validatedCryptos: {},
     maxHeight: -1,
     minHeight: Infinity,
+    oldOffset: 0,
+    syncedIds: {},
+    newTxCatchUp: null,
+    // payments with a second signature that could not be checked yet
+    postponedTransactions: [],
     bottomReached: false
   }
 }

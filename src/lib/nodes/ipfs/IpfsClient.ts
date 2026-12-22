@@ -1,8 +1,26 @@
 import { AxiosProgressEvent } from 'axios'
 import { NODE_LABELS } from '@/lib/nodes/constants'
+import { parseAndValidateCid } from '@/lib/files/ipfs'
 import type { NodeInfo } from '@/types/wallets'
 import { IpfsNode, Payload, RequestConfig } from './IpfsNode'
 import { Client } from '../abstract.client'
+
+/** Hard overall transfer ceiling for large IPFS uploads/downloads, matching IpfsNode's 10-minute client timeout */
+const IPFS_TRANSFER_DEADLINE_MS = 10 * 60 * 1000
+/** Inactivity timeout reset whenever an upload progress event or downloaded stream chunk arrives */
+const IPFS_TRANSFER_INACTIVITY_TIMEOUT_MS = 45_000
+/**
+ * The browser reports bytes as sent when they get into the socket buffer, so an upload is silent
+ * while the buffer is being sent. Chromium was measured to keep about 800 KB there.
+ */
+const UPLOAD_BUFFER_BYTES = 1024 * 1024
+/** The slowest upload that is still considered alive: 4 KB/s */
+const MIN_UPLOAD_BYTES_PER_MS = 4
+
+/** Time that the buffered part of an upload may take without any progress event */
+function getBufferedUploadTimeMs(loadedBytes = 0): number {
+  return Math.min(loadedBytes, UPLOAD_BUFFER_BYTES) / MIN_UPLOAD_BYTES_PER_MS
+}
 
 /**
  * Provides methods for calling the ADAMANT API.
@@ -26,8 +44,22 @@ export class IpfsClient extends Client<IpfsNode> {
    *   per chunk as the body streams in — see `IpfsNode.downloadBounded` for why axios cannot do
    *   this in a browser.
    */
-  async downloadFile(cid: string, maxBytes: number) {
-    return this.requestWithRetry((node) => node.downloadBounded(`api/file/${cid}`, maxBytes))
+  async downloadFile(cid: string, maxBytes: number, signal?: AbortSignal) {
+    const validatedCid = parseAndValidateCid(cid).toString()
+    return this.requestWithRetry(
+      (node, { signal: attemptSignal, touchProgress }) =>
+        node.downloadBounded(
+          `api/file/${encodeURIComponent(validatedCid)}`,
+          maxBytes,
+          attemptSignal,
+          () => touchProgress()
+        ),
+      {
+        deadlineMs: IPFS_TRANSFER_DEADLINE_MS,
+        inactivityTimeoutMs: IPFS_TRANSFER_INACTIVITY_TIMEOUT_MS,
+        signal
+      }
+    )
   }
 
   async upload(
@@ -35,16 +67,27 @@ export class IpfsClient extends Client<IpfsNode> {
     onUploadProgress?: (progressEvent: AxiosProgressEvent) => void,
     signal?: AbortSignal
   ) {
-    return this.request({
-      method: 'post',
-      url: '/api/file/upload',
-      payload,
-      headers: {
-        'Content-Type': 'multipart/form-data'
-      },
-      onUploadProgress,
-      signal
-    })
+    return this.requestWithRetry(
+      (node, { signal: attemptSignal, touchProgress }) =>
+        node.request({
+          method: 'post',
+          url: '/api/file/upload',
+          payload,
+          headers: {
+            'Content-Type': 'multipart/form-data'
+          },
+          onUploadProgress: (progressEvent) => {
+            touchProgress(getBufferedUploadTimeMs(progressEvent.loaded))
+            onUploadProgress?.(progressEvent)
+          },
+          signal: attemptSignal
+        }),
+      {
+        deadlineMs: IPFS_TRANSFER_DEADLINE_MS,
+        inactivityTimeoutMs: IPFS_TRANSFER_INACTIVITY_TIMEOUT_MS,
+        signal
+      }
+    )
   }
 
   /**
@@ -71,6 +114,8 @@ export class IpfsClient extends Client<IpfsNode> {
    * @param {RequestConfig} config request config
    */
   async request<P extends Payload = Payload, R = any>(config: RequestConfig<P>): Promise<R> {
-    return this.requestWithRetry((node) => node.request(config))
+    return this.requestWithRetry((node, { signal }) => node.request({ ...config, signal }), {
+      signal: config.signal
+    })
   }
 }

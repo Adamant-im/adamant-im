@@ -6,6 +6,7 @@ import nacl from 'tweetnacl'
 import adamant from '@/lib/adamant'
 import { renderMarkdown, renderPlainText } from '@/lib/markdown'
 import { renderSafeHtml } from '@/components/common/SafeHtml'
+import { guardExternalLink } from '@/lib/openExternalLink'
 import { XSS_PAYLOADS, findExecutableMarkup } from '@/lib/__fixtures__/xssPayloads'
 
 const senderPassphrase = readLiveEnv('ADM_AGENT1_PK')
@@ -123,7 +124,13 @@ function inspectVNodes(nodes: unknown): { tags: string[]; attributes: string[] }
     if (!node || typeof node !== 'object') return
 
     if (typeof node.type === 'string') tags.push(node.type)
-    if (node.props) attributes.push(...Object.keys(node.props))
+    if (node.props) {
+      const names = Object.entries(node.props)
+        // The only handler that the sink adds itself. Everything else comes from the message.
+        .filter(([, value]) => value !== guardExternalLink)
+        .map(([name]) => name)
+      attributes.push(...names)
+    }
     if (node.children) walk(node.children)
   }
 

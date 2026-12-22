@@ -25,13 +25,18 @@ export class BtcNode extends Node<AxiosInstance> {
   protected async checkHealth() {
     const time = Date.now()
 
-    const { blocks } = await this.invoke<BlockchainInfo>({
+    const {
+      blocks,
+      time: tipTime,
+      mediantime
+    } = await this.invoke<BlockchainInfo>({
       method: 'getblockchaininfo'
     })
 
     return {
       height: Number(blocks),
-      ping: Date.now() - time
+      ping: Date.now() - time,
+      tipTime: tipTime ?? mediantime
     }
   }
 

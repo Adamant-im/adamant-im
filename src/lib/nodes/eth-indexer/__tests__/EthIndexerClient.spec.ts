@@ -15,10 +15,13 @@ vi.mock('@/lib/nodes/abstract.client', async (importOriginal) => {
   const actual = await importOriginal<typeof import('@/lib/nodes/abstract.client')>()
 
   return {
+    ...actual,
     Client: class extends actual.Client<any> {
       // Bypass node selection and health-check wiring in tests
-      async requestWithRetry<T>(request: (node: unknown) => Promise<T>): Promise<T> {
-        return request({})
+      async requestWithRetry<T>(
+        request: (node: unknown, context: any) => Promise<T> | T
+      ): Promise<T> {
+        return request({}, { signal: new AbortController().signal, touchProgress: () => {} })
       }
     }
   }
@@ -295,5 +298,50 @@ describe('EthIndexerClient.getTimestampGroup', () => {
 
     expect(result).toHaveLength(1)
     expect(result[0]).toMatchObject({ hash: '0xabc', time: 1700000000 })
+  })
+
+  it('reports rawCount and raw timestamp bounds separately when non-transfer token rows are dropped', async () => {
+    const paddedOwner = `000000000000000000000000${ADDRESS.slice(2).toLowerCase()}`
+    const validRows = Array.from({ length: 24 }, (_, i) =>
+      makeRawTx({
+        txto: TOKEN_CONTRACT,
+        contract_to: paddedOwner,
+        contract_value: '0x64',
+        time: 1700000025 - i
+      })
+    )
+    // Simulates an `approve` call with empty contract_to / contract_value at the oldest timestamp
+    const approveRow = makeRawTx({
+      txto: TOKEN_CONTRACT,
+      contract_to: '',
+      contract_value: '',
+      time: 1700000001
+    })
+    requestMock.mockResolvedValue([...validRows, approveRow])
+
+    const page = await client.getTransactionsPage({
+      address: ADDRESS,
+      contract: TOKEN_CONTRACT,
+      decimals: 6,
+      limit: 25
+    })
+
+    expect(page.rawCount).toBe(25)
+    expect(page.items).toHaveLength(24)
+    expect(page.rawMinTime).toBe(1700000001)
+    expect(page.rawMaxTime).toBe(1700000025)
+
+    requestMock.mockResolvedValueOnce([...validRows, approveRow])
+    const groupPage = await client.getTimestampGroupPage({
+      address: ADDRESS,
+      contract: TOKEN_CONTRACT,
+      time: 1700000001,
+      decimals: 6,
+      limit: 25,
+      offset: 0
+    })
+
+    expect(groupPage.rawCount).toBe(25)
+    expect(groupPage.items).toHaveLength(24)
   })
 })

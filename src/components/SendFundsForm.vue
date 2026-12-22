@@ -166,7 +166,12 @@
       <v-checkbox v-if="debug" v-model="dryRun" label="Dry run" color="grey darken-1" />
 
       <div :class="`${className}__actions`">
-        <v-btn :class="`${className}__button`" class="a-btn-primary" @click="confirm">
+        <v-btn
+          :class="`${className}__button`"
+          class="a-btn-primary"
+          :disabled="disabledButton"
+          @click="confirm"
+        >
           {{ $t('transfer.send_button') }}
         </v-btn>
       </div>
@@ -222,6 +227,7 @@
 </template>
 
 <script>
+import { createSessionGuard } from '@/lib/accountSession'
 import { adm } from '@/lib/nodes'
 import {
   AllNodesDisabledError,
@@ -229,7 +235,7 @@ import {
   NoInternetConnectionError
 } from '@/lib/nodes/utils/errors'
 import { PendingTransactionError } from '@/lib/pending-transactions'
-import { computed, nextTick } from 'vue'
+import { computed, markRaw, nextTick } from 'vue'
 
 import QrcodeCapture from '@/components/QrcodeCapture.vue'
 import QrcodeScannerDialog from '@/components/QrcodeScannerDialog.vue'
@@ -370,7 +376,15 @@ export default {
     increaseFee: false,
     showWarningOnPartnerAddressDialog: false,
     warningOnPartnerInfo: {},
-    estimatedGasLimit: null,
+    /** Last gas estimate and the transfer it was made for: `{ key, gasLimit }` */
+    gasEstimate: null,
+
+    /** Amount filled in by the "100%" menu item. It follows the fee until the user edits it. */
+    maxAmountString: '',
+    /** Estimate in progress: `{ key, promise }` */
+    gasEstimateRequest: null,
+    confirmedFeeSnapshot: null,
+    fetchAddressSeq: 0,
 
     // Account exists check
     account: {
@@ -392,6 +406,32 @@ export default {
      */
     textDataLabel() {
       return this.$t('transfer.textdata_label', { crypto: CryptosInfo[this.currency].name })
+    },
+
+    /**
+     * Identifies the transfer a gas estimate belongs to, or is empty if there is nothing to
+     * estimate yet. An estimate for another coin, recipient or amount must never be used: ETH
+     * needs 21,000 gas, while a USDT transfer to a new address needs three times as much.
+     * @returns {string}
+     */
+    gasEstimateKey() {
+      const canEstimate =
+        isEthBased(this.currency) &&
+        this.amount > 0 &&
+        this.cryptoAddress &&
+        validateAddress(this.currency, this.cryptoAddress)
+
+      return canEstimate ? JSON.stringify([this.currency, this.cryptoAddress, this.amount]) : ''
+    },
+
+    /**
+     * Gas limit estimated for the current transfer
+     * @returns {number | null}
+     */
+    estimatedGasLimit() {
+      return this.gasEstimate && this.gasEstimate.key === this.gasEstimateKey
+        ? this.gasEstimate.gasLimit
+        : null
     },
 
     /**
@@ -502,7 +542,7 @@ export default {
      * @returns {string}
      */
     maxToTransferFixed() {
-      return formatNumber(this.exponent)(this.maxToTransfer)
+      return this.formatMaxAmount()
     },
 
     /**
@@ -540,20 +580,64 @@ export default {
       })
     },
     confirmMessage() {
+      const snapshot = this.confirmedFeeSnapshot
+      const currency = snapshot?.currency ?? this.currency
+      const amount = snapshot?.amount ?? this.amount
+      const cryptoAddress = snapshot?.cryptoAddress ?? this.cryptoAddress
+      const recipientName = snapshot ? snapshot.recipientName : this.recipientName
+      const addressReadonly = snapshot ? snapshot.addressReadonly : this.addressReadonly
+
       const msgType =
-        this.recipientName && this.addressReadonly
+        recipientName && addressReadonly
           ? 'transfer.confirm_message_with_name'
           : 'transfer.confirm_message'
 
+      const feeValue = snapshot?.fee ?? this.transferFee
+      const feeCurrency = snapshot?.feeCurrency ?? this.transferFeeCurrency
+
       // The locale strings carry markup, so every interpolated value has to be escaped:
       // `recipientName` is a contact name that can originate from the network.
-      return this.$t(msgType, {
-        amount: escapeHtml(BigNumber(this.amount).toFixed()),
-        crypto: escapeHtml(this.currency),
-        name: escapeHtml(this.recipientName ?? ''),
-        address: escapeHtml(this.cryptoAddress ?? ''),
-        fee: escapeHtml(String(this.transferFee ?? ''))
+      const baseMessage = this.$t(msgType, {
+        amount: escapeHtml(BigNumber(amount).toFixed()),
+        crypto: escapeHtml(currency),
+        name: escapeHtml(recipientName ?? ''),
+        address: escapeHtml(cryptoAddress ?? ''),
+        fee: escapeHtml(String(feeValue ?? ''))
       })
+
+      if (!snapshot) {
+        return baseMessage
+      }
+
+      const feeDisplay =
+        feeValue !== undefined && feeValue !== null && feeValue !== ''
+          ? `${escapeHtml(this.$t('transfer.commission_label'))}: <b>${escapeHtml(
+              BigNumber(feeValue).toFixed()
+            )} ${escapeHtml(feeCurrency)}</b>`
+          : ''
+
+      const sections = [baseMessage]
+      if (feeDisplay) {
+        sections.push(feeDisplay)
+      }
+
+      if (snapshot.highGasWarningGwei) {
+        sections.push(
+          this.$t('transfer.warning_high_gas_price', {
+            gwei: escapeHtml(snapshot.highGasWarningGwei)
+          })
+        )
+      }
+
+      if (snapshot.highBtcFeeWarningSatPerVByte) {
+        sections.push(
+          `${escapeHtml(this.$t('transfer.commission_label'))}: <b>${escapeHtml(
+            snapshot.highBtcFeeWarningSatPerVByte
+          )} sat/vB</b>`
+        )
+      }
+
+      return sections.join('<br><br>')
     },
     validationRules() {
       return {
@@ -587,6 +671,10 @@ export default {
           () =>
             isErc20(this.currency)
               ? this.ethBalance >= this.transferFee || this.$t('transfer.error_not_enough_eth_fee')
+              : true,
+          () =>
+            this.currency === Cryptos.BTC
+              ? Number(this.transferFee) > 0 || this.$t('transfer.error_unknown')
               : true
         ]
       }
@@ -637,12 +725,13 @@ export default {
         this.amount = 0
       }
     },
-    amount() {
-      this.estimateGasLimit()
+    async gasEstimateKey() {
+      await this.estimateGasLimit()
+      // `confirm()` does it itself, because it has to wait for the next estimate
+      if (!this.disabledButton && !this.dialog) this.fitMaxAmount()
     },
     cryptoAddress(cryptoAddress) {
       this.checkIsNewAccount(cryptoAddress)
-      this.estimateGasLimit()
     },
     increaseFee(newValue) {
       const storageKey = isEthBased(this.currency) ? 'ETH' : this.currency
@@ -650,7 +739,11 @@ export default {
     },
     currency() {
       this.restoreIncreaseFeeState()
-      this.estimatedGasLimit = null
+    },
+    dialog(isOpen) {
+      if (!isOpen && !this.showSpinner) {
+        this.confirmedFeeSnapshot = null
+      }
     }
   },
   created() {
@@ -660,10 +753,10 @@ export default {
 
     const isSaved = this.$store.getters['options/wasSendingFunds']
 
-    // if not from chats
+    // if not from chats: restore only the crypto recipient address, never `this.address`
+    // (which represents a chat ADM partner and would otherwise trigger KVS lookup / chat notifications)
     if (isSaved && !this.$route.query.from) {
       this.amountString = this.$store.getters['options/savedAmountToSend']
-      this.address = this.$store.getters['options/savedRecipientAddress']
       this.cryptoAddress = this.$store.getters['options/savedRecipientAddress']
       this.increaseFee = this.$store.getters['options/savedIncreaseFee']
     }
@@ -719,17 +812,129 @@ export default {
       // Create a new AbortController for the current request
       this.account.abortController = new AbortController()
     },
-    confirm() {
+    /**
+     * Validates the form and opens the confirmation dialog with the fee that will be used.
+     */
+    async confirm() {
+      this.fitMaxAmount()
+      if (!this.validateBeforeConfirm()) return
+
+      if (isEthBased(this.currency)) {
+        this.disabledButton = true
+        try {
+          if (!(await this.ensureGasEstimate())) return
+          // The estimate may have raised the fee. A lowered amount needs an estimate of its own.
+          if (this.fitMaxAmount() && !(await this.ensureGasEstimate())) return
+        } finally {
+          this.disabledButton = false
+        }
+
+        // The estimate may have changed the fee
+        if (!this.validateBeforeConfirm()) return
+      }
+
+      this.confirmedFeeSnapshot = this.createFeeSnapshot()
+      this.dialog = true
+    },
+
+    /**
+     * Waits for the gas estimate of the current transfer.
+     * @returns {Promise<boolean>} whether the transfer can be confirmed with it
+     */
+    async ensureGasEstimate() {
+      const gasEstimateKey = this.gasEstimateKey
+
+      await this.estimateGasLimit()
+
+      // The form was edited while the estimate was in progress: nothing to confirm yet
+      if (gasEstimateKey !== this.gasEstimateKey) return false
+
+      // Without an estimate the fee to approve is unknown. A guessed gas limit may be too low,
+      // and then the transfer fails while its fee is still spent.
+      if (!this.estimatedGasLimit) {
+        this.showSnackbar(this.$t('transfer.error_gas_estimate'))
+        return false
+      }
+
+      return true
+    },
+
+    /**
+     * @returns {boolean} whether the form is valid. Shows the first error otherwise.
+     */
+    validateBeforeConfirm() {
       const abstract = validateForm.call(this)
 
-      if (abstract === true) {
-        this.dialog = true
-      } else {
-        this.$store.dispatch('snackbar/show', {
-          message: abstract,
-          timeout: 3500
-        })
+      if (abstract !== true) {
+        this.showSnackbar(abstract)
+        return false
       }
+
+      return true
+    },
+
+    showSnackbar(message) {
+      this.$store.dispatch('snackbar/show', { message, timeout: 3500 })
+    },
+
+    /**
+     * Fee parameters shown in the confirmation dialog. They are passed to the transaction as is,
+     * so that the user pays what they approved.
+     */
+    createFeeSnapshot() {
+      const snapshot = {
+        currency: this.currency,
+        amount: this.amount,
+        cryptoAddress: this.cryptoAddress,
+        admAddress: this.address,
+        recipientName: this.recipientName,
+        addressReadonly: this.addressReadonly,
+        comment: this.comment,
+        increaseFee: this.increaseFee,
+        textData: this.textData,
+        replyToId: this.replyToId,
+        dryRun: this.dryRun,
+        fee: this.transferFee,
+        feeCurrency: this.transferFeeCurrency,
+        lockedGasPrice: undefined,
+        lockedGasLimit: undefined,
+        highGasWarningGwei: null,
+        highBtcFeeWarningSatPerVByte: null
+      }
+
+      if (this.currency === Cryptos.BTC) {
+        const feeRate = Number(this.$store.state.btc?.feeRate)
+        if (Number.isFinite(feeRate) && feeRate > 150) {
+          snapshot.highBtcFeeWarningSatPerVByte = String(Math.round(feeRate))
+        }
+        return snapshot
+      }
+
+      if (!isEthBased(this.currency)) return snapshot
+
+      const tokenInfo = CryptosInfo[this.currency]
+      const ethInfo = CryptosInfo[Cryptos.ETH]
+
+      const finalGasPriceGetter =
+        this.$store.getters[`${this.currency.toLowerCase()}/finalGasPrice`]
+      if (typeof finalGasPriceGetter === 'function') {
+        snapshot.lockedGasPrice = String(finalGasPriceGetter(this.increaseFee))
+
+        const warningThresholdGwei = tokenInfo.warningGasPriceGwei ?? ethInfo.warningGasPriceGwei
+        const currentGwei = new BigNumber(snapshot.lockedGasPrice).div(1e9)
+        if (warningThresholdGwei && currentGwei.isGreaterThan(warningThresholdGwei)) {
+          snapshot.highGasWarningGwei = currentGwei.decimalPlaces(2).toFixed()
+        }
+      }
+
+      const reliabilityPercent =
+        tokenInfo.reliabilityGasLimitPercent ?? ethInfo.reliabilityGasLimitPercent ?? 0
+      snapshot.lockedGasLimit = new BigNumber(this.estimatedGasLimit)
+        .times(1 + reliabilityPercent / 100)
+        .integerValue()
+        .toFixed(0)
+
+      return snapshot
     },
 
     /**
@@ -758,9 +963,15 @@ export default {
      */
     onPasteURIAddress(e) {
       const data = e.clipboardData.getData('text')
-      const address = parseURI(data).address
+      const { address, crypto, protocol } = parseURI(data)
+      const isCompatibleErc20AddressUri = crypto === Cryptos.ETH && isErc20(this.currency)
+      const hasUnrecognizedScheme = Boolean(protocol && !crypto)
+      const hasIncompatibleScheme = Boolean(
+        hasUnrecognizedScheme ||
+        (crypto && crypto !== this.currency && !isCompatibleErc20AddressUri)
+      )
 
-      if (validateAddress(this.currency, address)) {
+      if (!hasIncompatibleScheme && validateAddress(this.currency, address)) {
         e.preventDefault()
         this.cryptoAddress = address
       } else {
@@ -788,14 +999,29 @@ export default {
      */
     onScanQrcode(uri) {
       const recipient = parseURI(uri)
-      const { params, address } = recipient
+      const { params, address, crypto, protocol } = recipient
+      const isCompatibleErc20AddressUri = crypto === Cryptos.ETH && isErc20(this.currency)
+      const hasEthSpecificPaymentParams =
+        isCompatibleErc20AddressUri && (params.amount !== undefined || params.value !== undefined)
+      const hasUnrecognizedScheme = Boolean(protocol && !crypto)
+      if (
+        hasUnrecognizedScheme ||
+        hasEthSpecificPaymentParams ||
+        (crypto && crypto !== this.currency && !isCompatibleErc20AddressUri)
+      ) {
+        this.$emit('error', this.$t('transfer.error_incorrect_address', { crypto: this.currency }))
+        return
+      }
       const isValidAddress = validateAddress(this.currency, address)
       if (isValidAddress) {
         this.cryptoAddress = address
-        if (params.amount && !this.amountString) {
-          const amount = formatNumber(this.exponent)(params.amount)
-          if (Number(amount) <= this.maxToTransfer) {
-            this.amountString = amount
+        if (params.amount && !this.amountString && !isCompatibleErc20AddressUri) {
+          const parsedAmount = Number(params.amount)
+          if (Number.isFinite(parsedAmount) && parsedAmount > 0) {
+            const amount = formatNumber(this.exponent)(params.amount)
+            if (Number(amount) > 0 && Number(amount) <= this.maxToTransfer) {
+              this.amountString = amount
+            }
           }
         }
       } else {
@@ -805,33 +1031,45 @@ export default {
     submit() {
       this.disabledButton = true
       this.showSpinner = true
+      const session = createSessionGuard()
+      const transferSnapshot = this.confirmedFeeSnapshot ?? this.createFeeSnapshot()
+      this.activeSubmitSnapshot = transferSnapshot
 
-      return this.sendFunds()
+      return this.sendFunds(transferSnapshot)
         .then((transactionId) => {
+          // The chats already belong to another account, or to nobody
+          if (!session.isActive()) return
+
           if (!transactionId) {
             throw new Error(this.$t('transfer.error_no_hash'))
           }
 
-          if (this.currency === Cryptos.ADM) {
+          if (transferSnapshot.currency === Cryptos.ADM) {
             // push fast transaction if come from chat
-            if (this.address) {
-              this.pushTransactionToChat(transactionId, this.cryptoAddress)
+            if (transferSnapshot.admAddress) {
+              this.pushTransactionToChat(transactionId, transferSnapshot.cryptoAddress)
             }
           } else {
             // other cryptos
             // if come from chat
-            if (this.address) {
-              this.pushTransactionToChat(transactionId, this.address)
+            if (transferSnapshot.admAddress) {
+              this.pushTransactionToChat(transactionId, transferSnapshot.admAddress)
             }
           }
 
-          this.$emit('send', transactionId, this.currency)
+          this.$emit('send', transactionId, transferSnapshot.currency)
         })
         .catch((error) => {
+          if (!session.isActive()) return
+
           const formattedError = formatSendTxError(error)
           logger.log('SendFundsForm', 'warn', 'Error while sending transaction', formattedError)
           let message = formattedError.errorMessage
-          if (/dust/i.test(message) || error?.response?.data?.error?.code === -26) {
+          if (
+            /dust/i.test(message) ||
+            error?.response?.data?.error?.code === -26 ||
+            error?.details?.code === -26
+          ) {
             message = this.$t('transfer.error_dust_amount')
           } else if (/Invalid JSON RPC Response/i.test(message)) {
             message = this.$t('transfer.error_unknown')
@@ -860,55 +1098,92 @@ export default {
           this.disabledButton = false
           this.showSpinner = false
           this.dialog = false
+          this.confirmedFeeSnapshot = null
+          this.activeSubmitSnapshot = null
         })
     },
-    async sendFunds() {
+    async sendFunds(snapshotArg) {
       if (!this.checkIsOnline()) {
         throw new NoInternetConnectionError()
       }
 
-      if (this.currency === Cryptos.ADM) {
+      const snapshot = snapshotArg ?? this.confirmedFeeSnapshot ?? this.createFeeSnapshot()
+      const {
+        currency,
+        amount,
+        cryptoAddress,
+        admAddress,
+        comment,
+        increaseFee,
+        textData,
+        replyToId,
+        dryRun,
+        fee,
+        lockedGasPrice,
+        lockedGasLimit
+      } = snapshot
+
+      if (currency === Cryptos.ADM) {
         let promise
         // 1. if come from Chat then sendMessage
         // 2. else send regular transaction with `type = 0`
-        if (this.address) {
-          const type = this.replyToId
+        if (admAddress) {
+          const type = replyToId
             ? MessageType.RICH_CONTENT_MESSAGE
             : MessageType.BASIC_ENCRYPTED_MESSAGE
-          const asset = this.replyToId
+          const asset = replyToId
             ? replyMessageAsset({
-                replyToId: this.replyToId,
-                replyMessage: this.comment
+                replyToId,
+                replyMessage: comment
               })
-            : this.comment
+            : comment
 
           adm.assertAnyNodeOnline()
           promise = sendMessage({
-            amount: this.amount,
+            amount,
             message: asset,
-            to: this.cryptoAddress,
+            to: cryptoAddress,
             type
           })
         } else {
           promise = this.$store.dispatch('adm/sendTokens', {
-            address: this.cryptoAddress,
-            amount: this.amount
+            address: cryptoAddress,
+            amount
           })
         }
         return promise.then((result) => result.transactionId)
       } else {
-        return this.$store.dispatch(this.currency.toLowerCase() + '/sendTokens', {
-          amount: this.amount,
-          admAddress: this.address,
-          address: this.cryptoAddress,
-          comments: this.comment,
-          fee: this.transferFee,
-          increaseFee: this.increaseFee,
-          textData: this.textData,
-          replyToId: this.replyToId,
-          dryRun: this.dryRun
+        const resolvedFee = fee ?? this.transferFee
+        if (currency === Cryptos.BTC && !(Number(resolvedFee) > 0)) {
+          throw new Error(this.$t('transfer.error_unknown'))
+        }
+
+        return this.$store.dispatch(currency.toLowerCase() + '/sendTokens', {
+          amount,
+          admAddress,
+          address: cryptoAddress,
+          comments: comment,
+          fee: resolvedFee,
+          increaseFee,
+          lockedGasPrice,
+          lockedGasLimit,
+          textData,
+          replyToId,
+          dryRun
         })
       }
+    },
+
+    /**
+     * Rounds down: a higher last digit would already exceed the balance
+     * @param {number} divider
+     * @returns {string}
+     */
+    formatMaxAmount(divider = 1) {
+      return BigNumber(this.maxToTransfer)
+        .div(divider)
+        .decimalPlaces(this.exponent, BigNumber.ROUND_DOWN)
+        .toFixed()
     },
 
     /**
@@ -916,14 +1191,35 @@ export default {
      * @param {number} divider How much less to send
      */
     divideAmount(divider) {
-      this.amountString = formatNumber(this.exponent)(this.maxToTransfer / divider)
+      this.amountString = this.formatMaxAmount(divider)
+      this.maxAmountString = divider === 1 ? this.amountString : ''
     },
-    pushTransactionToChat(transactionId, adamantAddress) {
-      let amount = this.amount
+
+    /**
+     * Lowers the amount chosen as "100%" if the fee has grown since, so that the user does not
+     * get an error about an amount that the app has filled in. Never changes a typed amount.
+     * @returns {boolean} whether the amount was changed
+     */
+    fitMaxAmount() {
+      const isMaxAmount = this.amountString !== '' && this.amountString === this.maxAmountString
+      if (!isMaxAmount || this.maxToTransfer <= 0 || this.amount <= this.maxToTransfer) return false
+
+      this.divideAmount(1)
+      // The watcher of `amountString` runs later, while the gas estimate depends on the amount now
+      this.amount = +this.amountString
+
+      return true
+    },
+    pushTransactionToChat(transactionId, adamantAddress, snapshotArg) {
+      const snapshot = snapshotArg ?? this.activeSubmitSnapshot ?? this.confirmedFeeSnapshot
+      const currency = snapshot?.currency ?? this.currency
+      let amount = snapshot?.amount ?? this.amount
+      const comment = snapshot?.comment ?? this.comment
+      const replyToId = snapshot?.replyToId ?? this.replyToId
 
       // Store ADM in the integer units of the broadcast transaction. `amount * 1e8` is not an
       // integer for amounts like 0.29, and REST reconciliation compares ADM amounts exactly
-      if (this.currency === Cryptos.ADM) {
+      if (currency === Cryptos.ADM) {
         amount = adamant.prepareAmount(amount)
       }
 
@@ -931,33 +1227,56 @@ export default {
         transactionId,
         hash: transactionId,
         recipientId: adamantAddress,
-        type: this.currency,
+        type: currency,
         status: TS.PENDING,
         amount,
-        comment: this.comment,
-        replyToId: this.replyToId
+        comment,
+        replyToId
       })
     },
     fetchUserCryptoAddress() {
       if (this.currency === Cryptos.ADM) {
-        this.cryptoAddress = this.address
+        if (this.addressReadonly || !this.cryptoAddress) {
+          this.cryptoAddress = this.address
+        }
 
         return
       }
 
       if (validateAddress('ADM', this.address)) {
+        const requestSeq = ++this.fetchAddressSeq
+        const requestedCurrency = this.currency
+        const requestedPartner = this.address
+        const session = createSessionGuard()
+
         this.$store
           .dispatch('partners/fetchAddress', {
-            crypto: this.currency,
-            partner: this.address,
+            crypto: requestedCurrency,
+            partner: requestedPartner,
             records: 20
           })
           .then((addresses) => {
+            if (
+              !session.isActive() ||
+              requestSeq !== this.fetchAddressSeq ||
+              this.dialog ||
+              this.currency !== requestedCurrency ||
+              this.address !== requestedPartner ||
+              !Array.isArray(addresses) ||
+              addresses.length === 0
+            ) {
+              return
+            }
+
+            if (!this.addressReadonly && this.cryptoAddress) {
+              return
+            }
+
             this.cryptoAddress = addresses[0]
             if (addresses.length > 1) {
               const addressesList = addresses.join(', ')
-              this.warningOnPartnerInfo.coin = this.currency
-              this.warningOnPartnerInfo.ADMaddress = this.address
+              this.warningOnPartnerInfo.coin = requestedCurrency
+              this.warningOnPartnerInfo.ADMaddress = requestedPartner
               this.warningOnPartnerInfo.ADMname = ''
               if (this.recipientName) {
                 this.warningOnPartnerInfo.ADMname = ' (' + this.recipientName + ')'
@@ -994,33 +1313,42 @@ export default {
       const saved = localStorage.getItem(`increaseFee_${storageKey}`)
       this.increaseFee = saved === 'true'
     },
+    /**
+     * Estimates the gas limit for the current transfer, unless it is already known or on its way.
+     * A failed estimate is not kept, so the next call tries again.
+     */
     async estimateGasLimit() {
-      if (!isEthBased(this.currency)) {
-        return
+      const key = this.gasEstimateKey
+      if (!key || this.estimatedGasLimit) return
+
+      if (this.gasEstimateRequest?.key !== key) {
+        this.gasEstimateRequest = markRaw({ key, promise: this.requestGasLimit() })
       }
 
-      if (
-        this.amount === 0 ||
-        !this.cryptoAddress ||
-        !validateAddress(this.currency, this.cryptoAddress)
-      ) {
-        this.estimatedGasLimit = null
-        return
-      }
+      const request = this.gasEstimateRequest
+      const gasLimit = await request.promise
 
+      if (this.gasEstimateRequest === request) {
+        this.gasEstimateRequest = null
+      }
+      // A late answer for a transfer that has been edited since is dropped
+      if (gasLimit && key === this.gasEstimateKey) {
+        this.gasEstimate = { key, gasLimit }
+      }
+    },
+
+    /**
+     * @returns {Promise<number | null>} `null` if the estimate failed
+     */
+    async requestGasLimit() {
       try {
-        const gasLimit = await this.$store.dispatch(
-          `${this.currency.toLowerCase()}/estimateGasLimit`,
-          {
-            amount: this.amount,
-            address: this.cryptoAddress
-          }
-        )
-
-        this.estimatedGasLimit = gasLimit
+        return await this.$store.dispatch(`${this.currency.toLowerCase()}/estimateGasLimit`, {
+          amount: this.amount,
+          address: this.cryptoAddress
+        })
       } catch (error) {
         logger.log('SendFundsForm', 'warn', `${this.currency} EstimateGas failed:`, error)
-        this.estimatedGasLimit = null
+        return null
       }
     }
   }

@@ -21,17 +21,17 @@ export class BtcIndexer extends Node<AxiosInstance> {
     const time = Date.now()
     const baseURL = this.getBaseURL(this)
 
-    const blockNumber = await this.client
-      .get('/blocks/tip/height', {
+    // The latest blocks, newest first. Unlike `/blocks/tip/height`, it also tells their time.
+    const [latestBlock] = await this.client
+      .get<{ height: number; timestamp: number }[]>('/blocks', {
         baseURL
       })
-      .then((res) => {
-        return Number(res.data) || 0
-      })
+      .then((res) => res.data)
 
     return {
-      height: Number(blockNumber),
-      ping: Date.now() - time
+      height: Number(latestBlock.height),
+      ping: Date.now() - time,
+      tipTime: latestBlock.timestamp
     }
   }
 

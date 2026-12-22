@@ -2,13 +2,31 @@
 const fs = require('node:fs')
 const path = require('node:path')
 const { spawnSync } = require('node:child_process')
-// eslint-disable-next-line @typescript-eslint/no-require-imports
 const dotenv = require('dotenv')
 
+/**
+ * @typedef {Object} NotaryAuthConfig
+ * @property {string[]} args
+ * @property {string[]} secrets
+ */
+
+/**
+ * @typedef {Object} BuildResult
+ * @property {string} outDir
+ * @property {string[]} [artifactPaths]
+ * @property {{ productName?: string, extraMetadata?: { productName?: string } }} [configuration]
+ */
+
+/** @param {...unknown} args */
 const logInfo = (...args) => console.info('[stapling]', ...args)
 
+/**
+ * @param {unknown} value
+ * @returns {value is string}
+ */
 const hasValue = (value) => typeof value === 'string' && value.trim().length > 0
 
+/** @param {string} relativeFilePath */
 const loadEnvIfExists = (relativeFilePath) => {
   const absolutePath = path.resolve(process.cwd(), relativeFilePath)
 
@@ -28,12 +46,16 @@ const loadEnvIfExists = (relativeFilePath) => {
 }
 
 const bootstrapEnv = () => {
+  // Load only Electron-specific env files; never pull `.env` or `.env.local`.
   loadEnvIfExists('electron-builder.env.local')
   loadEnvIfExists('electron-builder.env')
-  loadEnvIfExists('.env.local')
-  loadEnvIfExists('.env')
 }
 
+/**
+ * @param {string} text
+ * @param {number} [maxLines]
+ * @returns {string}
+ */
 const summarizeOutput = (text, maxLines = 8) => {
   if (!hasValue(text)) {
     return ''
@@ -48,15 +70,37 @@ const summarizeOutput = (text, maxLines = 8) => {
   return `${lines.slice(0, maxLines).join('\n')}\n... (${lines.length - maxLines} more lines)`
 }
 
-const runXcrun = (args, label) => {
+/**
+ * @param {string | null | undefined} text
+ * @param {string[]} [secrets]
+ * @returns {string}
+ */
+const redactSecretValues = (text, secrets = []) => {
+  if (!hasValue(text)) return ''
+  let sanitized = text
+  for (const secret of secrets) {
+    if (hasValue(secret)) {
+      sanitized = sanitized.split(secret).join('[REDACTED]')
+    }
+  }
+  return sanitized
+}
+
+/**
+ * @param {string[]} args
+ * @param {string} label
+ * @param {string[]} [secrets]
+ * @returns {string}
+ */
+const runXcrun = (args, label, secrets = []) => {
   const result = spawnSync('xcrun', args, {
     encoding: 'utf8',
     stdio: ['ignore', 'pipe', 'pipe']
   })
 
   if (result.status !== 0) {
-    const stdout = summarizeOutput(result.stdout)
-    const stderr = summarizeOutput(result.stderr)
+    const stdout = summarizeOutput(redactSecretValues(result.stdout, secrets))
+    const stderr = summarizeOutput(redactSecretValues(result.stderr, secrets))
     const details = [stdout, stderr].filter(hasValue).join('\n')
     const detailsSuffix = hasValue(details) ? `\n${details}` : ''
     throw new Error(`${label} failed${detailsSuffix}`)
@@ -65,6 +109,10 @@ const runXcrun = (args, label) => {
   return hasValue(result.stdout) ? result.stdout.trim() : ''
 }
 
+/**
+ * @param {string} targetPath
+ * @returns {boolean}
+ */
 const isStapled = (targetPath) => {
   const result = spawnSync('xcrun', ['stapler', 'validate', targetPath], {
     stdio: ['ignore', 'ignore', 'ignore']
@@ -73,6 +121,7 @@ const isStapled = (targetPath) => {
   return result.status === 0
 }
 
+/** @param {string} targetPath */
 const runStapler = (targetPath) => {
   if (isStapled(targetPath)) {
     return
@@ -89,10 +138,16 @@ const runStapler = (targetPath) => {
   }
 }
 
-const runNotarytoolSubmit = (artifactPath, authArgs) => {
+/**
+ * @param {string} artifactPath
+ * @param {NotaryAuthConfig} authConfig
+ * @returns {{ id?: string, status?: string } | null}
+ */
+const runNotarytoolSubmit = (artifactPath, authConfig) => {
   const output = runXcrun(
-    ['notarytool', 'submit', artifactPath, '--wait', '--output-format', 'json', ...authArgs],
-    `Notarization submit ${artifactPath}`
+    ['notarytool', 'submit', artifactPath, '--wait', '--output-format', 'json', ...authConfig.args],
+    `Notarization submit ${artifactPath}`,
+    authConfig.secrets
   )
 
   try {
@@ -102,6 +157,10 @@ const runNotarytoolSubmit = (artifactPath, authArgs) => {
   }
 }
 
+/**
+ * @param {string} artifactName
+ * @returns {string}
+ */
 const detectMacOutDir = (artifactName) => {
   if (artifactName.includes('-universal')) {
     return 'mac-universal'
@@ -114,6 +173,7 @@ const detectMacOutDir = (artifactName) => {
   return 'mac'
 }
 
+/** @returns {NotaryAuthConfig} */
 const resolveNotarytoolAuthArgs = () => {
   const keychainProfile = process.env.APPLE_KEYCHAIN_PROFILE
   const keychain = process.env.APPLE_KEYCHAIN
@@ -134,7 +194,7 @@ const resolveNotarytoolAuthArgs = () => {
       args.push('--keychain', keychain)
     }
 
-    return args
+    return { args, secrets: [] }
   }
 
   if (hasValue(appleApiKey) && hasValue(appleApiKeyId)) {
@@ -144,11 +204,17 @@ const resolveNotarytoolAuthArgs = () => {
       args.push('--issuer', appleApiIssuer)
     }
 
-    return args
+    return { args, secrets: [] }
   }
 
   if (hasValue(appleId) && hasValue(appleIdPassword) && hasValue(teamId)) {
-    return ['--apple-id', appleId, '--password', appleIdPassword, '--team-id', teamId]
+    logInfo(
+      'Warning: using Apple ID password credentials for notarytool. Prefer APPLE_KEYCHAIN_PROFILE or APPLE_API_KEY to avoid passing passwords via CLI arguments.'
+    )
+    return {
+      args: ['--apple-id', appleId, '--password', appleIdPassword, '--team-id', teamId],
+      secrets: [appleIdPassword]
+    }
   }
 
   throw new Error(
@@ -157,6 +223,10 @@ const resolveNotarytoolAuthArgs = () => {
   )
 }
 
+/**
+ * @param {BuildResult} buildResult
+ * @returns {Promise<string[]>}
+ */
 exports.default = async function stapleArtifacts(buildResult) {
   const shouldNotarize = process.env.APPLE_NOTARIZE === 'true'
   bootstrapEnv()
@@ -187,7 +257,10 @@ exports.default = async function stapleArtifacts(buildResult) {
 
   const appOutDirs = new Set(
     artifactPaths
-      .filter((artifactPath) => hasValue(artifactPath) && (artifactPath.endsWith('.dmg') || artifactPath.endsWith('.zip')))
+      .filter(
+        (artifactPath) =>
+          hasValue(artifactPath) && (artifactPath.endsWith('.dmg') || artifactPath.endsWith('.zip'))
+      )
       .map((artifactPath) => detectMacOutDir(path.basename(artifactPath)))
   )
 
@@ -215,7 +288,9 @@ exports.default = async function stapleArtifacts(buildResult) {
     const submission = runNotarytoolSubmit(dmgPath, authArgs)
 
     if (submission?.status && submission.status !== 'Accepted') {
-      throw new Error(`Notarization returned non-accepted status for ${dmgPath}: ${submission.status}`)
+      throw new Error(
+        `Notarization returned non-accepted status for ${dmgPath}: ${submission.status}`
+      )
     }
 
     if (hasValue(submission?.id)) {

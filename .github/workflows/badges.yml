@@ -11,25 +11,31 @@ on:
     - cron: '17 2 * * *' # every day at 02:17 UTC
   workflow_dispatch: # manual run
 
+permissions:
+  contents: read
+
 jobs:
   update-badge:
     runs-on: ubuntu-latest
+    permissions:
+      contents: write
     steps:
       - name: Checkout repo
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           fetch-depth: 0 # to have all branches and commits
+          persist-credentials: false
 
       - name: Count commits in last 30 days
         run: |
           COUNT=$(git rev-list --all --since="30 days ago" --count)
-          echo "COMMITS=$COUNT" >> $GITHUB_ENV
+          echo "COMMITS=$COUNT" >> "$GITHUB_ENV"
 
       - name: Generate JSON for Shields.io
         run: |
           mkdir -p .badges
           COLOR="red"
-          if [ $COMMITS -gt 12 ]; then COLOR="brightgreen"; fi
+          if [ "$COMMITS" -gt 12 ]; then COLOR="brightgreen"; fi
           cat > .badges/commits.json <<EOF
           {
             "schemaVersion": 1,
@@ -46,7 +52,7 @@ jobs:
           echo '{ "git": { "deploymentEnabled": false } }' > .badges/vercel.json
 
       - name: Deploy to gh-pages
-        uses: peaceiris/actions-gh-pages@v4
+        uses: peaceiris/actions-gh-pages@84c30a85c19949d7eee79c4ff27748b70285e453 # v4
         with:
           github_token: ${{ secrets.GITHUB_TOKEN }}
           publish_dir: .badges

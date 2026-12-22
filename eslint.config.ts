@@ -119,9 +119,24 @@ export default defineConfig([
   },
 
   {
-    files: ['scripts/electron/sandboxFix.mjs'],
+    files: ['**/*.cjs'],
+    languageOptions: {
+      sourceType: 'commonjs'
+    },
     rules: {
-      // electron-builder supplies both paths during the trusted local packaging step.
+      '@typescript-eslint/no-require-imports': 'off'
+    }
+  },
+
+  {
+    files: [
+      'scripts/electron/sandboxFix.mjs',
+      'scripts/electron/notarize.cjs',
+      'scripts/electron/staple.cjs',
+      'scripts/playwright/show-latest-report.mjs'
+    ],
+    rules: {
+      // Build, packaging, and local test-report scripts operate on trusted local paths.
       'security/detect-non-literal-fs-filename': 'off'
     }
   },
@@ -139,9 +154,16 @@ export default defineConfig([
   globalIgnores([
     '**/tests/',
     '**/__tests__/',
+    'src/lib/schema/client/**',
     'src/types/wallets/**',
     'src/components/icons/cryptos/*.vue',
     'dist/**',
+    'dist-android/**',
+    'dist-electron/**',
+    'release-electron/**',
+    'android/**',
+    'adamant-wallets/**',
+    'playwright-report/**',
     'node_modules/**'
   ])
 ])

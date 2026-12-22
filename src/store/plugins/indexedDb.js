@@ -8,8 +8,14 @@ import { isStringEqualCI } from '@/lib/textHelpers'
 import { logger } from '@/utils/devTools/logger'
 import { loadPasswordKdfDescriptor } from '@/lib/idb/passwordKdf'
 import { cloneState } from '@/lib/cloneState'
+import { createSessionGuard } from '@/lib/accountSession'
 
-const chatModuleMutations = ['setHeight', 'setFulfilled']
+const chatModuleMutations = [
+  'setHeight',
+  'setSyncedTimestamp',
+  'setPostponedMessages',
+  'setFulfilled'
+]
 const multipleChatMutations = ['markAllAsRead', 'createEmptyChat', 'createAdamantChats']
 const singleChatMutations = ['pushMessage', 'markAsRead', 'updateMessage']
 
@@ -45,9 +51,10 @@ function isChatMutation(mutation) {
 
 /**
  * Create throttle wrapper for every module.
+ * @param {(payload: {name: string, value: object}) => Promise<void>} saveChatModule
  * @returns {{[key: string]: Function}}
  */
-function createThrottles() {
+function createThrottles(saveChatModule) {
   const interval = 30000
   const throttles = {}
 
@@ -61,16 +68,7 @@ function createThrottles() {
   })
 
   // throttle chat module
-  throttles.chat = throttle(
-    ({ name, value }) => {
-      const chat = cloneState(value)
-      delete chat.chats
-
-      return Modules.set({ name, value: chat })
-    },
-    1,
-    interval
-  )
+  throttles.chat = throttle(saveChatModule, 1, interval)
 
   // throttle security keys
   throttles.security = throttle(
@@ -94,14 +92,43 @@ async function fallBackToPassphraseLogin(store, warning) {
   }
 
   await store.dispatch('removePassword')
-  store.commit('reset')
+  await store.dispatch('logout')
   return router.push('/')
 }
 
 export default (store) => {
-  let throttles = createThrottles()
+  /** Chats changed since they were saved, with the number of the last change */
+  let unsavedChats = new Map()
+  let changeCount = 0
+
+  const saveChat = async ({ name, value }) => {
+    const chatsOfSession = unsavedChats
+    const change = chatsOfSession.get(name)
+    await Chats.set({ name, value })
+    if (chatsOfSession.get(name) === change) chatsOfSession.delete(name)
+  }
+
+  /**
+   * The module tells up to which point the messages have been received. If it was saved before the
+   * messages themselves and the app was closed in between, they would never be requested again.
+   */
+  const saveChatModule = async ({ name, value }) => {
+    const session = createSessionGuard()
+    // The chats are saved separately, so they are removed before cloning
+    const chat = cloneState(toPersistedModule('chat', value))
+
+    await Promise.all(
+      [...unsavedChats.keys()]
+        .filter((chatId) => value.chats[chatId])
+        .map((chatId) => saveChat({ name: chatId, value: value.chats[chatId] }))
+    )
+    if (session.isActive()) await Modules.set({ name, value: chat })
+  }
+
+  let throttles = createThrottles(saveChatModule)
   let chatThrottles = {}
   let activePasswordHash = null
+  let isSyncedTimestampSaved = false
 
   const handlePersistenceError = (error) => {
     if (error?.name === 'AbortError') return
@@ -120,21 +147,17 @@ export default (store) => {
     // throttle-promise keeps its active counter after abort(), so aborted instances cannot be
     // reused. Fresh wrappers also ensure that writes queued under one account never run in a
     // later password session.
-    throttles = createThrottles()
+    throttles = createThrottles(saveChatModule)
     chatThrottles = {}
+    unsavedChats = new Map()
+    isSyncedTimestampSaved = false
   }
 
   const chatThrottle = (chatId) => {
     const interval = 10000
 
     if (!chatThrottles[chatId]) {
-      chatThrottles[chatId] = throttle(
-        ({ name, value }) => {
-          return Chats.set({ name, value })
-        },
-        1,
-        interval
-      )
+      chatThrottles[chatId] = throttle(saveChat, 1, interval)
     }
 
     return chatThrottles[chatId]
@@ -196,7 +219,12 @@ export default (store) => {
 
     // Start sync only after encrypted state and a valid key belong to the same password session.
     if (passwordHash) {
-      if (isModuleMutation(mutation.type)) {
+      if (mutation.type === 'chat/setSyncedTimestamp' && !isSyncedTimestampSaved) {
+        // The first one is committed before polling starts, and it must not wait: otherwise, the
+        // messages of an unfinished poll may be saved without it
+        isSyncedTimestampSaved = true
+        persist(saveChatModule({ name: 'chat', value: state.chat }))
+      } else if (isModuleMutation(mutation.type)) {
         const [moduleName] = mutation.type.split('/')
 
         persist(
@@ -242,6 +270,8 @@ export default (store) => {
           if (chatId) {
             const chat = state.chat.chats[chatId]
 
+            changeCount += 1
+            unsavedChats.set(chatId, changeCount)
             persist(chatThrottle(chatId)({ name: chatId, value: chat }))
           }
         }

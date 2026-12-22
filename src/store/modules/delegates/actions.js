@@ -2,6 +2,17 @@ import * as constants from '../../../lib/constants'
 import * as admApi from '../../../lib/adamant-api'
 import { logger } from '@/utils/devTools/logger'
 
+const UNCONFIRMED_POLL_INTERVAL_MS = 3000
+const MAX_UNCONFIRMED_POLL_ATTEMPTS = 20
+let unconfirmedPollTimer = null
+
+function clearUnconfirmedPollTimer() {
+  if (unconfirmedPollTimer) {
+    clearTimeout(unconfirmedPollTimer)
+    unconfirmedPollTimer = null
+  }
+}
+
 function _getDelegates(
   context,
   limit = constants.Delegates.ACTIVE_DELEGATES,
@@ -9,9 +20,17 @@ function _getDelegates(
   votes = []
 ) {
   admApi.getDelegates(limit, offset).then((response) => {
-    if (response.success) {
-      for (const i in response.delegates) {
-        const delegate = response.delegates[i]
+    if (response.success && Array.isArray(response.delegates)) {
+      for (const delegate of response.delegates) {
+        if (!admApi.isPublicKeyBoundToAddress(delegate.address, delegate.publicKey)) {
+          logger.error(
+            'delegates',
+            'Rejected delegate whose public key does not derive its address',
+            { address: delegate?.address }
+          )
+          continue
+        }
+
         const voted = votes.includes(delegate.address)
         delegate._voted = voted
         delegate.voted = voted
@@ -26,16 +45,26 @@ function _getDelegates(
   })
 }
 
-function checkUnconfirmedTransactions(context) {
-  admApi.checkUnconfirmedTransactions().then((response) => {
-    if (response.success) {
-      if (response.count === 0) {
-        context.commit('set_last_transaction_status', true)
-      } else {
-        checkUnconfirmedTransactions(context)
+function checkUnconfirmedTransactions(context, attempt = 0) {
+  clearUnconfirmedPollTimer()
+  if (attempt >= MAX_UNCONFIRMED_POLL_ATTEMPTS || !admApi.isReady()) {
+    return
+  }
+
+  admApi
+    .checkUnconfirmedTransactions()
+    .then((response) => {
+      if (response.success) {
+        if (response.count === 0) {
+          context.commit('set_last_transaction_status', true)
+        } else {
+          unconfirmedPollTimer = setTimeout(() => {
+            checkUnconfirmedTransactions(context, attempt + 1)
+          }, UNCONFIRMED_POLL_INTERVAL_MS)
+        }
       }
-    }
-  })
+    })
+    .catch((err) => logger.log('delegates', 'warn', err))
 }
 
 function getRoundDelegates(delegates, height) {
@@ -57,6 +86,7 @@ export default {
   reset: {
     root: true,
     handler(context) {
+      clearUnconfirmedPollTimer()
       context.commit('reset')
     }
   },
@@ -100,7 +130,11 @@ export default {
         }, 15000)
         checkUnconfirmedTransactions(context)
       } else {
-        context.commit('send_error', { msg: response.body.error }, { root: true })
+        context.commit(
+          'send_error',
+          { msg: response?.body?.error || response?.error || 'Vote failed' },
+          { root: true }
+        )
         context.dispatch('getDelegates', { address: payload.address })
       }
     })

@@ -1,4 +1,5 @@
 import { FileData } from './types'
+import { parseAndValidateCid, verifyCidBytes } from './ipfs'
 import ipfs from '@/lib/nodes/ipfs'
 
 export async function uploadFile(
@@ -7,13 +8,18 @@ export async function uploadFile(
   signal?: AbortSignal
 ) {
   const formData = new FormData()
+  const uploadedPayloads: Uint8Array[] = [file.encoded.binary]
 
+  // Use opaque multipart filenames so original local file names are not leaked to IPFS nodes.
   const blob = new Blob([file.encoded.binary], { type: 'application/octet-stream' })
-  formData.append('files', blob, file.file.name)
+  formData.append('files', blob, 'file')
 
   if (file.preview) {
-    const blob = new Blob([file.preview.encoded.binary], { type: 'application/octet-stream' })
-    formData.append('files', blob, 'preview-' + file.file.name)
+    uploadedPayloads.push(file.preview.encoded.binary)
+    const previewBlob = new Blob([file.preview.encoded.binary], {
+      type: 'application/octet-stream'
+    })
+    formData.append('files', previewBlob, 'preview')
   }
 
   onUploadProgress?.(0) // set initial progress to 0
@@ -27,7 +33,32 @@ export async function uploadFile(
     signal
   )
 
-  return response
+  if (!response || !Array.isArray(response.cids) || response.cids.length === 0) {
+    throw new Error('IPFS node returned an invalid CID list')
+  }
+
+  const expectedCount = uploadedPayloads.length
+  if (response.cids.length !== expectedCount) {
+    throw new Error(
+      `IPFS node returned ${response.cids.length} CIDs for ${expectedCount} uploaded files`
+    )
+  }
+
+  const validatedCids = response.cids.map((cid: unknown) => parseAndValidateCid(cid).toString())
+
+  // Verify every returned raw CID matches the exact encrypted bytes uploaded;
+  // DAG-PB chunked CIDs are validated for SHA-256 multihash inside verifyCidBytes.
+  for (let index = 0; index < validatedCids.length; index += 1) {
+    const isMatch = await verifyCidBytes(validatedCids[index], uploadedPayloads[index])
+    if (!isMatch) {
+      throw new Error('IPFS node returned a CID that does not match the uploaded encrypted bytes')
+    }
+  }
+
+  return {
+    ...response,
+    cids: validatedCids
+  }
 }
 
 export function readFileAsDataURL(file: File): Promise<string> {
