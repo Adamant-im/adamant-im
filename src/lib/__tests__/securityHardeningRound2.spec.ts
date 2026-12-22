@@ -647,33 +647,6 @@ describe('PR #1064 Round 2 security and reliability regressions', () => {
     })
   })
 
-  describe('getChats multi-page max verified height preservation (#24)', () => {
-    it('preserves earlier page max height when the final page has only rejected records', async () => {
-      vi.resetModules()
-      const getChatsMock = vi
-        .fn()
-        .mockResolvedValueOnce({
-          transactions: [{ id: '1', height: 150 }],
-          lastProcessedHeight: 150,
-          count: 100
-        })
-        .mockResolvedValueOnce({
-          transactions: [],
-          lastProcessedHeight: 0,
-          count: 100
-        })
-      vi.doMock('@/lib/adamant-api', () => ({ getChats: getChatsMock }))
-
-      const { getChats } = await import('@/lib/chat/helpers/getChats')
-      const result = await getChats(1)
-
-      expect(result.lastMessageHeight).toBe(150)
-      expect(result.messages).toHaveLength(1)
-
-      vi.doUnmock('@/lib/adamant-api')
-    })
-  })
-
   describe('Native attachment allowlist and unsupported-type snackbar (#23)', () => {
     it('allows common non-executable office, media, and archive types while blocking active formats', () => {
       for (const [file, expectedMime] of [

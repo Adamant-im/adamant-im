@@ -1,8 +1,97 @@
 import * as admApi from '@/lib/adamant-api'
 import { createSessionGuard } from '@/lib/accountSession'
+import { walkOffsetPages } from '@/lib/walkOffsetPages'
 import adm from '../../../lib/nodes/adm'
 
 const MAX_ADM_HISTORY_PAGES = 20
+/** Usually one page is enough, the rest is for nodes that do not agree on the newest payments */
+const MAX_ADM_OLDER_PAGES = 10
+
+/**
+ * Requests a page of the payment history, newest first.
+ *
+ * Never uses the unsigned `height` of a single node as a cursor, so a wrong height and several
+ * payments in one block cannot hide other payments.
+ * @param {number} offset
+ * @param {{isActive: () => boolean}} session
+ * @returns {Promise<object | null>} `null` if the account session has changed
+ */
+async function fetchHistoryPage(offset, session) {
+  const response = await admApi.getTransactions({
+    minAmount: 1,
+    orderBy: 'timestamp:desc',
+    ...(offset > 0 && { offset })
+  })
+  if (!session.isActive()) return null
+
+  return {
+    ...response,
+    ids: response.transactions.map(({ id }) => String(id ?? '')).filter(Boolean),
+    limit: admApi.TX_CHUNK_SIZE
+  }
+}
+
+function commitHistoryPage(context, page) {
+  context.commit('transactions', {
+    transactions: page.transactions,
+    minHeight: page.minHeight,
+    maxHeight: page.maxHeight,
+    updateTimestamps: true
+  })
+}
+
+/**
+ * Reads new payments down to the ones known from the last completed walk (`syncedIds`).
+ *
+ * Locally pending transfers and pages of an unfinished walk never count as the known payments.
+ * An unfinished walk is kept in `newTxCatchUp` and continues on the next call.
+ * @param {any} context Vuex action context
+ * @param {{isActive: () => boolean}} session
+ * @returns {Promise<boolean>} whether there are no missing payments left above the known ones
+ */
+function catchUpNewTransactions(context, session) {
+  const unfinishedWalk = context.state.newTxCatchUp
+  const targetIds = new Set(unfinishedWalk?.targetIds ?? Object.keys(context.state.syncedIds || {}))
+  const collectedIds = new Set(unfinishedWalk?.collectedIds)
+
+  return walkOffsetPages({
+    startOffset: unfinishedWalk?.offset ?? 0,
+    maxPages: MAX_ADM_HISTORY_PAGES,
+    isKnown: (id) => collectedIds.has(id),
+    fetchPage: (offset) => fetchHistoryPage(offset, session),
+    onPage: (page, { covered, isLast }) => {
+      commitHistoryPage(context, page)
+      page.ids.forEach((id) => collectedIds.add(id))
+
+      // The first load reads only the newest page, older ones are loaded on scroll
+      const isFirstLoad = targetIds.size === 0
+      if (!isFirstLoad && !isLast && !page.ids.some((id) => targetIds.has(id))) {
+        context.commit('setNewTxCatchUp', {
+          targetIds: [...targetIds],
+          offset: covered,
+          collectedIds: [...collectedIds]
+        })
+        return
+      }
+
+      // New payments shift the older ones. The shift may already be included in `oldOffset`, if
+      // the user has scrolled down before: `getOldTransactions` finds the exact position itself
+      const oldOffset = context.state.oldOffset || 0
+      const newCount = [...collectedIds].filter((id) => !targetIds.has(id)).length
+      context.commit(
+        'setOldOffset',
+        isFirstLoad
+          ? Math.max(oldOffset, covered)
+          : Math.max(oldOffset + newCount, isLast ? covered : 0)
+      )
+      context.commit('markSyncedIds', [...collectedIds])
+      context.commit('setNewTxCatchUp', null)
+      if (isFirstLoad && !isLast) context.commit('bottom', false)
+
+      return { stop: true }
+    }
+  })
+}
 
 export default {
   /** Starts background sync after login */
@@ -32,14 +121,7 @@ export default {
   },
 
   /**
-   * Retrieves new transactions by walking descending offset pages until overlapping the last
-   * completed history sync boundary.
-   *
-   * Never uses a single node's unsigned `height` as a `fromHeight` skip cursor, and never uses
-   * locally pending outgoing transfers or partial pages from an unfinished catch-up walk as the
-   * continuity boundary. If a walk fails mid-way or reaches `MAX_ADM_HISTORY_PAGES`, its offset
-   * and collected IDs are persisted in `newTxCatchUp` and resumed on the next refresh until
-   * continuity with `syncedIds` (or the end of history) is proven.
+   * Retrieves new transactions, from the newest one down to the already known ones
    * @param {any} context Vuex action context
    */
   async getNewTransactions(context) {
@@ -55,114 +137,10 @@ export default {
       context.commit('bottom', false)
     }
 
-    const pendingWalk = context.state.newTxCatchUp
-    const targetIds = new Set(
-      Array.isArray(pendingWalk?.targetIds) && pendingWalk.targetIds.length > 0
-        ? pendingWalk.targetIds.map(String)
-        : Object.keys(context.state.syncedIds || {})
-    )
-    let walkOffset =
-      pendingWalk && Number.isSafeInteger(pendingWalk.offset) ? pendingWalk.offset : 0
-    const collectedIds = new Set(
-      Array.isArray(pendingWalk?.collectedIds) ? pendingWalk.collectedIds.map(String) : []
-    )
-    const seenInThisRun = new Set()
-
     context.commit('areRecentLoading', true)
 
     try {
-      let walkCompleted = false
-
-      for (let page = 0; page < MAX_ADM_HISTORY_PAGES; page++) {
-        const options = {
-          minAmount: 1,
-          orderBy: 'timestamp:desc'
-        }
-        if (walkOffset > 0) {
-          options.offset = walkOffset
-        }
-
-        const response = await admApi.getTransactions(options)
-        if (!session.isActive()) return
-
-        if (!response) break
-
-        const verifiedTransactions = Array.isArray(response.transactions)
-          ? response.transactions
-          : []
-        const fetchedCount = response.fetchedCount ?? verifiedTransactions.length
-
-        context.commit('transactions', {
-          transactions: verifiedTransactions,
-          minHeight: response.minHeight,
-          maxHeight: response.maxHeight,
-          updateTimestamps: true
-        })
-
-        for (const tx of verifiedTransactions) {
-          if (tx?.id !== undefined && tx?.id !== null && tx?.id !== '') {
-            collectedIds.add(String(tx.id))
-          }
-        }
-
-        // Initial load fetches one newest page (older pages load on scroll via getOldTransactions)
-        if (targetIds.size === 0) {
-          const initialOffset = Math.max(context.state.oldOffset || 0, fetchedCount)
-          context.commit('setOldOffset', initialOffset)
-          context.commit('markSyncedIds', Array.from(collectedIds))
-          context.commit('setNewTxCatchUp', null)
-          walkCompleted = true
-          break
-        }
-
-        const isShortPage = fetchedCount < admApi.TX_CHUNK_SIZE
-        const overlappedTarget = verifiedTransactions.some((tx) => targetIds.has(String(tx?.id)))
-
-        if (isShortPage || overlappedTarget) {
-          let newlyAddedSyncedCount = 0
-          for (const id of collectedIds) {
-            if (!targetIds.has(id)) {
-              newlyAddedSyncedCount += 1
-            }
-          }
-
-          const nextOldOffset = Math.max(
-            (context.state.oldOffset || 0) + newlyAddedSyncedCount,
-            isShortPage ? walkOffset + fetchedCount : 0
-          )
-          context.commit('setOldOffset', nextOldOffset)
-          context.commit('markSyncedIds', Array.from(collectedIds))
-          context.commit('setNewTxCatchUp', null)
-          walkCompleted = true
-          break
-        }
-
-        // Guard against a misbehaving node repeating the exact same verified IDs
-        let addedFreshId = false
-        for (const tx of verifiedTransactions) {
-          const id = tx?.id !== undefined && tx?.id !== null ? String(tx.id) : ''
-          if (id && !seenInThisRun.has(id)) {
-            seenInThisRun.add(id)
-            addedFreshId = true
-          }
-        }
-        if (verifiedTransactions.length > 0 && !addedFreshId) break
-
-        walkOffset += fetchedCount
-        context.commit('setNewTxCatchUp', {
-          targetIds: Array.from(targetIds),
-          offset: walkOffset,
-          collectedIds: Array.from(collectedIds)
-        })
-      }
-
-      if (!walkCompleted && targetIds.size > 0 && walkOffset > 0) {
-        context.commit('setNewTxCatchUp', {
-          targetIds: Array.from(targetIds),
-          offset: walkOffset,
-          collectedIds: Array.from(collectedIds)
-        })
-      }
+      await catchUpNewTransactions(context, session)
     } finally {
       if (session.isActive()) {
         context.commit('areRecentLoading', false)
@@ -171,56 +149,46 @@ export default {
   },
 
   /**
-   * Retrieves old transactions using pure descending offset pagination.
+   * Retrieves the next page of old transactions.
    *
-   * Never derives an `and:toHeight` cursor from unsigned node `height` metadata, so neither a
-   * deflated `height` claim nor multiple payments sharing a block across a page boundary can skip
-   * older transactions or latch `bottomReached` early.
+   * `oldOffset` is only an estimate of the position: it depends on the payments that arrived since
+   * the last page and on the node that answers. A page is accepted if it continues the known
+   * payments, otherwise the walk steps back.
    * @param {any} context Vuex action context
    */
   async getOldTransactions(context) {
     // If we already have the most old transaction for this address, no need to request anything
-    if (context.state.bottomReached) return Promise.resolve()
+    if (context.state.bottomReached) return
 
     const session = createSessionGuard()
-    const options = {
-      minAmount: 1,
-      orderBy: 'timestamp:desc'
-    }
-    if (context.state.oldOffset > 0) {
-      options.offset = context.state.oldOffset
-    }
-
     context.commit('areOlderLoading', true)
 
     try {
-      const response = await admApi.getTransactions(options)
-      if (!session.isActive()) return
-
-      if (response) {
-        const verifiedTransactions = Array.isArray(response.transactions)
-          ? response.transactions
-          : []
-        const fetchedCount = response.fetchedCount ?? verifiedTransactions.length
-        const hasResult = fetchedCount > 0
-
-        if (hasResult) {
-          context.commit('transactions', {
-            transactions: verifiedTransactions,
-            minHeight: response.minHeight,
-            maxHeight: response.maxHeight,
-            updateTimestamps: true
-          })
-
-          context.commit('setOldOffset', (context.state.oldOffset || 0) + fetchedCount)
-          context.commit('markSyncedIds', verifiedTransactions.map((tx) => tx?.id).filter(Boolean))
-        }
-        // Successful but empty response means that the oldest transaction for the current
-        // address has been received already
-        if (response.success && !hasResult) {
-          context.commit('bottom', true)
-        }
+      // Older payments cannot be told from the missing new ones until the gap is closed
+      if (context.state.newTxCatchUp) {
+        const isCaughtUp = await catchUpNewTransactions(context, session)
+        if (!isCaughtUp || !session.isActive()) return
       }
+
+      const isSynced = (id) => Boolean(context.state.syncedIds?.[id])
+      const startOffset = context.state.oldOffset || 0
+
+      await walkOffsetPages({
+        startOffset,
+        maxPages: MAX_ADM_OLDER_PAGES,
+        isKnown: isSynced,
+        fetchPage: (offset) => fetchHistoryPage(offset, session),
+        onPage: (page, { covered, isLast }) => {
+          const hasOlderTransactions = page.ids.some((id) => !isSynced(id))
+
+          commitHistoryPage(context, page)
+          context.commit('setOldOffset', covered)
+          context.commit('markSyncedIds', page.ids)
+          if (isLast) context.commit('bottom', true)
+
+          return { stop: hasOlderTransactions || (page.ids.length === 0 && covered > startOffset) }
+        }
+      })
     } finally {
       if (session.isActive()) {
         context.commit('areOlderLoading', false)

@@ -77,6 +77,14 @@ const ALLOWED_CHAT_TX_TYPES = new Set([Transactions.SEND, Transactions.CHAT_MESS
 const verifiedSecondPublicKeys = new Map()
 const pendingSecondPublicKeyLookups = new Map()
 
+/** The signed registration of a second key could not be fetched, so nothing is known about the signature */
+class SecondPublicKeyUnavailableError extends Error {
+  constructor() {
+    super('The second public key is unavailable')
+    this.name = 'SecondPublicKeyUnavailableError'
+  }
+}
+
 function hasSecondSignature(transaction) {
   return typeof transaction?.signSignature === 'string' && transaction.signSignature.length > 0
 }
@@ -86,7 +94,8 @@ function hasSecondSignature(transaction) {
  * registration transaction locally. Never trusts an unsigned `/api/accounts` projection.
  * @param {string} senderId
  * @param {string} senderPublicKey
- * @returns {Promise<string | null>}
+ * @returns {Promise<string | null>} `null` if the sender has no valid registration
+ * @throws {SecondPublicKeyUnavailableError} if the registration could not be fetched
  */
 async function resolveVerifiedSecondPublicKey(senderId, senderPublicKey) {
   if (
@@ -119,7 +128,7 @@ async function resolveVerifiedSecondPublicKey(senderId, senderPublicKey) {
         returnAsset: 1
       })
 
-      const registrations = Array.isArray(response?.transactions) ? response.transactions : []
+      const registrations = getResponseTransactions(response)
       for (const registration of registrations) {
         if (
           !registration ||
@@ -151,7 +160,7 @@ async function resolveVerifiedSecondPublicKey(senderId, senderPublicKey) {
 
       return null
     } catch {
-      return null
+      throw new SecondPublicKeyUnavailableError()
     } finally {
       if (pendingSecondPublicKeyLookups.get(cacheKey) === lookupPromise) {
         pendingSecondPublicKeyLookups.delete(cacheKey)
@@ -161,6 +170,22 @@ async function resolveVerifiedSecondPublicKey(senderId, senderPublicKey) {
 
   pendingSecondPublicKeyLookups.set(cacheKey, lookupPromise)
   return lookupPromise
+}
+
+/**
+ * Returns the transactions of a list response.
+ *
+ * A node can answer HTTP 200 with `{ success: false, error }`. It must not look like an empty
+ * page, because an empty page means the end of the history.
+ * @param {{success?: boolean, transactions?: object[]}} response
+ * @returns {object[]}
+ */
+function getResponseTransactions(response) {
+  if (response?.success === false || !Array.isArray(response?.transactions)) {
+    throw new Error('The node has not returned a list of transactions')
+  }
+
+  return response.transactions
 }
 
 function sanitizeBoundedHeight(rawHeight) {
@@ -195,7 +220,15 @@ export function isTransactionBetweenPair(transaction, address1, address2) {
   )
 }
 
-async function corroborateTransactionHeight(transaction) {
+/**
+ * Confirms the height of a chat transaction with independent nodes.
+ *
+ * Height is not covered by the ADM signature, so the polling height never advances from a single
+ * node's claim. The check has a time limit of its own and never rejects.
+ * @param {{id: string, height: number}} transaction
+ * @returns {Promise<number>} confirmed height, or `0` if it could not be confirmed
+ */
+export async function confirmChatHeight(transaction) {
   if (!transaction?.id) return 0
 
   const boundedHeight = sanitizeBoundedHeight(transaction.height)
@@ -626,6 +659,20 @@ export function isTransactionSignatureValid(transaction) {
  * @returns {Promise<boolean>}
  */
 export async function verifyTransactionSignature(transaction) {
+  try {
+    return await checkTransactionSignature(transaction)
+  } catch (error) {
+    if (error instanceof SecondPublicKeyUnavailableError) return false
+    throw error
+  }
+}
+
+/**
+ * Same as `verifyTransactionSignature()`, but tells a wrong signature from one that cannot be
+ * checked at the moment.
+ * @throws {SecondPublicKeyUnavailableError}
+ */
+async function checkTransactionSignature(transaction) {
   if (!transaction || typeof transaction !== 'object') return false
   if (!hasSecondSignature(transaction)) {
     return utils.verifyTransaction(transaction)
@@ -915,32 +962,29 @@ export function getTransactions(options = {}) {
   }
 
   return client.get('/api/transactions', query).then(async (response) => {
-    if (response && Array.isArray(response.transactions)) {
-      const verificationResults = await Promise.all(
-        response.transactions.map(async (tx) => ({
-          tx,
-          valid:
-            isTransactionParticipant(tx, accountAddress) && (await verifyTransactionSignature(tx))
-        }))
-      )
-      const verifiedTransactions = verificationResults
-        .filter((entry) => entry.valid)
-        .map((entry) => omitLocalTransactionFields(entry.tx))
+    const transactions = getResponseTransactions(response)
+    const verificationResults = await Promise.all(
+      transactions.map(async (tx) => ({
+        tx,
+        valid:
+          isTransactionParticipant(tx, accountAddress) && (await verifyTransactionSignature(tx))
+      }))
+    )
+    const verifiedTransactions = verificationResults
+      .filter((entry) => entry.valid)
+      .map((entry) => omitLocalTransactionFields(entry.tx))
 
-      const verifiedHeights = verifiedTransactions
-        .map((tx) => sanitizeBoundedHeight(tx?.height))
-        .filter((height) => height !== null)
+    const verifiedHeights = verifiedTransactions
+      .map((tx) => sanitizeBoundedHeight(tx?.height))
+      .filter((height) => height !== null)
 
-      return {
-        ...response,
-        transactions: verifiedTransactions,
-        fetchedCount: response.transactions.length,
-        minHeight: verifiedHeights.length > 0 ? Math.min(...verifiedHeights) : Infinity,
-        maxHeight: verifiedHeights.length > 0 ? Math.max(...verifiedHeights) : -1
-      }
+    return {
+      ...response,
+      transactions: verifiedTransactions,
+      fetchedCount: transactions.length,
+      minHeight: verifiedHeights.length > 0 ? Math.min(...verifiedHeights) : Infinity,
+      maxHeight: verifiedHeights.length > 0 ? Math.max(...verifiedHeights) : -1
     }
-
-    return response
   })
 }
 
@@ -970,19 +1014,27 @@ export function getTransaction(id) {
 }
 
 /**
- * Retrieves chat messages for the current account.
- * @param {number} from Fetch messages starting from the specified height
+ * Retrieves one page of chat messages for the current account.
+ * @param {number} from Fetch messages with a greater height
  * @param {number} offset Offset (defaults to 0)
  * @param {string} orderBy Can be: `asc` || `desc`
- * @param {{ corroborateWatermark?: boolean }} [options]
- * @returns {Promise<{count: number, transactions: Array, verifiedIds: string[]}>}
+ * @param {object} [options]
+ * @param {number} [options.limit] Page size, up to 100
+ * @param {(id: string) => boolean} [options.isProcessed] Tells which transactions have been
+ *   verified and decoded before. They are listed in `verifiedIds`, but not returned again.
+ * @returns {Promise<{
+ *   count: number,
+ *   transactions: Array,
+ *   nodeTimestamp: number,
+ *   fetchedCount: number,
+ *   verifiedIds: string[],
+ *   highestTransaction: {id: string, height: number} | null,
+ *   hasPostponed: boolean
+ * }>} `highestTransaction` has the height claimed by the node, see `confirmChatHeight()`.
+ *   `hasPostponed` means that a public key needed to verify or decode a transaction of the page
+ *   could not be fetched. The transaction is left out, and the page has to be requested again.
  */
-export function getChats(
-  from = 0,
-  offset = 0,
-  orderBy = 'desc',
-  { corroborateWatermark = true } = {}
-) {
+export function getChats(from = 0, offset = 0, orderBy = 'desc', { limit, isProcessed } = {}) {
   const accountAddress = myAddress
   const params = {
     inId: accountAddress,
@@ -998,44 +1050,71 @@ export function getChats(
     params.offset = offset
   }
 
-  return client.get('/api/chats/get', params).then((response) => {
-    const { count, transactions, nodeTimestamp } = response
-    const rawTransactions = Array.isArray(transactions) ? transactions : []
-    const fetchedCount = rawTransactions.length
-    const verifiedIds = []
+  if (limit) {
+    params.limit = limit
+  }
 
-    let highestCandidateHeight = 0
-    let highestCandidateTx = null
-    const recordVerifiedHeight = (tx) => {
-      const height = sanitizeBoundedHeight(tx?.height)
-      if (height !== null && height > highestCandidateHeight) {
-        highestCandidateHeight = height
-        highestCandidateTx = tx
+  return client.get('/api/chats/get', params).then((response) => {
+    const rawTransactions = getResponseTransactions(response)
+    const { count, nodeTimestamp } = response
+    const fetchedCount = rawTransactions.length
+    // Signatures are checked in parallel, so the IDs are stored by the position in the list
+    const acceptedIds = new Array(fetchedCount)
+    let hasPostponed = false
+
+    let highestTransaction = null
+    const acceptTransaction = (tx, index) => {
+      if (tx?.id === undefined || tx?.id === null) return
+
+      const id = String(tx.id)
+      acceptedIds[index] = id
+
+      // The highest transaction is taken only from the verified ones that belong to this account,
+      // including hidden AIP-6 signal messages, so that polling never stalls on them
+      const height = sanitizeBoundedHeight(tx.height)
+      if (height !== null && height > (highestTransaction?.height ?? 0)) {
+        highestTransaction = { id, height }
       }
     }
 
-    const promises = rawTransactions.map(async (receivedTransaction) => {
+    const postponeTransaction = (tx, index) => {
+      hasPostponed = true
+      acceptedIds[index] = undefined
+      logger.log('adamant-api', 'warn', 'Postponed a transaction: public key is unavailable', {
+        id: tx?.id
+      })
+    }
+
+    const promises = rawTransactions.map(async (receivedTransaction, index) => {
       if (!ALLOWED_CHAT_TX_TYPES.has(Number(receivedTransaction?.type))) {
         return null
       }
 
-      if (
-        !isTransactionParticipant(receivedTransaction, accountAddress) ||
-        !(await verifyTransactionSignature(receivedTransaction))
-      ) {
+      if (isProcessed?.(String(receivedTransaction.id))) {
+        acceptTransaction(receivedTransaction, index)
+        return null
+      }
+
+      let isValid
+      try {
+        isValid =
+          isTransactionParticipant(receivedTransaction, accountAddress) &&
+          (await checkTransactionSignature(receivedTransaction))
+      } catch (error) {
+        if (!(error instanceof SecondPublicKeyUnavailableError)) throw error
+
+        postponeTransaction(receivedTransaction, index)
+        return null
+      }
+
+      if (!isValid) {
         logger.error('adamant-api', 'Dropped transaction with invalid signature or participant', {
           id: receivedTransaction?.id
         })
         return null
       }
 
-      if (receivedTransaction?.id !== undefined && receivedTransaction?.id !== null) {
-        verifiedIds.push(String(receivedTransaction.id))
-      }
-
-      // Advance the height watermark only for cryptographically verified transactions belonging
-      // to this account (including hidden AIP-6 signal messages so polling never stalls on them).
-      recordVerifiedHeight(receivedTransaction)
+      acceptTransaction(receivedTransaction, index)
 
       if (!isChatTransactionVisible(receivedTransaction)) {
         return null
@@ -1074,6 +1153,11 @@ export function getChats(
           return null
         })
         .catch((err) => {
+          if (isAllNodesOfflineError(err)) {
+            postponeTransaction(transaction, index)
+            return null
+          }
+
           logger.log('index.js', 'warn', 'Failed to parse chat message', {
             id: transaction?.id,
             err: err?.name || 'Error'
@@ -1082,27 +1166,15 @@ export function getChats(
         })
     })
 
-    return Promise.all(promises).then(async (decoded) => {
-      let lastProcessedHeight = 0
-      if (corroborateWatermark && highestCandidateTx && highestCandidateHeight > 0) {
-        // Height is not covered by the ADM signature, so do not advance the skip cursor from
-        // a single node's claim. Corroborate the watermark transaction's inclusion height with
-        // independent peer nodes whenever the candidate would move past `from`.
-        lastProcessedHeight =
-          from > 0 && highestCandidateHeight <= from
-            ? highestCandidateHeight
-            : await corroborateTransactionHeight(highestCandidateTx)
-      }
-
-      return {
-        count,
-        transactions: decoded.filter((v) => v),
-        nodeTimestamp,
-        fetchedCount,
-        lastProcessedHeight,
-        verifiedIds
-      }
-    })
+    return Promise.all(promises).then((decoded) => ({
+      count,
+      transactions: decoded.filter((v) => v),
+      nodeTimestamp,
+      fetchedCount,
+      verifiedIds: acceptedIds.filter((id) => id !== undefined),
+      highestTransaction,
+      hasPostponed
+    }))
   })
 }
 

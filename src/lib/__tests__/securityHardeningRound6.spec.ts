@@ -304,11 +304,15 @@ describe('PR #1064 Round 6 security and reliability regressions', () => {
         ...makeSignedSend(alice, bob, 100_000_000, 9_999, 1),
         signature: '00'.repeat(64)
       }
+      const middlePayments = Array.from({ length: 22 }, (_, i) =>
+        makeSignedSend(alice, bob, 100_000_000, 9_998 - i, 490)
+      )
+      const oldest = makeSignedSend(alice, bob, 100_000_000, 9_900, 450)
+      const serverList = [validNewest, validOlder, maliciousFake, ...middlePayments, oldest]
 
-      admMocks.get.mockResolvedValueOnce({
-        success: true,
-        transactions: [validNewest, validOlder, maliciousFake]
-      })
+      admMocks.get.mockImplementation((_url: string, { offset = 0, limit = 25 }: any) =>
+        Promise.resolve({ success: true, transactions: serverList.slice(offset, offset + limit) })
+      )
 
       const state: any = { ...admInitialState(), address: bob.address }
       const context = {
@@ -322,29 +326,27 @@ describe('PR #1064 Round 6 security and reliability regressions', () => {
       expect(state.bottomReached).toBe(false)
 
       // Next getOldTransactions must page by offset rather than trusting unsigned `toHeight`
-      admMocks.get.mockResolvedValueOnce({
-        success: true,
-        transactions: [makeSignedSend(alice, bob, 100_000_000, 9_900, 450)]
-      })
       await admActions.getOldTransactions(context)
 
       expect(admMocks.get.mock.calls[1][1]).not.toHaveProperty('and:toHeight')
-      expect(admMocks.get.mock.calls[1][1]).toMatchObject({ offset: 3 })
+      expect(admMocks.get.mock.calls[1][1].offset).toBeGreaterThan(0)
+      expect(state.transactions[oldest.id]).toBeDefined()
       expect(state.minHeight).toBe(450)
-      expect(state.oldOffset).toBe(4)
-      expect(state.bottomReached).toBe(false)
+      expect(state.oldOffset).toBe(26)
     })
 
     it('paginates older ADM history by offset when an entire page fails verification without collapsing minHeight', async () => {
       admApi.unlock(bob.passphrase)
-      const maliciousPage = [
-        { ...makeSignedSend(alice, bob, 100_000_000, 9_900, 1), signature: '00'.repeat(64) }
-      ]
+      const maliciousPage = Array.from({ length: 25 }, (_, i) => ({
+        ...makeSignedSend(alice, bob, 100_000_000, 9_900 - i, 1),
+        signature: '00'.repeat(64)
+      }))
       const realOlder = makeSignedSend(alice, bob, 100_000_000, 9_800, 400)
+      const serverList = [...maliciousPage, realOlder]
 
-      admMocks.get
-        .mockResolvedValueOnce({ success: true, transactions: maliciousPage })
-        .mockResolvedValueOnce({ success: true, transactions: [realOlder] })
+      admMocks.get.mockImplementation((_url: string, { offset = 0, limit = 25 }: any) =>
+        Promise.resolve({ success: true, transactions: serverList.slice(offset, offset + limit) })
+      )
 
       const state: any = { ...admInitialState(), address: bob.address }
       const context = {
@@ -354,13 +356,13 @@ describe('PR #1064 Round 6 security and reliability regressions', () => {
 
       await admActions.getOldTransactions(context)
       expect(state.minHeight).toBe(Infinity)
-      expect(state.oldOffset).toBe(1)
+      expect(state.oldOffset).toBe(25)
       expect(state.bottomReached).toBe(false)
 
       await admActions.getOldTransactions(context)
-      expect(admMocks.get.mock.calls[1][1]).toMatchObject({ offset: 1 })
+      expect(state.transactions[realOlder.id]).toBeDefined()
       expect(state.minHeight).toBe(400)
-      expect(state.oldOffset).toBe(2)
+      expect(state.oldOffset).toBe(26)
     })
 
     it('requests intervening ADM transfers on refresh even if a node inflated height to syncedHeight + 1000', async () => {
@@ -389,7 +391,7 @@ describe('PR #1064 Round 6 security and reliability regressions', () => {
       expect(state.transactions[interveningTx.id]).toBeDefined()
     })
 
-    it('refuses to advance chat lastProcessedHeight from a single node inflated height without corroboration', async () => {
+    it('refuses to advance the chat polling height from a single node inflated height without corroboration', async () => {
       admApi.unlock(bob.passphrase)
       admMocks.getSyncedHeight.mockReturnValue(10_000)
 

@@ -16,6 +16,8 @@ vi.mock('@/lib/nodes/ipfs/index', () => ({ ipfs: {} }))
 vi.mock('@/lib/adamant-api', () => ({
   adm: {},
   getPublicKey: vi.fn(),
+  getChats: vi.fn(),
+  confirmChatHeight: vi.fn(),
   getChatRooms: vi.fn(),
   getChatRoomMessages: vi.fn(),
   signChatMessageTransaction: vi.fn()
@@ -41,15 +43,7 @@ const rewireDependency = (name, value) => {
     return
   }
 
-  if (
-    [
-      'getChats',
-      'createMessage',
-      'createAttachment',
-      'queueMessage',
-      'queueSignedMessage'
-    ].includes(name)
-  ) {
+  if (['createMessage', 'createAttachment', 'queueMessage', 'queueSignedMessage'].includes(name)) {
     vi.spyOn(chatHelpers, name).mockImplementation(value)
     return
   }
@@ -1875,13 +1869,16 @@ describe('Store: chat.js', () => {
       })
 
       it('marks polling results as new after an empty initial chat list was paged to the end', async () => {
-        chatModule.__Rewire__('getChats', () =>
-          Promise.resolve({
-            messages: [],
-            lastMessageHeight: 0,
-            nodeTimestamp: 1
-          })
-        )
+        chatModule.__Rewire__('admApi', {
+          getChats: () =>
+            Promise.resolve({
+              transactions: [{ id: 'first-message' }],
+              fetchedCount: 1,
+              highestTransaction: { id: '1', height: 0 },
+              nodeTimestamp: 1
+            }),
+          confirmChatHeight: () => Promise.resolve(0)
+        })
 
         const state = {
           isFulfilled: true,
@@ -1899,17 +1896,20 @@ describe('Store: chat.js', () => {
           undefined
         )
         expect(commit.args).toEqual([['setChatsActualUntil', expect.any(Number)]])
-        expect(dispatch.args).toEqual([['pushNewMessages', []]])
+        expect(dispatch.args).toEqual([['pushNewMessages', [{ id: 'first-message' }]]])
       })
 
       it('does not mark recovered history unread when the initial page was filtered', async () => {
-        chatModule.__Rewire__('getChats', () =>
-          Promise.resolve({
-            messages: [{ id: 'historical-message' }],
-            lastMessageHeight: 100,
-            nodeTimestamp: 1
-          })
-        )
+        chatModule.__Rewire__('admApi', {
+          getChats: () =>
+            Promise.resolve({
+              transactions: [{ id: 'historical-message' }],
+              fetchedCount: 1,
+              highestTransaction: { id: '1', height: 100 },
+              nodeTimestamp: 1
+            }),
+          confirmChatHeight: () => Promise.resolve(100)
+        })
 
         const state = {
           isFulfilled: true,
@@ -1932,14 +1932,17 @@ describe('Store: chat.js', () => {
         ])
       })
 
-      it('should dispatch `pushMessages` & commit `setHeight`', async () => {
-        chatModule.__Rewire__('getChats', () =>
-          Promise.resolve({
-            messages: [],
-            lastMessageHeight: 100,
-            nodeTimestamp: 1
-          })
-        )
+      it('should dispatch `pushNewMessages` & commit `setHeight`', async () => {
+        chatModule.__Rewire__('admApi', {
+          getChats: () =>
+            Promise.resolve({
+              transactions: [{ id: 'new-message' }],
+              fetchedCount: 1,
+              highestTransaction: { id: '1', height: 101 },
+              nodeTimestamp: 1
+            }),
+          confirmChatHeight: () => Promise.resolve(101)
+        })
 
         const state = {
           isFulfilled: true,
@@ -1956,9 +1959,9 @@ describe('Store: chat.js', () => {
         )
         expect(commit.args).toEqual([
           ['setChatsActualUntil', expect.any(Number)],
-          ['setHeight', 100]
+          ['setHeight', 101]
         ])
-        expect(dispatch.args).toEqual([['pushNewMessages', []]])
+        expect(dispatch.args).toEqual([['pushNewMessages', [{ id: 'new-message' }]]])
       })
     })
 

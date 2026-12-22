@@ -156,15 +156,18 @@ export function getChats(
   from?: number,
   offset?: number,
   orderBy?: 'asc' | 'desc',
-  options?: { corroborateWatermark?: boolean }
+  options?: { limit?: number; isProcessed?: (id: string) => boolean }
 ): Promise<{
   count: number
   transactions: Array<DecodedChatMessageTransaction>
   nodeTimestamp: number
   fetchedCount: number
-  lastProcessedHeight: number
   verifiedIds: string[]
+  highestTransaction: { id: string; height: number } | null
+  hasPostponed: boolean
 }>
+
+export function confirmChatHeight(transaction: { id: string; height: number }): Promise<number>
 
 export type DecodedChatMessageTransaction = ChatMessageTransaction & {
   message: string | object

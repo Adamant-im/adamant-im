@@ -20,15 +20,14 @@ describe('ADM history pagination', () => {
   })
 
   it('goes on to the next page when a whole page fails verification', async () => {
-    getTransactions
-      .mockResolvedValueOnce({
-        success: true,
-        transactions: [],
-        fetchedCount: 25,
-        minHeight: 500,
-        maxHeight: 900
-      })
-      .mockResolvedValueOnce({ success: true, transactions: [], fetchedCount: 0 })
+    // 25 rows, none of them can be verified, and one valid payment after them
+    getTransactions.mockImplementation(async ({ offset = 0 }) => ({
+      success: true,
+      transactions: offset > 0 ? [{ id: '1' }] : [],
+      fetchedCount: Math.min(26 - offset, 25),
+      minHeight: 500,
+      maxHeight: 900
+    }))
 
     await actions.getOldTransactions(context)
     expect(context.state.bottomReached).toBe(false)
@@ -36,7 +35,8 @@ describe('ADM history pagination', () => {
 
     await actions.getOldTransactions(context)
     expect(getTransactions.mock.calls[1][0]).not.toHaveProperty('toHeight')
-    expect(getTransactions.mock.calls[1][0].offset).toBe(25)
+    expect(context.state.transactions).toHaveProperty('1')
+    expect(context.state.oldOffset).toBe(26)
     expect(context.state.bottomReached).toBe(true)
   })
 })

@@ -371,11 +371,15 @@ describe('PR #1064 Round 7 security and reliability regressions', () => {
 
       const newest = makeSignedSend(alice, bob, 100_000_000, 20_002, 500)
       const deflatedVerified = makeSignedSend(alice, bob, 100_000_000, 20_001, 2)
-      const olderPayment = makeSignedSend(alice, bob, 100_000_000, 20_000, 450)
+      const middlePayments = Array.from({ length: 23 }, (_, i) =>
+        makeSignedSend(alice, bob, 100_000_000, 20_000 - i, 499 - i)
+      )
+      const olderPayment = makeSignedSend(alice, bob, 100_000_000, 19_000, 450)
+      const allPayments = [newest, deflatedVerified, ...middlePayments, olderPayment] // 26 total
 
-      admMocks.get
-        .mockResolvedValueOnce({ success: true, transactions: [newest, deflatedVerified] })
-        .mockResolvedValueOnce({ success: true, transactions: [olderPayment] })
+      admMocks.get.mockImplementation((_url: string, { offset = 0, limit = 25 }: any) =>
+        Promise.resolve({ success: true, transactions: allPayments.slice(offset, offset + limit) })
+      )
 
       const state: any = { ...admInitialState(), address: bob.address }
       const context = {
@@ -384,12 +388,13 @@ describe('PR #1064 Round 7 security and reliability regressions', () => {
       }
 
       await admActions.getNewTransactions(context)
+      expect(state.transactions[olderPayment.id]).toBeUndefined()
       await admActions.getOldTransactions(context)
 
       expect(admMocks.get.mock.calls[1][1]).not.toHaveProperty('and:toHeight')
-      expect(admMocks.get.mock.calls[1][1]).toMatchObject({ offset: 2 })
+      expect(admMocks.get.mock.calls[1][1].offset).toBeGreaterThan(0)
       expect(state.transactions[olderPayment.id]).toBeDefined()
-      expect(state.bottomReached).toBe(false)
+      expect(Object.keys(state.transactions)).toHaveLength(26)
     })
 
     it('fetches both payments in the same block when they straddle a 25-row page boundary (#7)', async () => {
@@ -448,12 +453,12 @@ describe('PR #1064 Round 7 security and reliability regressions', () => {
       await admActions.getNewTransactions(context)
       expect(Object.keys(state.transactions)).toHaveLength(1)
 
-      // 2. 30 newer payments arrive; offset 25 times out on first refresh
+      // 2. 30 newer payments arrive; the second page times out on first refresh
       let failedOnce = false
       admMocks.get.mockImplementation((_url: string, query: any) => {
         const offset = query.offset || 0
         const limit = query.limit || 25
-        if (offset === 25 && !failedOnce) {
+        if (offset > 0 && !failedOnce) {
           failedOnce = true
           return Promise.reject(new Error('Request timed out'))
         }
@@ -529,7 +534,7 @@ describe('PR #1064 Round 7 security and reliability regressions', () => {
         const offset = params.offset || 0
         return Promise.resolve({
           count: serverChats.length,
-          transactions: serverChats.slice(offset, offset + 25),
+          transactions: serverChats.slice(offset, offset + (params.limit || 100)),
           nodeTimestamp: 10_500
         })
       })
@@ -556,7 +561,7 @@ describe('PR #1064 Round 7 security and reliability regressions', () => {
       expect(deliveredIds).toContain(baselineMsg.id)
     })
 
-    it('recurses the baseline poll when >25 signed messages exist while lastMessageHeight is 0 (#3)', async () => {
+    it('delivers more than 25 signed messages by the first poll while lastMessageHeight is 0 (#3)', async () => {
       admApi.unlock(bob.passphrase)
 
       const newest25 = Array.from({ length: 25 }, (_, i) =>
@@ -569,7 +574,7 @@ describe('PR #1064 Round 7 security and reliability regressions', () => {
         const offset = params.offset || 0
         return Promise.resolve({
           count: serverChats.length,
-          transactions: serverChats.slice(offset, offset + 25),
+          transactions: serverChats.slice(offset, offset + (params.limit || 100)),
           nodeTimestamp: 20_100
         })
       })

@@ -3,7 +3,6 @@ import validateAddress from '@/lib/validateAddress'
 import * as admApi from '@/lib/adamant-api'
 import {
   createChat,
-  getChats,
   queueMessage,
   createMessage,
   createTransaction,
@@ -39,6 +38,7 @@ import { getConnectionAwareTimeout } from '@/lib/network/connection'
 import { createSessionGuard, SessionChangedError } from '@/lib/accountSession'
 import { logger } from '@/utils/devTools/logger'
 import { isVirtualChat } from '@/lib/chat/meta/utils'
+import { ChatSync } from '@/lib/chat/chatSync'
 
 export let interval
 /**
@@ -49,12 +49,10 @@ export let interval
 let pollingSessionId = 0
 let loadChatsRetryTimer = null
 const activeUploadControllers = new Set()
-/** Tracks state instances that have completed at least one signed `/api/chats/get` poll */
-const signedPollBaselineStates = new WeakSet()
-/** Tracks verified transaction IDs from completed `/api/chats/get` polls for single-node catch-up */
-const syncedChatPollIds = new WeakMap()
-/** Tracks in-progress baseline offset when an account exceeds `MAX_GET_CHATS_PAGES` */
-const pendingBaselineOffsets = new WeakMap()
+/** Polling progress of the current session, kept out of the persisted state */
+const chatSyncs = new WeakMap()
+/** Retries in progress by message ID. A second retry would send and charge the message twice */
+const activeRetries = new Map()
 
 const SOCKET_ENABLED_TIMEOUT = 10000
 const SOCKET_DISABLED_TIMEOUT = 3000
@@ -784,10 +782,14 @@ const mutations = {
     state.noActiveNodesDialog = value
   },
 
-  addPendingMessage(state, { messageId, recipientId, timeout, type, files, cids, uploadedCids }) {
+  addPendingMessage(
+    state,
+    { messageId, recipientId, timeout, expiresAt, type, files, cids, uploadedCids }
+  ) {
     state.pendingMessages[messageId] = {
       recipientId,
       timeout,
+      expiresAt,
       type,
       files,
       cids,
@@ -802,6 +804,18 @@ const mutations = {
     }
   },
 
+  /**
+   * Replaces the timer that rejects a pending message. Without a timer the message stays pending
+   * until the current retry ends.
+   */
+  setPendingTimeout(state, { messageId, timeout = null }) {
+    const pendingMessage = state.pendingMessages[messageId]
+    if (pendingMessage) {
+      clearTimeout(pendingMessage.timeout)
+      pendingMessage.timeout = timeout
+    }
+  },
+
   updatePendingMessage(state, { messageId, cids, uploadedCids }) {
     if (state.pendingMessages[messageId]) {
       state.pendingMessages[messageId].cids = cids
@@ -813,9 +827,8 @@ const mutations = {
 
   reset(state) {
     pollingSessionId++
-    signedPollBaselineStates.delete(state)
-    syncedChatPollIds.delete(state)
-    pendingBaselineOffsets.delete(state)
+    chatSyncs.delete(state)
+    activeRetries.clear()
     clearTimeout(interval)
     interval = null
     clearTimeout(loadChatsRetryTimer)
@@ -888,6 +901,258 @@ function commitMessages({ commit, rootState, dispatch }, messages, { markAsUnrea
         ...(markAsUnread && { markAsUnread: true })
       })
     }
+  })
+}
+
+/**
+ * Starts the timer that rejects a pending message.
+ * @param {object} context Vuex action context
+ * @param {{messageId: string, recipientId: string}} message
+ * @param {number} delayMs
+ */
+function startPendingTimeout({ dispatch }, { messageId, recipientId }, delayMs) {
+  const session = createSessionGuard()
+
+  return {
+    expiresAt: Date.now() + delayMs,
+    timeout: setTimeout(() => {
+      if (!session.isActive()) return
+      dispatch('rejectPendingMessage', { messageId, recipientId })
+    }, delayMs)
+  }
+}
+
+/**
+ * Runs a retry of a pending message.
+ *
+ * Only one retry of a message runs at a time: a repeated call joins it. The message cannot expire
+ * while the retry is running, otherwise it would be shown as rejected and still be sent. If the
+ * retry leaves the message pending, the rest of its waiting time goes on.
+ * @param {object} context Vuex action context
+ * @param {{messageId: string, recipientId: string}} message
+ * @param {() => Promise<object>} retry
+ * @returns {Promise<object>}
+ */
+function runPendingRetry(context, { messageId, recipientId }, retry) {
+  if (activeRetries.has(messageId)) return activeRetries.get(messageId)
+
+  const { state, commit, dispatch } = context
+  const session = createSessionGuard()
+  const getPendingMessage = () => state?.pendingMessages?.[messageId]
+
+  if (getPendingMessage()) commit('setPendingTimeout', { messageId })
+
+  const activeRetry = retry().finally(() => {
+    if (activeRetries.get(messageId) === activeRetry) activeRetries.delete(messageId)
+
+    const pendingMessage = getPendingMessage()
+    if (!session.isActive() || !pendingMessage) return
+
+    const remainingMs = pendingMessage.expiresAt - Date.now()
+    if (remainingMs > 0) {
+      const { timeout } = startPendingTimeout(context, { messageId, recipientId }, remainingMs)
+      commit('setPendingTimeout', { messageId, timeout })
+    } else {
+      dispatch('rejectPendingMessage', { messageId, recipientId })
+    }
+  })
+  activeRetries.set(messageId, activeRetry)
+
+  return activeRetry
+}
+
+function retryMessage({ getters, commit, dispatch }, { recipientId, messageId }) {
+  const session = createSessionGuard()
+  const message = getters.partnerMessageById(recipientId, messageId)
+
+  // update message status from `rejected` to `sent`
+  // and then resendMessage
+  commit('updateMessage', {
+    id: messageId,
+    status: TS.PENDING,
+    partnerId: recipientId
+  })
+
+  if (message) {
+    const type = message.isReply
+      ? MessageType.RICH_CONTENT_MESSAGE
+      : MessageType.BASIC_ENCRYPTED_MESSAGE
+    const messageAsset = message.isReply
+      ? {
+          replyto_id: message.asset.replyto_id,
+          reply_message: message.message
+        }
+      : message.message
+
+    return queueMessage(messageAsset, recipientId, type)
+      .then((res) => {
+        session.assertActive()
+        if (!res.success) {
+          throw new Error(i18n.global.t('chats.message_rejected'))
+        }
+
+        dispatch('registerPendingMessage', {
+          transactionId: res.transactionId,
+          messageId,
+          recipientId
+        })
+
+        return res
+      })
+      .catch((error) => {
+        if (!session.isActive()) {
+          throw error
+        }
+        if (!isAllNodesOfflineError(error)) {
+          dispatch('rejectPendingMessage', {
+            messageId,
+            recipientId
+          })
+        }
+
+        throw error
+      })
+  }
+
+  return Promise.reject(new Error('Message not found in history'))
+}
+
+async function retryAttachment(
+  { state, getters, commit, dispatch },
+  { recipientId, messageId, files, cids, uploadedCids }
+) {
+  const session = createSessionGuard()
+  const message = getters.partnerMessageById(recipientId, messageId)
+  if (!message) {
+    return Promise.reject(new Error('Message not found in history'))
+  }
+
+  commit('updateMessage', {
+    id: messageId,
+    status: TS.PENDING,
+    partnerId: recipientId
+  })
+
+  const existingUploadedCids = uploadedCids ?? state?.pendingMessages?.[messageId]?.uploadedCids
+  let uploadData
+
+  try {
+    uploadData = await dispatch('uploadConsistently', {
+      files,
+      cids,
+      ...(existingUploadedCids ? { uploadedCids: existingUploadedCids } : {})
+    })
+    session.assertActive()
+
+    if (uploadData.error) {
+      throw uploadData.error
+    }
+  } catch (err) {
+    if (!session.isActive()) {
+      throw err
+    }
+    if (!isAllNodesOfflineError(err)) {
+      dispatch('rejectPendingMessage', {
+        messageId,
+        recipientId
+      })
+
+      throw err
+    }
+
+    // Preserve any partially uploaded CIDs for the next retry, keep status PENDING,
+    // and exit before queuing the ADM message while IPFS is still offline.
+    if (uploadData?.newCids) {
+      const partialAsset = message.isReply
+        ? {
+            replyto_id: message.asset.replyto_id,
+            reply_message: attachmentAsset(files, message.message, uploadData.newCids)
+          }
+        : attachmentAsset(files, message.message, uploadData.newCids)
+
+      commit('updateMessage', {
+        id: messageId,
+        asset: partialAsset,
+        partnerId: recipientId
+      })
+
+      commit('updatePendingMessage', {
+        cids: uploadData.newCids,
+        ...(uploadData.uploadedCids ? { uploadedCids: uploadData.uploadedCids } : {}),
+        messageId
+      })
+    }
+
+    throw err
+  }
+
+  session.assertActive()
+  const newAsset = message.isReply
+    ? {
+        replyto_id: message.asset.replyto_id,
+        reply_message: attachmentAsset(files, message.message, uploadData.newCids)
+      }
+    : attachmentAsset(files, message.message, uploadData.newCids)
+
+  commit('updateMessage', {
+    id: messageId,
+    asset: newAsset,
+    partnerId: recipientId
+  })
+
+  commit('updatePendingMessage', {
+    cids: uploadData.newCids,
+    ...(uploadData.uploadedCids ? { uploadedCids: uploadData.uploadedCids } : {}),
+    messageId
+  })
+
+  return queueMessage(newAsset, recipientId, MessageType.RICH_CONTENT_MESSAGE)
+    .then((res) => {
+      session.assertActive()
+      if (!res.success) {
+        throw new Error(i18n.global.t('chats.message_rejected'))
+      }
+      dispatch('registerPendingMessage', {
+        transactionId: res.transactionId,
+        messageId,
+        recipientId
+      })
+      return res
+    })
+    .catch((err) => {
+      if (!session.isActive()) {
+        throw err
+      }
+      if (!isAllNodesOfflineError(err)) {
+        dispatch('rejectPendingMessage', {
+          messageId,
+          recipientId
+        })
+      }
+
+      throw err
+    })
+}
+
+/**
+ * Removes unsigned previews of the chats that have received signed messages.
+ * @param {object} context Vuex action context
+ * @param {Message[]} messages Verified ADM transactions
+ */
+function pruneReplacedPreviews({ state, rootState, commit }, messages) {
+  const hasUnverifiedPreviews = Object.values(state.chats || {}).some((chat) =>
+    chat?.messages?.some((message) => message?.isSignatureVerified === false)
+  )
+  if (!hasUnverifiedPreviews || messages.length === 0) return
+
+  const accountAddress = rootState?.address
+  commit('pruneUnverifiedPreviews', {
+    partnerIds: messages
+      .map(({ senderId, recipientId }) =>
+        accountAddress && isStringEqualCI(senderId, accountAddress) ? recipientId : senderId
+      )
+      .filter(Boolean),
+    messageIds: messages.map(({ id }) => String(id ?? '')).filter(Boolean)
   })
 }
 
@@ -1061,124 +1326,45 @@ const actions = {
    * This is a temporary solution until the sockets are implemented.
    * @returns {Promise}
    */
-  getNewMessages({ getters, state, rootState, commit, dispatch }) {
+  async getNewMessages({ getters, state, rootState, commit, dispatch }) {
     if (!state.isFulfilled) {
-      return Promise.reject(new Error('Chat is not fulfilled'))
+      throw new Error('Chat is not fulfilled')
     }
 
     const session = createSessionGuard()
-    const isBaselineOrSingleNode = !(state.lastMessageHeight > 0)
-    const knownSyncedIds = syncedChatPollIds.get(state)
-    const baselineStartOffset = isBaselineOrSingleNode ? pendingBaselineOffsets.get(state) || 0 : 0
+    if (!chatSyncs.has(state)) {
+      chatSyncs.set(state, new ChatSync(state.chats))
+    }
+    const sync = chatSyncs.get(state)
+    const fromHeight = state.lastMessageHeight > 0 ? state.lastMessageHeight : 0
 
-    const pollPromise = isBaselineOrSingleNode
-      ? getChats(0, baselineStartOffset, true, 'desc', {
-          stopAtIds: baselineStartOffset === 0 ? knownSyncedIds : undefined,
-          includeSyncMeta: true
+    const { isComplete, nodeTimestamp, highestTransaction } = await sync.poll({
+      fromHeight,
+      isActive: session.isActive,
+      onMessages: (messages) => {
+        // Pages come newest first, chats and previews are kept in the chronological order
+        const { newMessages, history } = sync.splitNewMessages([...messages].reverse(), {
+          fromHeight,
+          wasChatListEmpty: state.isInitialChatListEmpty
         })
-      : getChats(state.lastMessageHeight)
 
-    return pollPromise.then((result) => {
-      if (!session.isActive()) return
+        if (history.length > 0) dispatch('pushMessages', history)
+        if (newMessages.length > 0) dispatch('pushNewMessages', newMessages)
 
-      const {
-        messages,
-        lastMessageHeight,
-        nodeTimestamp,
-        fetchedCount = 0,
-        isComplete,
-        verifiedIds
-      } = result
-      const chatsActualInterval = getters.chatsActualityTimeout
-      const isWalkComplete = isComplete !== false
-
-      // Descending polls return newest records first; sort chronologically ascending before
-      // pushing so chat arrays and previews stay aligned with the conversation order.
-      const orderedMessages =
-        isBaselineOrSingleNode && Array.isArray(messages) && messages.length > 1
-          ? [...messages].sort(
-              (left, right) =>
-                (Number(left?.timestamp) || 0) - (Number(right?.timestamp) || 0) ||
-                (Number(left?.height) || 0) - (Number(right?.height) || 0)
-            )
-          : messages
-
-      // `offset` is not a baseline: paging an empty chat list moves it to -1 before the first
-      // transfer of a new account arrives
-      const hasReliableUnreadBaseline =
-        state.lastMessageHeight > 0 ||
-        state.isInitialChatListEmpty ||
-        signedPollBaselineStates.has(state)
-      dispatch(hasReliableUnreadBaseline ? 'pushNewMessages' : 'pushMessages', orderedMessages)
-
-      if (isBaselineOrSingleNode) {
-        let syncedIds = syncedChatPollIds.get(state)
-        if (!syncedIds) {
-          syncedIds = new Set()
-          syncedChatPollIds.set(state, syncedIds)
-        }
-
-        const idsToRecord = Array.isArray(verifiedIds)
-          ? verifiedIds
-          : Array.isArray(messages)
-            ? messages
-                .map((msg) => (msg?.id !== undefined && msg?.id !== null ? String(msg.id) : ''))
-                .filter(Boolean)
-            : []
-
-        if (isWalkComplete) {
-          idsToRecord.forEach((id) => syncedIds.add(String(id)))
-          pendingBaselineOffsets.delete(state)
-          signedPollBaselineStates.add(state)
-        } else if (fetchedCount > 0) {
-          pendingBaselineOffsets.set(state, baselineStartOffset + fetchedCount)
-        }
-      } else {
-        signedPollBaselineStates.add(state)
-      }
-
-      const hasUnverifiedPreviews = Object.values(state.chats || {}).some((chat) =>
-        chat?.messages?.some((msg) => msg?.isSignatureVerified === false)
-      )
-      if (hasUnverifiedPreviews) {
-        const accountAddress = rootState?.address
-        const partnerIds = Array.isArray(messages)
-          ? messages
-              .map((msg) =>
-                accountAddress && isStringEqualCI(msg.senderId, accountAddress)
-                  ? msg.recipientId
-                  : msg.senderId
-              )
-              .filter(Boolean)
-          : []
-        const messageIds = Array.isArray(messages)
-          ? messages
-              .map((msg) => (msg?.id !== undefined && msg?.id !== null ? String(msg.id) : ''))
-              .filter(Boolean)
-          : []
-
-        if (partnerIds.length > 0 || messageIds.length > 0) {
-          commit('pruneUnverifiedPreviews', {
-            partnerIds,
-            messageIds
-          })
-        }
-      }
-
-      const validUntil =
-        adamant.toTimestamp(nodeTimestamp) + chatsActualInterval + CHAT_ACTUALITY_BUFFER_MS
-
-      commit('setChatsActualUntil', validUntil)
-
-      // Never advance the persisted height watermark from a truncated baseline walk.
-      const canAdvanceHeight =
-        (!isBaselineOrSingleNode || (isWalkComplete && baselineStartOffset === 0)) &&
-        lastMessageHeight > 0 &&
-        lastMessageHeight >= state.lastMessageHeight
-      if (canAdvanceHeight) {
-        commit('setHeight', lastMessageHeight)
+        pruneReplacedPreviews({ state, rootState, commit }, messages)
       }
     })
+    if (!session.isActive() || !isComplete) return
+
+    const validUntil =
+      adamant.toTimestamp(nodeTimestamp) + getters.chatsActualityTimeout + CHAT_ACTUALITY_BUFFER_MS
+    commit('setChatsActualUntil', validUntil)
+
+    // The messages are already delivered, so waiting for the other nodes delays only the next poll
+    const height = await sync.confirmHeight(highestTransaction, fromHeight)
+    if (session.isActive() && height > state.lastMessageHeight) {
+      commit('setHeight', height)
+    }
   },
 
   /**
@@ -1299,20 +1485,18 @@ const actions = {
         // and try to resend it after the connection is restored
 
         // timeout for self deleting out of pending messages
-        const timeout = setTimeout(() => {
-          if (!session.isActive()) return
-          dispatch('rejectPendingMessage', {
-            messageId: id,
-            recipientId
-          })
-        }, Number(CryptosInfo.ADM.timeout.message))
+        const pendingTimeout = startPendingTimeout(
+          { dispatch },
+          { messageId: id, recipientId },
+          Number(CryptosInfo.ADM.timeout.message)
+        )
 
         // put the message into pending messages object
         commit('addPendingMessage', {
           messageId: id,
           type: MessageType.BASIC_ENCRYPTED_MESSAGE,
           recipientId,
-          timeout
+          ...pendingTimeout
         })
 
         commit('updateMessage', {
@@ -1433,13 +1617,11 @@ const actions = {
 
       // Never queue/send the ADM message while IPFS upload is incomplete: keep the attachment
       // pending for retry once IPFS recovers so the sender is not charged for missing files.
-      const timeout = setTimeout(() => {
-        if (!session.isActive()) return
-        dispatch('rejectPendingMessage', {
-          messageId: messageObject.id,
-          recipientId
-        })
-      }, Number(CryptosInfo.ADM.timeout.attachment))
+      const pendingTimeout = startPendingTimeout(
+        { dispatch },
+        { messageId: messageObject.id, recipientId },
+        Number(CryptosInfo.ADM.timeout.attachment)
+      )
 
       commit('addPendingMessage', {
         messageId: messageObject.id,
@@ -1447,7 +1629,7 @@ const actions = {
         cids: uploadData.newCids,
         ...(uploadData.uploadedCids ? { uploadedCids: uploadData.uploadedCids } : {}),
         recipientId,
-        timeout,
+        ...pendingTimeout,
         files
       })
 
@@ -1509,13 +1691,11 @@ const actions = {
           // and try to resend it after the connection is restored
 
           // timeout for self deleting out of pending messages
-          const timeout = setTimeout(() => {
-            if (!session.isActive()) return
-            dispatch('rejectPendingMessage', {
-              messageId: messageObject.id,
-              recipientId
-            })
-          }, Number(CryptosInfo.ADM.timeout.attachment))
+          const pendingTimeout = startPendingTimeout(
+            { dispatch },
+            { messageId: messageObject.id, recipientId },
+            Number(CryptosInfo.ADM.timeout.attachment)
+          )
 
           // put the message into pending messages object
           commit('addPendingMessage', {
@@ -1524,7 +1704,7 @@ const actions = {
             cids: uploadData.newCids,
             ...(uploadData.uploadedCids ? { uploadedCids: uploadData.uploadedCids } : {}),
             recipientId,
-            timeout,
+            ...pendingTimeout,
             files
           })
 
@@ -1545,60 +1725,10 @@ const actions = {
    * @param {number} id Message Id
    * @returns {Promise}
    */
-  resendMessage({ getters, commit, dispatch }, { recipientId, messageId }) {
-    const session = createSessionGuard()
-    const message = getters.partnerMessageById(recipientId, messageId)
-
-    // update message status from `rejected` to `sent`
-    // and then resendMessage
-    commit('updateMessage', {
-      id: messageId,
-      status: TS.PENDING,
-      partnerId: recipientId
-    })
-
-    if (message) {
-      const type = message.isReply
-        ? MessageType.RICH_CONTENT_MESSAGE
-        : MessageType.BASIC_ENCRYPTED_MESSAGE
-      const messageAsset = message.isReply
-        ? {
-            replyto_id: message.asset.replyto_id,
-            reply_message: message.message
-          }
-        : message.message
-
-      return queueMessage(messageAsset, recipientId, type)
-        .then((res) => {
-          session.assertActive()
-          if (!res.success) {
-            throw new Error(i18n.global.t('chats.message_rejected'))
-          }
-
-          dispatch('registerPendingMessage', {
-            transactionId: res.transactionId,
-            messageId,
-            recipientId
-          })
-
-          return res
-        })
-        .catch((error) => {
-          if (!session.isActive()) {
-            throw error
-          }
-          if (!isAllNodesOfflineError(error)) {
-            dispatch('rejectPendingMessage', {
-              messageId,
-              recipientId
-            })
-          }
-
-          throw error
-        })
-    }
-
-    return Promise.reject(new Error('Message not found in history'))
+  resendMessage(context, { recipientId, messageId }) {
+    return runPendingRetry(context, { messageId, recipientId }, () =>
+      retryMessage(context, { recipientId, messageId })
+    )
   },
 
   /**
@@ -1609,121 +1739,8 @@ const actions = {
    * @param {cids} cids (in case some files were successfully uploaded and their cids changed)
    * @returns {Promise}
    */
-  async resendAttachment(
-    { state, getters, commit, dispatch },
-    { recipientId, messageId, files, cids, uploadedCids }
-  ) {
-    const session = createSessionGuard()
-    const message = getters.partnerMessageById(recipientId, messageId)
-    if (!message) {
-      return Promise.reject(new Error('Message not found in history'))
-    }
-
-    commit('updateMessage', {
-      id: messageId,
-      status: TS.PENDING,
-      partnerId: recipientId
-    })
-
-    const existingUploadedCids = uploadedCids ?? state?.pendingMessages?.[messageId]?.uploadedCids
-    let uploadData
-
-    try {
-      uploadData = await dispatch('uploadConsistently', {
-        files,
-        cids,
-        ...(existingUploadedCids ? { uploadedCids: existingUploadedCids } : {})
-      })
-      session.assertActive()
-
-      if (uploadData.error) {
-        throw uploadData.error
-      }
-    } catch (err) {
-      if (!session.isActive()) {
-        throw err
-      }
-      if (!isAllNodesOfflineError(err)) {
-        dispatch('rejectPendingMessage', {
-          messageId,
-          recipientId
-        })
-
-        throw err
-      }
-
-      // Preserve any partially uploaded CIDs for the next retry, keep status PENDING,
-      // and exit before queuing the ADM message while IPFS is still offline.
-      if (uploadData?.newCids) {
-        const partialAsset = message.isReply
-          ? {
-              replyto_id: message.asset.replyto_id,
-              reply_message: attachmentAsset(files, message.message, uploadData.newCids)
-            }
-          : attachmentAsset(files, message.message, uploadData.newCids)
-
-        commit('updateMessage', {
-          id: messageId,
-          asset: partialAsset,
-          partnerId: recipientId
-        })
-
-        commit('updatePendingMessage', {
-          cids: uploadData.newCids,
-          ...(uploadData.uploadedCids ? { uploadedCids: uploadData.uploadedCids } : {}),
-          messageId
-        })
-      }
-
-      throw err
-    }
-
-    session.assertActive()
-    const newAsset = message.isReply
-      ? {
-          replyto_id: message.asset.replyto_id,
-          reply_message: attachmentAsset(files, message.message, uploadData.newCids)
-        }
-      : attachmentAsset(files, message.message, uploadData.newCids)
-
-    commit('updateMessage', {
-      id: messageId,
-      asset: newAsset,
-      partnerId: recipientId
-    })
-
-    commit('updatePendingMessage', {
-      cids: uploadData.newCids,
-      ...(uploadData.uploadedCids ? { uploadedCids: uploadData.uploadedCids } : {}),
-      messageId
-    })
-
-    return queueMessage(newAsset, recipientId, MessageType.RICH_CONTENT_MESSAGE)
-      .then((res) => {
-        session.assertActive()
-        if (!res.success) {
-          throw new Error(i18n.global.t('chats.message_rejected'))
-        }
-        dispatch('registerPendingMessage', {
-          transactionId: res.transactionId,
-          messageId,
-          recipientId
-        })
-        return res
-      })
-      .catch((err) => {
-        if (!session.isActive()) {
-          throw err
-        }
-        if (!isAllNodesOfflineError(err)) {
-          dispatch('rejectPendingMessage', {
-            messageId,
-            recipientId
-          })
-        }
-
-        throw err
-      })
+  resendAttachment(context, payload) {
+    return runPendingRetry(context, payload, () => retryAttachment(context, payload))
   },
 
   async uploadConsistently({ commit, rootGetters }, { files, cids, uploadedCids }) {

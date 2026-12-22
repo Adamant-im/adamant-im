@@ -124,7 +124,7 @@ describe('getChats key binding', () => {
 
     expect(result.transactions).toEqual([])
     expect(result.fetchedCount).toBe(1)
-    expect(result.lastProcessedHeight).toBe(42)
+    expect(result.highestTransaction?.height).toBe(42)
     expect(state.publicKeys[PARTNER_ADDRESS]).toBeUndefined()
     expect(requests).toHaveLength(1)
   })

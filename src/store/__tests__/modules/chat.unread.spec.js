@@ -10,6 +10,8 @@ vi.mock('@/lib/nodes/ipfs/index', () => ({ ipfs: {} }))
 vi.mock('@/lib/adamant-api', () => ({
   adm: {},
   getPublicKey: vi.fn(),
+  getChats: vi.fn(),
+  confirmChatHeight: vi.fn(),
   getChatRooms: vi.fn(),
   getChatRoomMessages: vi.fn(),
   signChatMessageTransaction: vi.fn()
@@ -17,7 +19,6 @@ vi.mock('@/lib/adamant-api', () => ({
 
 import chatModule from '@/store/modules/chat'
 import * as admApi from '@/lib/adamant-api'
-import * as chatHelpers from '@/lib/chat/helpers'
 
 const ACCOUNT = 'U123456'
 const BOUNTY = 'U15423595369615486571'
@@ -46,11 +47,15 @@ const mockChatRooms = (result) => {
 }
 
 const mockPolling = (messages) => {
-  vi.spyOn(chatHelpers, 'getChats').mockResolvedValue({
-    messages,
-    lastMessageHeight: 1000,
+  vi.mocked(admApi.getChats).mockResolvedValue({
+    transactions: messages,
+    fetchedCount: messages.length,
+    verifiedIds: messages.map(({ id }) => id),
+    highestTransaction: { id: messages[0].id, height: 1000 },
+    hasPostponed: false,
     nodeTimestamp: 1
   })
+  vi.mocked(admApi.confirmChatHeight).mockResolvedValue(1000)
 }
 
 describe('Store: chat unread state for a new account', () => {
