@@ -29,10 +29,11 @@ jobs:
       - name: Verify generated wallet data 🔍
         run: npm run wallets:data:check
 
+      # Without the flag, electron-builder tries to publish a release in CI and fails without a token
       - name: Build Electron App (Linux) 🛠️
         run: |
           npm run schema:generate
-          npm run electron:build
+          npm run electron:build -- --publish never
 
       - name: Generate SHA-256 checksums 🔐
         run: |

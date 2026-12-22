@@ -226,6 +226,30 @@ describe('Security hardening: Electron, Android, CSP, Tor, API & CI/CD contracts
     }
   })
 
+  it('never lets electron-builder publish from CI, as these workflows have no token for it', () => {
+    const workflowDir = path.join(projectRoot, '.github/workflows')
+    const commands = readdirSync(workflowDir)
+      .filter((file) => file.endsWith('.yml'))
+      .flatMap((file) =>
+        readRepoFile(`.github/workflows/${file}`)
+          .split('\n')
+          .filter((line) => !/^\s*#/.test(line))
+          .filter((line) => /\belectron-builder\b|electron:build(?!:prepare)/.test(line))
+          .map((line) => [file, line.trim()])
+      )
+
+    expect(commands.map(([file]) => file).sort()).toEqual([
+      'electron-linux.yml',
+      'electron-mac.yml',
+      'electron-windows.yml'
+    ])
+    for (const [file, command] of commands) {
+      expect(command, file).toMatch(/ --publish never$/)
+      // npm passes only the arguments after `--` to the script
+      if (command.includes('npm run')) expect(command, file).toContain(' -- --publish never')
+    }
+  })
+
   describe('workflows started by a pull request', () => {
     const workflowDir = path.join(projectRoot, '.github/workflows')
     const workflows = readdirSync(workflowDir)
