@@ -389,6 +389,21 @@ describe('AChat UI style contract', () => {
     expect(content).not.toContain('border-color: rgba(0, 0, 0, 0.12);')
   })
 
+  it('leaves the height of the message field to Vuetify', () => {
+    const chatStyles = readFileSync(chatStylesPath, 'utf8')
+    const formContent = readFileSync(formPath, 'utf8')
+
+    // A minimum equal to the last measured height would keep the field from shrinking
+    expect(chatStyles).toMatch(
+      /\.v-textarea--field-sizing \.v-field__input:not\(\.v-textarea__sizer\) \{\s+min-height: var\(--v-textarea-min-height\);/
+    )
+    expect(chatStyles).toMatch(
+      /\n {4}\.v-field__input:not\(\.v-textarea__sizer\) \{\s+min-height: var\(--v-input-control-height\);/
+    )
+    expect(formContent).not.toContain('--v-textarea-control-height')
+    expect(formContent).not.toContain('style.height')
+  })
+
   it('tokenizes quoted message sizing and accent border styles', () => {
     const content = readFileSync(quotedMessagePath, 'utf8')
     const formContent = readFileSync(formPath, 'utf8')
