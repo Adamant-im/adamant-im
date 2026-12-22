@@ -10,7 +10,12 @@ import { loadPasswordKdfDescriptor } from '@/lib/idb/passwordKdf'
 import { cloneState } from '@/lib/cloneState'
 import { createSessionGuard } from '@/lib/accountSession'
 
-const chatModuleMutations = ['setHeight', 'setSyncedTimestamp', 'setFulfilled']
+const chatModuleMutations = [
+  'setHeight',
+  'setSyncedTimestamp',
+  'setPostponedMessages',
+  'setFulfilled'
+]
 const multipleChatMutations = ['markAllAsRead', 'createEmptyChat', 'createAdamantChats']
 const singleChatMutations = ['pushMessage', 'markAsRead', 'updateMessage']
 

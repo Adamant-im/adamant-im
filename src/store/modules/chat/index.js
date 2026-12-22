@@ -66,6 +66,7 @@ const SOCKET_DISABLED_TIMEOUT = 3000
  *   },
  *   lastMessageHeight: number,
  *   syncedTimestamp: number,
+ *   postponedMessages: {transaction: object, isNew: boolean}[],
  *   isFulfilled: boolean,
  *   isInitialChatListEmpty: boolean
  * }
@@ -87,6 +88,9 @@ const state = () => ({
   // all messages up to this time have been received. It is saved apart from the messages, because
   // the saved messages may come from an unfinished poll
   syncedTimestamp: 0,
+  // received messages that wait for a public key. `lastMessageHeight` and `syncedTimestamp` may be
+  // ahead of them, so they are saved in the same record
+  postponedMessages: [],
   isFulfilled: false, // false - getChats did not start or in progress, true - getChats finished
   offset: 0, // for loading chat list with pagination. -1 if all of chats loaded
   // true when the first chat list page had no rooms: until a message height is known, everything
@@ -452,6 +456,10 @@ const mutations = {
 
   setSyncedTimestamp(state, timestamp) {
     state.syncedTimestamp = timestamp
+  },
+
+  setPostponedMessages(state, messages) {
+    state.postponedMessages = messages
   },
 
   setChatOffset(state, { contactId, offset, historyTimestamp }) {
@@ -877,6 +885,7 @@ const mutations = {
     state.chats = {}
     state.lastMessageHeight = 0
     state.syncedTimestamp = 0
+    state.postponedMessages = []
     state.isFulfilled = false
     state.offset = 0
     state.isInitialChatListEmpty = false
@@ -1384,18 +1393,23 @@ const actions = {
     const sync = chatSyncs.get(state)
     const fromHeight = state.lastMessageHeight > 0 ? state.lastMessageHeight : 0
 
-    const { isComplete, nodeTimestamp, syncedTimestamp, highestTransaction } = await sync.poll({
-      fromHeight,
-      wasChatListEmpty: state.isInitialChatListEmpty,
-      isActive: session.isActive,
-      onMessages: ({ newMessages, history }) => {
-        if (history.length > 0) dispatch('pushMessages', history)
-        if (newMessages.length > 0) dispatch('pushNewMessages', newMessages)
+    const { isComplete, nodeTimestamp, syncedTimestamp, highestTransaction, postponedMessages } =
+      await sync.poll({
+        fromHeight,
+        wasChatListEmpty: state.isInitialChatListEmpty,
+        isActive: session.isActive,
+        onMessages: ({ newMessages, history }) => {
+          if (history.length > 0) dispatch('pushMessages', history)
+          if (newMessages.length > 0) dispatch('pushNewMessages', newMessages)
 
-        pruneReplacedPreviews({ state, rootState, commit }, [...history, ...newMessages])
-      }
-    })
-    if (!session.isActive() || !isComplete) return
+          pruneReplacedPreviews({ state, rootState, commit }, [...history, ...newMessages])
+        }
+      })
+    if (!session.isActive()) return
+
+    // Before the time and the height, so that these are never saved without the messages
+    if (postponedMessages) commit('setPostponedMessages', postponedMessages)
+    if (!isComplete) return
 
     const validUntil =
       adamant.toTimestamp(nodeTimestamp) + getters.chatsActualityTimeout + CHAT_ACTUALITY_BUFFER_MS

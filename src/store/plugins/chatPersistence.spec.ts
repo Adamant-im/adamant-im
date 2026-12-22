@@ -1,15 +1,19 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { createStore } from 'vuex'
 
-const { stores, getChats, rootStoreMock } = vi.hoisted(() => ({
-  stores: {
-    chatList: new Map<string, any>(),
-    common: new Map<string, any>(),
-    security: new Map<string, any>()
-  } as Record<string, Map<string, any>>,
-  getChats: vi.fn(),
-  rootStoreMock: { state: { password: 'ab'.repeat(32) } }
-}))
+const { stores, getChats, retryPostponedChats, confirmChatHeight, rootStoreMock } = vi.hoisted(
+  () => ({
+    stores: {
+      chatList: new Map<string, any>(),
+      common: new Map<string, any>(),
+      security: new Map<string, any>()
+    } as Record<string, Map<string, any>>,
+    getChats: vi.fn(),
+    retryPostponedChats: vi.fn(),
+    confirmChatHeight: vi.fn(),
+    rootStoreMock: { state: { password: 'ab'.repeat(32) } }
+  })
+)
 
 vi.mock('@/store', () => ({ default: rootStoreMock }))
 vi.mock('@/router', () => ({ router: { push: vi.fn() } }))
@@ -29,8 +33,8 @@ vi.mock('@/lib/idb/db', () => ({
 }))
 vi.mock('@/lib/adamant-api', () => ({
   getChats,
-  retryPostponedChats: vi.fn(),
-  confirmChatHeight: async () => 0
+  retryPostponedChats,
+  confirmChatHeight
 }))
 
 vi.unmock('@/lib/idb')
@@ -45,6 +49,7 @@ import { readPersistedState, saveState } from '@/lib/idb/state'
 import { startNewSession } from '@/lib/accountSession'
 import { getRealTimestamp } from '@/lib/chat/helpers/utils/getRealTimestamp'
 import chatModule from '@/store/modules/chat'
+import { generateAdamantChats } from '@/store/modules/chat/utils/generateAdamantChats'
 import indexedDbPlugin from './indexedDb'
 
 const ALICE = 'U1000000000000000001'
@@ -66,7 +71,13 @@ const range = (from: number, to: number) =>
 
 /** Account with messages numbered up to `newest` */
 function createServer(newest: number) {
-  const server = { newest, requests: 0, failingRequest: -1 }
+  const server = { newest, requests: 0, failingRequest: -1, withoutKey: new Set<string>() }
+  const hasKey = ({ id }: { id: string }) => !server.withoutKey.has(id)
+  confirmChatHeight.mockResolvedValue(0)
+  retryPostponedChats.mockImplementation(async (rows) => ({
+    transactions: rows.filter(hasKey),
+    postponed: rows.filter((row: any) => !hasKey(row))
+  }))
   getChats.mockImplementation(async (fromHeight, offset, _orderBy, { limit, isProcessed }) => {
     server.requests += 1
     if (server.requests === server.failingRequest) throw new Error('Request timed out')
@@ -75,14 +86,12 @@ function createServer(newest: number) {
       .reverse()
       .slice(offset, offset + limit)
       .map(message)
+    const unprocessed = page.filter(({ id }) => !isProcessed(id))
     return {
-      transactions: page.filter(({ id }) => !isProcessed(id)),
+      transactions: unprocessed.filter(hasKey),
       rows: page.map(({ id, timestamp }) => ({ id, timestamp })),
       highestTransaction: page[0] ?? null,
-      postponed: [],
-      // Only the version before the fix reads these two
-      verifiedIds: page.map(({ id }) => id),
-      hasPostponed: false,
+      postponed: unprocessed.filter((row) => !hasKey(row)),
       fetchedCount: page.length,
       nodeTimestamp: 5_000
     }
@@ -203,6 +212,86 @@ describe('Chats restored after a login with a password', () => {
     await second.dispatch('chat/getNewMessages')
     expect(receivedHeights(second)).toEqual(expect.arrayContaining(range(100, 600)))
   })
+
+  it.each([500, 60_000])(
+    'receives all messages of a previously empty account if the app was closed after %i ms',
+    async (delay) => {
+      const server = createServer(0)
+      const first = await startSession()
+      // Every account has these chats with built-in messages
+      first.commit('chat/createAdamantChats')
+      await first.dispatch('chat/getNewMessages')
+      await vi.advanceTimersByTimeAsync(delay)
+      vi.clearAllTimers()
+
+      server.newest = 150
+      const second = await startSession()
+      await second.dispatch('chat/getNewMessages')
+      await second.dispatch('chat/getNewMessages')
+
+      expect(receivedHeights(second)).toEqual(range(1, 150))
+      expect(second.getters['chat/numOfNewMessages'](ALICE)).toBe(150)
+    }
+  )
+
+  it.each([
+    ['an older version', undefined],
+    ['a session closed before the first poll', 0]
+  ])('receives all messages of an account that was empty in %s', async (_, syncedTimestamp) => {
+    const value = { lastMessageHeight: 0, lastMessageHeightVersion: 2, isFulfilled: true }
+    await Modules.saveAll([{ name: 'chat', value: { ...value, syncedTimestamp } }])
+    await Chats.saveAll(
+      Object.entries(generateAdamantChats()).map(([name, chat]) => ({ name, value: chat }))
+    )
+    createServer(150)
+
+    const store = await startSession()
+    await store.dispatch('chat/getNewMessages')
+    expect(receivedHeights(store)).toEqual(range(1, 150))
+  })
+
+  it.each([
+    ['the height is confirmed', 102],
+    ['there is only one node', 0]
+  ])(
+    'retries a message after a restart when its key becomes available and %s',
+    async (_, height) => {
+      await saveOldState()
+      const server = createServer(102)
+      confirmChatHeight.mockResolvedValue(height)
+      server.withoutKey.add('101')
+
+      const first = await startSession()
+      for (let i = 0; i < 30; i += 1) {
+        await first.dispatch('chat/getNewMessages')
+        await vi.advanceTimersByTimeAsync(3_000)
+      }
+      expect(receivedHeights(first)).not.toContain(101)
+      expect(first.state.chat.lastMessageHeight).toBe(height)
+      await vi.advanceTimersByTimeAsync(60_000)
+      vi.clearAllTimers()
+
+      server.newest = 400
+      const second = await startSession()
+      await second.dispatch('chat/getNewMessages')
+      expect(receivedHeights(second)).not.toContain(101)
+      await vi.advanceTimersByTimeAsync(60_000)
+      vi.clearAllTimers()
+
+      // The key becomes available only in the third session
+      server.withoutKey.clear()
+      const third = await startSession()
+      third.commit('chat/markAsRead', ALICE)
+      await third.dispatch('chat/getNewMessages')
+      expect(receivedHeights(third)).toEqual(expect.arrayContaining(range(100, 400)))
+      expect(third.getters['chat/numOfNewMessages'](ALICE)).toBe(1)
+      await vi.advanceTimersByTimeAsync(60_000)
+      vi.clearAllTimers()
+
+      // It is not kept for ever
+      expect(((await readPersistedState()) as any).chat.postponedMessages).toEqual([])
+    }
+  )
 
   it('saves the chats after a preview has been replaced with the signed message', async () => {
     createServer(3)

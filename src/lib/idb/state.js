@@ -2,12 +2,13 @@ import merge from 'deepmerge'
 import Modules from './stores/Modules'
 import Chats from './stores/Chats'
 import Security from './stores/Security'
-import { Cryptos, TransactionStatus } from '@/lib/constants'
+import { Cryptos, EPOCH, TransactionStatus } from '@/lib/constants'
 import { cloneState } from '@/lib/cloneState'
 import utils from '@/lib/adamant'
 import { isStringEqualCI } from '@/lib/textHelpers'
 import { migratePersistedPartners } from '@/store/modules/partners/utils/migratePersistedPartners'
 import { getNewestReceivedTimestamp } from '@/lib/chat/helpers/getNewestReceivedTimestamp'
+import { getNetworkMessages } from '@/lib/chat/helpers/getNetworkMessages'
 import { logger } from '@/utils/devTools/logger'
 
 /** Modules that will be stored in IDB **/
@@ -50,6 +51,11 @@ function sanitizeRestoredModule(name, value) {
       sanitized.lastMessageHeight = 0
     }
     delete sanitized.lastMessageHeightVersion
+    if ('postponedMessages' in sanitized) {
+      sanitized.postponedMessages = Array.isArray(sanitized.postponedMessages)
+        ? sanitized.postponedMessages.filter((message) => message?.transaction?.id)
+        : []
+    }
   }
 
   return name === 'partners' ? migratePersistedPartners(sanitized) : sanitized
@@ -289,6 +295,20 @@ async function saveState(store) {
 }
 
 /**
+ * Time up to which the previous sessions have received all messages.
+ * @param {{syncedTimestamp?: number, isFulfilled?: boolean, chats: Record<string, object>}} chat
+ * @returns {number} `EPOCH` if the account had no messages, `0` if nothing is known
+ */
+function getSyncedTimestamp({ syncedTimestamp, isFulfilled, chats }) {
+  if (syncedTimestamp > 0) return syncedTimestamp
+
+  if (getNetworkMessages(chats).length === 0) return isFulfilled ? EPOCH : 0
+
+  // Older versions did not save the time of the last completed poll
+  return syncedTimestamp === undefined ? Math.min(getNewestReceivedTimestamp(chats), Date.now()) : 0
+}
+
+/**
  * Read and decrypt the saved state without touching the store.
  * @param {string=} passwordOverride password hash to use instead of the one from the store
  * @returns {Promise<object>} state to pass to `applyPersistedState()`
@@ -324,14 +344,7 @@ async function readPersistedState(passwordOverride) {
     persistedState.chat.chats[name] = sanitizeRestoredChat(value)
   })
 
-  // Older versions did not save the time of the last completed poll
-  const { syncedTimestamp } = persistedState.chat
-  if (!Number.isFinite(syncedTimestamp)) {
-    persistedState.chat.syncedTimestamp = Math.min(
-      getNewestReceivedTimestamp(persistedState.chat.chats),
-      Date.now()
-    )
-  }
+  persistedState.chat.syncedTimestamp = getSyncedTimestamp(persistedState.chat)
 
   // restore security (strict allowlist + cryptographic address-to-key verification for publicKeys)
   security.forEach(({ name, value }) => {

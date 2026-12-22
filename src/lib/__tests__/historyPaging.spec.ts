@@ -1,5 +1,9 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { createStore } from 'vuex'
+import { defineComponent, h } from 'vue'
+import { shallowMount } from '@vue/test-utils'
+import { createPinia, setActivePinia } from 'pinia'
+import { createI18n } from 'vue-i18n'
 
 const { admMocks, rootStoreMock } = vi.hoisted(() => ({
   admMocks: {
@@ -17,12 +21,17 @@ const { admMocks, rootStoreMock } = vi.hoisted(() => ({
 vi.mock('@/store', () => ({ default: rootStoreMock }))
 vi.mock('@/lib/nodes/adm', () => ({ default: admMocks }))
 vi.mock('@/lib/nodes/ipfs/index', () => ({ ipfs: {} }))
+vi.mock('vue-router', () => ({
+  useRoute: () => ({ query: {} }),
+  useRouter: () => ({ replace: vi.fn() })
+}))
 
 import adamant from '@/lib/adamant'
 import * as admApi from '@/lib/adamant-api'
 import { startNewSession } from '@/lib/accountSession'
 import { Transactions } from '@/lib/constants'
 import { getRealTimestamp } from '@/lib/chat/helpers/utils/getRealTimestamp'
+import Chat from '@/components/Chat/Chat.vue'
 import chatModule from '@/store/modules/chat'
 import admActions from '@/store/modules/adm/adm-actions'
 import admMutations from '@/store/modules/adm/adm-mutations'
@@ -534,14 +543,16 @@ describe('Chat polling', () => {
 
     await store.dispatch('chat/getNewMessages')
     expect(receivedHeights(store)).toEqual([98, 100, 102])
-    expect(store.state.chat.lastMessageHeight).toBe(98)
-    expect(store.state.chat.syncedTimestamp).toBe(getRealTimestamp(1_098))
+    // The other ones do not wait for it
+    expect(store.state.chat.lastMessageHeight).toBe(102)
+    expect(store.state.chat.syncedTimestamp).toBe(getRealTimestamp(1_102))
+    // The forged one cannot be told from it without the key
+    expect(store.state.chat.postponedMessages).toHaveLength(2)
 
     secondKey.isAvailable = true
     await store.dispatch('chat/getNewMessages')
     expect(receivedHeights(store)).toEqual([98, 100, 101, 102])
-    expect(store.state.chat.lastMessageHeight).toBe(102)
-    expect(store.state.chat.syncedTimestamp).toBe(getRealTimestamp(1_102))
+    expect(store.state.chat.postponedMessages).toEqual([])
     expect(store.getters['chat/numOfNewMessages'](alice.address)).toBe(3)
   })
 
@@ -565,14 +576,35 @@ describe('Chat polling', () => {
 
     await store.dispatch('chat/getNewMessages')
     expect(receivedHeights(store)).toEqual([100, 102])
-    expect(store.state.chat.lastMessageHeight).toBe(100)
+    expect(store.state.chat.postponedMessages).toHaveLength(1)
 
     isKeyAvailable = true
     await store.dispatch('chat/getNewMessages')
     const messages = store.getters['chat/messages'](alice.address)
     expect(messages.map(({ height }: any) => height)).toEqual([100, 101, 102])
     expect(messages[1].message).toBe('sent from another device')
-    expect(store.state.chat.lastMessageHeight).toBe(102)
+    expect(store.state.chat.postponedMessages).toEqual([])
+  })
+
+  it('does not mark older messages as unread if polling reads past the received page', async () => {
+    // All of them are signed within 12 seconds
+    const rows = Array.from({ length: 140 }, (_, i) => 140 - i).map((index) =>
+      signedTransfer(index, undefined, { timestamp: 1_000 + Math.floor((index * 12) / 140) })
+    )
+    const network = createNetwork(rows)
+    const store = createChatStore({
+      chats: { [alice.address]: { ...restoredState([rows[0]]).chats[alice.address] } }
+    })
+    store.state.chat.chats[alice.address].messages[0].isSignatureVerified = false
+
+    await store.dispatch('chat/getNewMessages')
+    await store.dispatch('chat/getNewMessages')
+    expect(receivedHeights(store)).toHaveLength(140)
+    expect(store.getters['chat/numOfNewMessages'](alice.address)).toBe(0)
+
+    network.rows = [signedTransfer(141), ...rows]
+    await store.dispatch('chat/getNewMessages')
+    expect(store.getters['chat/numOfNewMessages'](alice.address)).toBe(1)
   })
 
   it('receives messages past the limit of one poll while the second public key is unavailable', async () => {
@@ -713,6 +745,153 @@ describe('Chat history', () => {
       await openChat(store)
 
       expect(receivedHeights(store).sort((a: number, b: number) => a - b)).toEqual(range(1, 90))
+    }
+  )
+})
+
+describe('Chat view', () => {
+  const AChatStub = defineComponent({
+    props: ['messages', 'loading'],
+    emits: ['scroll:top', 'scroll:bottom', 'scroll'],
+    setup(_props, { expose }) {
+      expose({
+        maintainScrollPosition() {},
+        scrollToBottom() {},
+        isScrolledToBottom: () => true
+      })
+      return () => h('div')
+    }
+  })
+
+  /** Opens the chat with Alice. The first page is requested at once */
+  async function openChatView(isNodeOnline = true) {
+    const nodes = { adm: [{ status: isNodeOnline ? 'online' : 'offline' }] }
+    const store = createStore<any>({
+      state: {
+        address: bob.address,
+        isOnline: true,
+        balance: 1,
+        options: { useSocketConnection: true, sendMessageOnEnter: true },
+        notification: { desktopActivateClickCount: 0 },
+        publicKeys: { [alice.address]: alice.publicKeyHex }
+      },
+      getters: { isAccountNew: () => () => false },
+      modules: {
+        chat: chatModule as any,
+        nodes: {
+          namespaced: true,
+          state: () => nodes,
+          getters: { adm: (state) => state.adm },
+          mutations: {
+            setStatus(state, status) {
+              state.adm = [{ status }]
+            }
+          }
+        },
+        partners: { namespaced: true, getters: { displayName: () => () => '' } },
+        draftMessage: {
+          namespaced: true,
+          getters: { draftMessage: () => () => '', draftReplyTold: () => () => '' }
+        },
+        botCommands: { namespaced: true, actions: { reInitCommands() {} } }
+      }
+    })
+    store.commit('chat/createEmptyChat', alice.address)
+    store.commit('chat/setFulfilled', true)
+
+    const pinia = createPinia()
+    setActivePinia(pinia)
+    const wrapper = shallowMount(Chat, {
+      props: { partnerId: alice.address },
+      global: {
+        plugins: [store, pinia, createI18n({ legacy: false, locale: 'en', missingWarn: false })],
+        stubs: { AChat: AChatStub, VCard: { template: '<div><slot /></div>' } }
+      }
+    })
+    const chat = wrapper.findComponent(AChatStub)
+    const scrollToTop = async () => {
+      chat.vm.$emit('scroll:top')
+      await vi.advanceTimersByTimeAsync(0)
+    }
+    await vi.advanceTimersByTimeAsync(0)
+    return { wrapper, store, chat, scrollToTop }
+  }
+
+  beforeEach(() => {
+    vi.useFakeTimers()
+  })
+
+  it.each([
+    ['an error in a normal response', () => ({ success: false, error: 'Internal error' })],
+    ['a failed request', () => Promise.reject(new Error('Request timed out'))]
+  ])('loads the rest of the history after %s on a later page', async (_name, failure) => {
+    const network = createNetwork(payments(115))
+    const { wrapper, store, chat, scrollToTop } = await openChatView()
+    await scrollToTop()
+    const shownCount = receivedHeights(store).length
+    expect(shownCount).toBeGreaterThan(25)
+    expect(chat.props('loading')).toBe(false)
+
+    let failures = 0
+    network.answer = () => (failures++ < 2 ? failure() : undefined)
+    await scrollToTop()
+    // Scrolling does not repeat the request while the retry is scheduled
+    await scrollToTop()
+    expect(failures).toBe(1)
+    expect(chat.props('loading')).toBe(true)
+
+    // The first retry fails as well
+    await vi.advanceTimersByTimeAsync(5_000)
+    expect(failures).toBe(2)
+    expect(chat.props('loading')).toBe(true)
+    await vi.advanceTimersByTimeAsync(5_000)
+    expect(receivedHeights(store).length).toBeGreaterThan(shownCount)
+    expect(chat.props('loading')).toBe(false)
+
+    for (let i = 0; i < 5; i += 1) await scrollToTop()
+    expect(receivedHeights(store)).toEqual(range(1, 115))
+
+    const requestCount = network.requests.length
+    await vi.advanceTimersByTimeAsync(60_000)
+    expect(network.requests).toHaveLength(requestCount)
+    wrapper.unmount()
+  })
+
+  it('loads the rest of the history when the nodes are online again', async () => {
+    const network = createNetwork(payments(115))
+    const { wrapper, store, chat, scrollToTop } = await openChatView()
+
+    store.commit('nodes/setStatus', 'offline')
+    network.answer = () => Promise.reject(new Error('Network Error'))
+    await scrollToTop()
+    const shownCount = receivedHeights(store).length
+    expect(chat.props('loading')).toBe(true)
+
+    network.answer = () => undefined
+    store.commit('nodes/setStatus', 'online')
+    await vi.advanceTimersByTimeAsync(0)
+    expect(receivedHeights(store).length).toBeGreaterThan(shownCount)
+    expect(chat.props('loading')).toBe(false)
+    wrapper.unmount()
+  })
+
+  it.each(['before', 'after'])(
+    'does not repeat a failed request in a closed chat: closed %s the failure',
+    async (moment) => {
+      const network = createNetwork(payments(115))
+      const { wrapper, scrollToTop } = await openChatView()
+      let fail = (_error: Error) => {}
+      network.answer = () => new Promise((_resolve, reject) => (fail = reject))
+      await scrollToTop()
+
+      if (moment === 'before') wrapper.unmount()
+      fail(new Error('Request timed out'))
+      await vi.advanceTimersByTimeAsync(0)
+      if (moment === 'after') wrapper.unmount()
+
+      const requestCount = network.requests.length
+      await vi.advanceTimersByTimeAsync(60_000)
+      expect(network.requests).toHaveLength(requestCount)
     }
   )
 })

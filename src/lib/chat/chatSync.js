@@ -1,8 +1,9 @@
 import * as admApi from '@/lib/adamant-api'
 import { getNewestTimestamp, getOldestTimestamp, walkOffsetPages } from '@/lib/walkOffsetPages'
-import { isVirtualChat } from '@/lib/chat/meta/utils'
+import { getNetworkMessages } from '@/lib/chat/helpers/getNetworkMessages'
 import { getRealTimestamp } from '@/lib/chat/helpers/utils/getRealTimestamp'
-import { TransactionStatus as TS } from '@/lib/constants'
+import { cloneState } from '@/lib/cloneState'
+import { EPOCH } from '@/lib/constants'
 
 /** The largest page that ADM nodes return */
 export const CHAT_PAGE_SIZE = 100
@@ -12,7 +13,7 @@ export const CHAT_POLL_PAGE_SIZE = 25
 export const MAX_CHAT_POLL_PAGES = 10
 /**
  * How many polls in a row process a message again if a public key it needs cannot be fetched.
- * After that it is processed once a minute and does not hold up the height anymore
+ * After that it is processed once a minute
  */
 export const MAX_POSTPONED_ATTEMPTS = 20
 const POSTPONED_RETRY_INTERVAL_MS = 60_000
@@ -26,6 +27,12 @@ const HEIGHT_RECHECK_INTERVAL_MS = 60_000
 const LATE_MESSAGE_MARGIN_S = 15
 
 /**
+ * A message that cannot be shown until a public key is fetched.
+ * @typedef {{transaction: object, isNew: boolean}} PostponedMessage `transaction` as it was
+ *   received from the node, `isNew` tells whether to mark it as unread
+ */
+
+/**
  * Collects what is already known about the messages when the first poll of a session starts.
  * @param {Record<string, {messages: object[]}>} chats
  * @returns {{ids: Set<string>, receivedIds: Set<string>, newestTimestamp: number}} IDs of all
@@ -37,16 +44,10 @@ function getInitialSnapshot(chats) {
   const receivedIds = new Set()
   let newestTimestamp = 0
 
-  Object.entries(chats || {}).forEach(([partnerId, chat]) => {
-    if (isVirtualChat(partnerId)) return
-
-    chat?.messages?.forEach((message) => {
-      if (!message || message.status === TS.PENDING || message.status === TS.REJECTED) return
-
-      ids.add(String(message.id))
-      if (message.isSignatureVerified !== false) receivedIds.add(String(message.id))
-      newestTimestamp = Math.max(newestTimestamp, Number(message.timestamp) || 0)
-    })
+  getNetworkMessages(chats).forEach(({ id, timestamp, isSignatureVerified }) => {
+    ids.add(String(id))
+    if (isSignatureVerified !== false) receivedIds.add(String(id))
+    newestTimestamp = Math.max(newestTimestamp, Number(timestamp) || 0)
   })
 
   return { ids, receivedIds, newestTimestamp }
@@ -68,13 +69,20 @@ function reachesKnownRows(rows, known) {
   )
 }
 
-/** A part of the message list without gaps */
+/** A part of the message list without gaps. `hasEnd` tells that there is nothing below it */
 function createSegment() {
-  return { ids: new Set(), offset: 0, newestTimestamp: -Infinity, oldestTimestamp: Infinity }
+  return {
+    ids: new Set(),
+    offset: 0,
+    newestTimestamp: -Infinity,
+    oldestTimestamp: Infinity,
+    hasEnd: false
+  }
 }
 
-function addToSegment(segment, { ids, newestTimestamp, oldestTimestamp }) {
+function addToSegment(segment, { ids, newestTimestamp, oldestTimestamp, hasEnd }) {
   ids.forEach((id) => segment.ids.add(id))
+  segment.hasEnd ||= hasEnd
   segment.newestTimestamp = Math.max(segment.newestTimestamp, newestTimestamp)
   segment.oldestTimestamp = Math.min(segment.oldestTimestamp, oldestTimestamp)
 }
@@ -93,16 +101,19 @@ function addToSegment(segment, { ids, newestTimestamp, oldestTimestamp }) {
  *   the last poll of the previous session may have been interrupted
  * - An unfinished poll, interrupted by an error or by the page limit, continues on the next tick.
  *   Until then its messages do not count as the known ones
- * - Messages that wait for a public key are kept apart and do not hold up the other ones
+ * - Messages that wait for a public key are kept apart and do not hold up the other ones. They are
+ *   saved together with the height and the time of the last poll, which may be ahead of them
  */
 export class ChatSync {
   /**
    * @param {object} state state known before the first poll
    * @param {Record<string, {messages: object[]}>} state.chats
    * @param {number} [state.syncedTimestamp] time of the last completed poll of the previous
-   *   sessions, `0` after a login with a passphrase
+   *   sessions, `0` after a login with a passphrase, `EPOCH` if the account had no messages
+   * @param {PostponedMessage[]} [state.postponedMessages] messages of the previous sessions that
+   *   still wait for a public key
    */
-  constructor({ chats, syncedTimestamp }) {
+  constructor({ chats, syncedTimestamp, postponedMessages = [] }) {
     this.initial = getInitialSnapshot(chats)
     /** All messages up to this time have been received by the previous sessions */
     this.restoredTimestamp = syncedTimestamp > 0 ? syncedTimestamp : 0
@@ -116,6 +127,15 @@ export class ChatSync {
     this.receivedIds = new Set()
     /** Messages waiting for a public key, by ID */
     this.postponed = new Map()
+    cloneState(postponedMessages).forEach(({ transaction, isNew }) => {
+      const id = String(transaction.id)
+      // It may have been received right before the app was closed
+      if (this.initial.receivedIds.has(id)) return
+
+      this.receivedIds.add(id)
+      this.#postpone(transaction, isNew)
+    })
+    this.savedPostponedIds = postponedMessages.map(({ transaction }) => transaction.id).join()
     this.unconfirmedHeight = { id: null, retryAt: 0 }
     this.activePoll = null
   }
@@ -131,8 +151,10 @@ export class ChatSync {
    *   receives messages page by page, oldest first, so that an error on one page does not discard
    *   the previous ones. `history` are old messages that were only missing on this device
    * @returns {Promise<{isComplete: boolean, nodeTimestamp?: number, syncedTimestamp: number,
-   *   highestTransaction: {id: string, height: number} | null}>} `highestTransaction` and
-   *   `syncedTimestamp` are present only if there is nothing left to receive below them
+   *   highestTransaction: {id: string, height: number} | null,
+   *   postponedMessages?: PostponedMessage[]}>} `highestTransaction` and `syncedTimestamp` are
+   *   present only if there is nothing left to receive below them, except `postponedMessages`.
+   *   Those are present only if they have changed, and have to be saved not later than the other two
    */
   poll(options) {
     if (!this.activePoll) {
@@ -169,23 +191,18 @@ export class ChatSync {
 
         return isActive() ? { ...page, limit } : null
       },
-      onPage: (page, { covered }) => {
+      onPage: (page, { covered, isLast }) => {
         newestPage ??= page
         page.rows.forEach(({ id }) => this.receivedIds.add(id))
-        page.postponed.forEach((transaction) => {
-          this.postponed.set(String(transaction.id), {
-            transaction,
-            isNew: isNew(transaction),
-            attempts: 0,
-            retryAt: 0
-          })
-        })
+        page.postponed.forEach((transaction) => this.#postpone(transaction, isNew(transaction)))
         this.#deliver(page.transactions, isNew, onMessages)
 
         addToSegment(current, {
           ids: page.rows.map(({ id }) => id),
           newestTimestamp: getNewestTimestamp(page.rows),
-          oldestTimestamp: getOldestTimestamp(page.rows)
+          oldestTimestamp: getOldestTimestamp(page.rows),
+          // With a height the list ends at this height, not with the oldest message
+          hasEnd: isLast && !(fromHeight > 0)
         })
         current.offset = covered
 
@@ -213,28 +230,36 @@ export class ChatSync {
         isComplete: false,
         nodeTimestamp: newestPage?.nodeTimestamp,
         syncedTimestamp: 0,
-        highestTransaction: null
+        highestTransaction: null,
+        postponedMessages: this.#takeChangedPostponed()
       }
     }
 
-    this.segments.forEach((segment) => addToSegment(this.completed, segment))
+    const hasRows = this.completed.ids.size > 0 || this.segments.some(({ ids }) => ids.size > 0)
+    const isAccountEmpty =
+      !(fromHeight > 0) && newestPage?.fetchedCount === 0 && this.initial.newestTimestamp === 0
+    // An empty list of an account that has messages comes from a node that is not synced yet. It
+    // says nothing about what has been received
+    if (hasRows || isAccountEmpty || fromHeight > 0) {
+      this.segments.forEach((segment) => addToSegment(this.completed, segment))
+      this.hasBaseline = true
+    }
     this.segments = []
-    this.hasBaseline = true
 
-    // A message without its public key would be lost after a restart, if polling started above it
-    const hasPostponed = [...this.postponed.values()].some(
-      ({ attempts }) => attempts < MAX_POSTPONED_ATTEMPTS
-    )
-    const { newestTimestamp } = this.completed
+    let syncedTimestamp = 0
+    if (hasRows) {
+      syncedTimestamp = Math.min(getRealTimestamp(this.completed.newestTimestamp), Date.now())
+    } else if (isAccountEmpty) {
+      // Everything that comes later is new, even if it takes more than one page
+      syncedTimestamp = EPOCH
+    }
 
     return {
       isComplete: true,
       nodeTimestamp: newestPage?.nodeTimestamp,
-      syncedTimestamp:
-        hasPostponed || newestTimestamp === -Infinity
-          ? 0
-          : Math.min(getRealTimestamp(newestTimestamp), Date.now()),
-      highestTransaction: (!hasPostponed && newestPage?.highestTransaction) || null
+      syncedTimestamp,
+      highestTransaction: newestPage?.highestTransaction ?? null,
+      postponedMessages: this.#takeChangedPostponed()
     }
   }
 
@@ -285,7 +310,18 @@ export class ChatSync {
    *   the history that was only missing on this device
    */
   #createNewMessageFilter({ fromHeight, wasChatListEmpty }) {
-    if (this.hasBaseline || fromHeight > 0 || wasChatListEmpty) return () => true
+    if (wasChatListEmpty) return () => true
+    if (this.hasBaseline) {
+      // A page may go down past the received part of the list. What is below it is older history,
+      // but a message that appears inside of it has got into a block later than the other ones
+      const { ids, oldestTimestamp, hasEnd } = this.completed
+      return ({ timestamp, height }) =>
+        hasEnd ||
+        ids.size === 0 ||
+        timestamp > oldestTimestamp ||
+        (fromHeight > 0 && height > fromHeight)
+    }
+    if (fromHeight > 0) return () => true
 
     const { ids, receivedIds, newestTimestamp } = this.initial
     if (this.restoredTimestamp > 0) {
@@ -308,6 +344,19 @@ export class ChatSync {
       newMessages: messages.filter(isNew),
       history: messages.filter((message) => !isNew(message))
     })
+  }
+
+  #postpone(transaction, isNew) {
+    this.postponed.set(String(transaction.id), { transaction, isNew, attempts: 0, retryAt: 0 })
+  }
+
+  /** @returns {PostponedMessage[] | undefined} `undefined` if nothing has changed since last time */
+  #takeChangedPostponed() {
+    const ids = [...this.postponed.keys()].join()
+    if (ids === this.savedPostponedIds) return undefined
+
+    this.savedPostponedIds = ids
+    return [...this.postponed.values()].map(({ transaction, isNew }) => ({ transaction, isNew }))
   }
 
   /** Processes the messages postponed by the previous polls again */

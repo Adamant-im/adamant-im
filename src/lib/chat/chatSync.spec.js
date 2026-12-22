@@ -7,7 +7,9 @@ vi.mock('@/lib/adamant-api', () => ({
 }))
 
 import * as admApi from '@/lib/adamant-api'
+import { EPOCH } from '@/lib/constants'
 import { getRealTimestamp } from '@/lib/chat/helpers/utils/getRealTimestamp'
+import { generateAdamantChats } from '@/store/modules/chat/utils/generateAdamantChats'
 import { ChatSync, CHAT_PAGE_SIZE, MAX_CHAT_POLL_PAGES, MAX_POSTPONED_ATTEMPTS } from './chatSync'
 
 /** The ID of a message is its height */
@@ -132,40 +134,38 @@ describe('ChatSync', () => {
     const { poll, received } = createPolling(1)
 
     let result = await poll()
+    expect(result.isComplete).toBe(false)
+    expect(result.postponedMessages).toEqual([{ transaction: message(1_040), isNew: true }])
     for (let polls = 1; !result.isComplete && polls < 5; polls += 1) result = await poll()
 
     expect(result).toMatchObject({
       isComplete: true,
-      highestTransaction: null,
-      syncedTimestamp: 0
+      highestTransaction: { height: 1_050 },
+      syncedTimestamp: getRealTimestamp(1_050)
     })
     expect(received).toHaveLength(1_048)
     expect(received).not.toContain(1_040)
 
     // It does not start over because of the missing message
     requests.length = 0
-    await poll()
+    expect((await poll()).postponedMessages).toBeUndefined()
     expect(requests).toHaveLength(1)
 
     withoutKey.clear()
     result = await poll()
     expectAllOnce(received, 1, 1_050)
-    expect(result.highestTransaction).toMatchObject({ height: 1_050 })
-    expect(result.syncedTimestamp).toBe(getRealTimestamp(1_050))
+    expect(result.postponedMessages).toEqual([])
   })
 
-  it('does not hold up the height for ever if a public key never becomes available', async () => {
+  it('processes a message less often if its public key does not become available', async () => {
     vi.useFakeTimers()
     newestHeight = 60
     withoutKey.add(55)
     const { poll, received } = createPolling(0)
 
-    for (let polls = 0; polls < MAX_POSTPONED_ATTEMPTS; polls += 1) {
-      expect((await poll()).highestTransaction).toBeNull()
-    }
-    expect((await poll()).highestTransaction).toMatchObject({ height: 60 })
+    for (let polls = 0; polls < MAX_POSTPONED_ATTEMPTS + 5; polls += 1) await poll()
+    expect(admApi.retryPostponedChats).toHaveBeenCalledTimes(MAX_POSTPONED_ATTEMPTS)
 
-    // The message is still processed again from time to time
     withoutKey.clear()
     await poll()
     expect(received).not.toContain(55)
@@ -195,6 +195,96 @@ describe('ChatSync', () => {
     expect(markedAsNew).not.toContain(100)
     expect(markedAsNew).not.toContain(320)
     expect(result.syncedTimestamp).toBe(getRealTimestamp(400))
+  })
+
+  it('processes the messages postponed by the previous session again', async () => {
+    newestHeight = 60
+    withoutKey.add(55)
+    const state = {
+      chats: { U1: { messages: [{ ...message(54), timestamp: getRealTimestamp(54) }] } },
+      postponedMessages: [54, 55, 56].map((height) => ({
+        transaction: message(height),
+        isNew: height !== 56
+      }))
+    }
+    const { poll, received, markedAsNew } = createPolling(57, undefined, state)
+
+    // 54 has been received before the app was closed, but the list was not saved after that
+    expect((await poll()).postponedMessages).toEqual([{ transaction: message(55), isNew: true }])
+    expect(received).toEqual([58, 59, 60, 56])
+
+    withoutKey.clear()
+    expect((await poll()).postponedMessages).toEqual([])
+    expect(received).toEqual([58, 59, 60, 56, 55])
+    expect(markedAsNew).toEqual([58, 59, 60, 55])
+  })
+
+  it('receives everything after a restart if the account had no messages before', async () => {
+    const chats = generateAdamantChats()
+    const first = createPolling(0, undefined, { chats })
+    const { syncedTimestamp } = await first.poll()
+    expect(syncedTimestamp).toBe(EPOCH)
+
+    newestHeight = 1_250
+    const { poll, received, markedAsNew } = createPolling(0, undefined, {
+      chats,
+      syncedTimestamp
+    })
+    expect((await poll()).isComplete).toBe(false)
+    expect((await poll()).isComplete).toBe(true)
+    expectAllOnce(received, 0, 1_250)
+    expect(markedAsNew).toHaveLength(1_250)
+  })
+
+  it('learns nothing from an empty list if the account has messages', async () => {
+    const chats = {
+      U1: {
+        messages: [{ id: '300', timestamp: getRealTimestamp(300), isSignatureVerified: false }]
+      }
+    }
+    const { poll, received, markedAsNew } = createPolling(0, undefined, { chats })
+
+    // The node is not synced yet
+    expect((await poll()).syncedTimestamp).toBe(0)
+
+    newestHeight = 302
+    expect((await poll()).syncedTimestamp).toBe(getRealTimestamp(302))
+    expectAllOnce(received, 202, 302)
+    expect(markedAsNew).toEqual([301, 302])
+  })
+
+  it('tells new messages from the older history below the received page', async () => {
+    newestHeight = 140
+    // All messages are signed within 12 seconds, less than polling goes back for the late ones
+    const { getMockImplementation } = vi.mocked(admApi.getChats)
+    const answer = getMockImplementation.call(admApi.getChats)
+    const extra = []
+    const toTime = (height) => 5_000 + Math.floor((height * 12) / 140)
+    vi.mocked(admApi.getChats).mockImplementation(async (from, offset, orderBy, options) => {
+      const page = await answer(from, offset, orderBy, options)
+      const added = offset === 0 ? extra : []
+      const setTime = (row) => ({ ...row, timestamp: toTime(Number(row.id)) })
+      return {
+        ...page,
+        rows: [...added, ...page.rows.map(setTime)],
+        transactions: [
+          ...added.filter(({ id }) => !options.isProcessed(id)),
+          ...page.transactions.map(setTime)
+        ]
+      }
+    })
+    const { poll, received, markedAsNew } = createPolling(0)
+
+    await poll()
+    await poll()
+    expect(received).toEqual(expect.arrayContaining([21, 40, 41, 140]))
+    expect(markedAsNew).toEqual([])
+
+    // One is newer than all the others, and one got into a block later than it was signed
+    newestHeight = 141
+    extra.push({ id: 'late', height: 142, timestamp: toTime(120) })
+    await poll()
+    expect(markedAsNew.sort()).toEqual([141, 142])
   })
 
   it('does not trust a message from the future as the time of the last poll', async () => {

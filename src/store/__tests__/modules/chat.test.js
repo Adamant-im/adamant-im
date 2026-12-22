@@ -1320,6 +1320,7 @@ describe('Store: chat.js', () => {
         expect(state).toEqual({
           chats: {},
           lastMessageHeight: 0,
+          postponedMessages: [],
           syncedTimestamp: 0,
           isFulfilled: false,
           offset: 0,
