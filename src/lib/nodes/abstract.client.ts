@@ -33,7 +33,11 @@ export class RequestCancelledError extends Error {
 
 export type RequestAttemptContext = {
   signal: AbortSignal
-  touchProgress: () => void
+  /**
+   * Restarts the inactivity timeout. `extraMs` extends it once, for a part of the transfer that is
+   * known to report no progress.
+   */
+  touchProgress: (extraMs?: number) => void
 }
 
 export type RequestRetryOptions = {
@@ -412,7 +416,7 @@ export abstract class Client<N extends Node> {
         callerSignal.addEventListener('abort', onCallerAbort, { once: true })
       }
 
-      const scheduleInactivityTimer = () => {
+      const scheduleInactivityTimer = (extraMs = 0) => {
         if (settled || inactivityTimeoutMs === undefined || inactivityTimeoutMs <= 0) return
 
         if (inactivityTimer !== undefined) {
@@ -422,7 +426,7 @@ export abstract class Client<N extends Node> {
         const remainingOverall = overallDeadlineAt - Date.now()
         if (remainingOverall <= 0) return
 
-        const delayMs = Math.min(inactivityTimeoutMs, remainingOverall)
+        const delayMs = Math.min(inactivityTimeoutMs + extraMs, remainingOverall)
         inactivityTimer = setTimeout(() => {
           attemptController.abort()
           fail(new InactivityTimeoutError())

@@ -9,6 +9,18 @@ import { Client } from '../abstract.client'
 const IPFS_TRANSFER_DEADLINE_MS = 10 * 60 * 1000
 /** Inactivity timeout reset whenever an upload progress event or downloaded stream chunk arrives */
 const IPFS_TRANSFER_INACTIVITY_TIMEOUT_MS = 45_000
+/**
+ * The browser reports bytes as sent when they get into the socket buffer, so an upload is silent
+ * while the buffer is being sent. Chromium was measured to keep about 800 KB there.
+ */
+const UPLOAD_BUFFER_BYTES = 1024 * 1024
+/** The slowest upload that is still considered alive: 4 KB/s */
+const MIN_UPLOAD_BYTES_PER_MS = 4
+
+/** Time that the buffered part of an upload may take without any progress event */
+function getBufferedUploadTimeMs(loadedBytes = 0): number {
+  return Math.min(loadedBytes, UPLOAD_BUFFER_BYTES) / MIN_UPLOAD_BYTES_PER_MS
+}
 
 /**
  * Provides methods for calling the ADAMANT API.
@@ -65,7 +77,7 @@ export class IpfsClient extends Client<IpfsNode> {
             'Content-Type': 'multipart/form-data'
           },
           onUploadProgress: (progressEvent) => {
-            touchProgress()
+            touchProgress(getBufferedUploadTimeMs(progressEvent.loaded))
             onUploadProgress?.(progressEvent)
           },
           signal: attemptSignal
