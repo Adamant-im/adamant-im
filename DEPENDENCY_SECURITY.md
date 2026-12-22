@@ -43,19 +43,12 @@ entry at that point.
 
 ## Remaining advisory
 
-On 2026-12-20, the runtime audit (`--omit=dev`) reported zero findings, and the full audit
-reported zero critical or high findings with 10 moderate findings. All 10 `npm audit` findings
-trace to [GHSA-c6wh-w8c3-cv3g](https://github.com/advisories/GHSA-c6wh-w8c3-cv3g) in legacy
-`glob` 7.2.3, which is only present in development packaging dependencies:
+On 2026-12-22, both the runtime audit (`--omit=dev`) and the full audit reported zero findings. The
+previously accepted `glob` 7.2.3 findings are gone, because
+[GHSA-c6wh-w8c3-cv3g](https://github.com/advisories/GHSA-c6wh-w8c3-cv3g) was narrowed to
+`>=14.0.0 <14.0.6` on 2026-12-21.
 
-- `electron-builder -> app-builder-lib -> @electron/asar` (3.4.1)
-- `electron-builder -> app-builder-lib -> electron-builder-squirrel-windows -> electron-winstaller -> temp -> rimraf` (2.6.3)
-
-Both consumers call the callback-based `glob` 7 API, so forcing `glob` 14 via an override would
-break them. Revisit these paths when `electron-builder` upgrades `@electron/asar` and drops the
-legacy `temp -> rimraf` chain.
-
-Separately, `vue-i18n` 11.4.29 (and `@intlify/core-base`) is inside the affected range
+`vue-i18n` 11.5.1 (and `@intlify/core-base`) is inside the affected range
 (`>=11.0.0 <11.5.2`) of the medium-severity repository advisory
 [GHSA-8372-hg7c-8476](https://github.com/intlify/vue-i18n/security/advisories/GHSA-8372-hg7c-8476)
 (published 2026-12-16, not yet reported by `npm audit`). The application mitigates the long-tag
@@ -66,14 +59,13 @@ not exposed by Vite). Because no untrusted locale tag reaches `vue-i18n`, we int
 for `11.5.2` to pass the seven-day release-age gate (2026-12-23) instead of adding an urgent
 exception to `.github/dependency-release-age-exceptions.json`.
 
-Three additional repository advisories are not yet reported by `npm audit`, and their patched
+Two additional repository advisories are not yet reported by `npm audit`, and their patched
 versions are still inside the seven-day release-age quarantine:
 
-- `tar` 8.1.8 (dev-only): [GHSA-4fq2-59rh-c7cw](https://github.com/isaacs/node-tar/security/advisories/GHSA-4fq2-59rh-c7cw) (low, fixed in `8.1.9`, published 2026-12-15, eligible from 2026-12-22)
 - `minimatch` 11.0.13 (dev-only): [GHSA-x3pc-7mcg-p4r2](https://github.com/isaacs/minimatch/security/advisories/GHSA-x3pc-7mcg-p4r2) (medium, fixed in `11.0.14`, published 2026-12-17, eligible from 2026-12-24)
 - `js-base64` 3.9.10 (runtime, same behavior as `dev`): [GHSA-x596-vp4f-f58g](https://github.com/dankogai/js-base64/security/advisories/GHSA-x596-vp4f-f58g) (low, fixed in `3.9.11`, published 2026-12-19, eligible from 2026-12-26)
 
-The existing dependency and override ranges already allow all three patched versions; refresh the
+The existing dependency and override ranges already allow both patched versions; refresh the
 lockfile once they clear the seven-day gate.
 
 The previously tracked `deepmerge` advisory
@@ -95,16 +87,16 @@ The previously tracked `deepmerge` advisory
   [GHSA-cf2h-pxjq-68xw](https://github.com/advisories/GHSA-cf2h-pxjq-68xw),
   [GHSA-c859-jr93-m5j4](https://github.com/advisories/GHSA-c859-jr93-m5j4), and
   [GHSA-hqmv-qgp3-jx75](https://github.com/advisories/GHSA-hqmv-qgp3-jx75).
-  `js-beautify`, `workbox-build`, and OpenAPI Generator CLI use patched `glob` 14 (`^14.0.6`) for
+  `js-beautify` and `workbox-build` use patched `glob` 14 (`^14.0.6`) for
   [GHSA-3g3m-2fjr-6pw4](https://github.com/advisories/GHSA-3g3m-2fjr-6pw4),
   [GHSA-qxr8-q827-836c](https://github.com/advisories/GHSA-qxr8-q827-836c), and
   [GHSA-c6wh-w8c3-cv3g](https://github.com/advisories/GHSA-c6wh-w8c3-cv3g).
   Remove each override when its parent adopts a patched range.
 - `tar` is overridden to `^8.0.2` together with `@electron/rebuild -> node-gyp@^13.2.0` to address
-  the high-severity `tar <= 8.0.1` advisories. `@capacitor/cli` and `app-builder-lib` only use
-  file-based `tar.extract`/`tar.create` calls compatible with `tar` 8, whereas `node-gyp` 12 used
-  streaming `tar.extract` and required upgrading to `node-gyp` 13. Remove both overrides when
-  `@capacitor/cli` (9+) and `electron-builder` adopt `tar` 8 directly.
+  the high-severity `tar <= 8.0.1` advisories. `@capacitor/cli` 9 requires `tar` 8 itself, but
+  `app-builder-lib` still declares `tar` 7. It only uses file-based `tar.extract`/`tar.create` calls
+  compatible with `tar` 8, whereas `node-gyp` 12 used streaming `tar.extract` and required upgrading
+  to `node-gyp` 13. Remove both overrides when `electron-builder` adopts `tar` 8 directly.
 - `semver@>=6.0.0 <=6.3.1` is overridden to `^6.3.2` (for Babel tooling) and `app-builder-lib`'s
   `semver` is overridden to `^7.8.6` to address
   [GHSA-rfgr-cjwv-66j6](https://github.com/advisories/GHSA-rfgr-cjwv-66j6). Remove each override
