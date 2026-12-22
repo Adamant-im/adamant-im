@@ -144,7 +144,7 @@ type GetTransactionsOptions = Pick<
 >
 
 /** Position of an authentic transaction in a list, see `walkOffsetPages()` */
-type TransactionRow = { id: string; timestamp: number }
+type TransactionRow = { id: string; timestamp: number; height: number | null }
 
 type VerifiedHistoryTransactions = Pick<GetTransactionsResponseDto, 'transactions'> & {
   rows: TransactionRow[]

@@ -192,7 +192,11 @@ function getResponseList(response, field) {
 
 /** Position of an authentic transaction in a list, see `walkOffsetPages()` */
 function getOffsetRow(transaction) {
-  return { id: String(transaction.id), timestamp: Number(transaction.timestamp) || 0 }
+  return {
+    id: String(transaction.id),
+    timestamp: Number(transaction.timestamp) || 0,
+    height: sanitizeBoundedHeight(transaction.height)
+  }
 }
 
 function sanitizeBoundedHeight(rawHeight) {
@@ -1137,7 +1141,7 @@ export function retryPostponedChats(transactions) {
  * @param {(id: string) => boolean} [isProcessed]
  * @returns {Promise<{
  *   transactions: Array,
- *   rows: Array<{id: string, timestamp: number}>,
+ *   rows: Array<{id: string, timestamp: number, height: number | null}>,
  *   highestTransaction: {id: string, height: number} | null,
  *   postponed: Array
  * }>} `rows` are the authentic transactions in the original order, including the hidden and the

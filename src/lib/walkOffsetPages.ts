@@ -8,6 +8,12 @@
 export const OFFSET_OVERLAP = 5
 
 /**
+ * Lists are sorted by the time of signing, but transactions get into blocks later and in another
+ * order. Refreshing reads a bit past the newest known one not to miss those that came in between
+ */
+export const LATE_TRANSACTION_MARGIN_S = 15
+
+/**
  * How many times the walk looks farther back before it accepts a page after a gap. Rows that
  * failed verification look like a gap too, and the walk must not get stuck on them
  */
@@ -38,6 +44,8 @@ export type OffsetPagePosition = {
   covered: number
   /** Whether the list ends with this page */
   isLast: boolean
+  /** Whether the page has been accepted although some rows before it may be missing */
+  hasGap: boolean
 }
 
 export type OffsetPageResult = {
@@ -85,9 +93,13 @@ export function getNewestTimestamp(rows: OffsetRow[]): number {
  * Then all rows that are not known yet are on this page or after it. The only exception is a group
  * of rows with the same timestamp that is longer than a page.
  *
+ * The end of the list proves nothing either if it comes before the known rows: either the offset
+ * was too far, or the node does not have these rows yet.
+ *
  * A failed request rejects the walk. Pages passed to `onPage` before it stay valid.
  *
- * @returns `true` if the walk reached the end of the list or was stopped by `onPage`
+ * @returns `true` if the walk reached the end of the list or was stopped by `onPage`, `false` if
+ *   there is more to read or the nodes have not returned the rows after the known ones
  */
 export async function walkOffsetPages<P extends OffsetPage>({
   startOffset = 0,
@@ -114,13 +126,20 @@ export async function walkOffsetPages<P extends OffsetPage>({
     // is too short for all the rows with the same time
     const tiedOnPage = page.rows.filter(({ timestamp }) => timestamp === oldestKnown).length
     tiedRows = Math.max(tiedRows, tiedOnPage)
-    const hasGap =
-      offset > 0 &&
+    const isLast = page.fetchedCount < page.limit
+    const isDetached =
       oldestKnown !== -Infinity &&
       !page.rows.some(({ timestamp }) => timestamp > oldestKnown) &&
       !(tiedOnPage > 0 && tiedRows >= page.limit - 1)
-    if (hasGap && gaps < (page.rows.length > 0 ? MAX_GAPS : MAX_UNVERIFIED_GAPS)) {
-      gaps += 1
+    const endsBeforeKnown = isDetached && isLast && offset + page.fetchedCount < covered
+    // The node does not have the known rows, so it may lack the ones that follow them as well
+    const isBehind = offset === 0 && isDetached && page.rows.length > 0 && tiedOnPage === 0
+    if (isBehind || (endsBeforeKnown && offset === 0)) return false
+
+    const hasGap = isDetached && offset > 0
+    const maxGaps = page.rows.length > 0 ? MAX_GAPS : MAX_UNVERIFIED_GAPS
+    if (endsBeforeKnown || (hasGap && gaps < maxGaps)) {
+      if (!endsBeforeKnown) gaps += 1
       overlap *= 2
       continue
     }
@@ -130,7 +149,6 @@ export async function walkOffsetPages<P extends OffsetPage>({
     // Keep the longer overlap, as the lagging node may answer again, but leave room for new rows
     overlap = Math.min(overlap, Math.floor(page.limit / 2))
 
-    const isLast = page.fetchedCount < page.limit
     covered = offset + page.fetchedCount
     if (page.rows.length > 0) {
       const oldestOnPage = getOldestTimestamp(page.rows)
@@ -143,7 +161,7 @@ export async function walkOffsetPages<P extends OffsetPage>({
       ).length
     }
 
-    const next = onPage(page, { covered, isLast })
+    const next = onPage(page, { covered, isLast, hasGap })
     if (next?.stop || isLast) return true
     if (next?.covered !== undefined) covered = Math.max(covered, next.covered)
     if (next?.oldestTimestamp !== undefined && next.oldestTimestamp !== oldestKnown) {

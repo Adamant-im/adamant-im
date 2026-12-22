@@ -1,6 +1,10 @@
 import * as admApi from '@/lib/adamant-api'
 import { createSessionGuard } from '@/lib/accountSession'
-import { getOldestTimestamp, walkOffsetPages } from '@/lib/walkOffsetPages'
+import {
+  getOldestTimestamp,
+  LATE_TRANSACTION_MARGIN_S,
+  walkOffsetPages
+} from '@/lib/walkOffsetPages'
 import adm from '../../../lib/nodes/adm'
 
 const MAX_ADM_HISTORY_PAGES = 20
@@ -69,7 +73,17 @@ function getTimestamps(state, ids) {
 /** Time of the oldest payment with one of the given IDs, `undefined` if there are none */
 function getMinTimestamp(state, ids) {
   const timestamps = getTimestamps(state, ids)
-  return timestamps.length > 0 ? Math.min(...timestamps) : undefined
+  return timestamps.length > 0
+    ? timestamps.reduce((oldest, timestamp) => Math.min(oldest, timestamp))
+    : undefined
+}
+
+/** Time of the newest payment with one of the given IDs, `-Infinity` if there are none */
+function getMaxTimestamp(state, ids) {
+  return getTimestamps(state, ids).reduce(
+    (newest, timestamp) => Math.max(newest, timestamp),
+    -Infinity
+  )
 }
 
 /**
@@ -77,31 +91,40 @@ function getMinTimestamp(state, ids) {
  *
  * Locally pending transfers and pages of an unfinished walk never count as the known payments.
  * An unfinished walk is kept in `newTxCatchUp` and continues on the next call.
+ *
+ * If a page comes from a node with a shorter list than the pages before it, this node lacks some
+ * new payments, and they may belong to any page. The received ones are shown, but the next call
+ * reads all of them again.
  * @param {any} context Vuex action context
  * @param {{isActive: () => boolean}} session
  * @returns {Promise<boolean>} whether there are no missing payments left above the known ones
  */
-function catchUpNewTransactions(context, session) {
+async function catchUpNewTransactions(context, session) {
   const unfinishedWalk = context.state.newTxCatchUp
   const targetIds = new Set(unfinishedWalk?.targetIds ?? Object.keys(context.state.syncedIds || {}))
   const collectedIds = new Set(unfinishedWalk?.collectedIds)
-  const newestTarget = Math.max(-Infinity, ...getTimestamps(context.state, targetIds))
+  const newestTarget = getMaxTimestamp(context.state, targetIds)
+  let listLength = unfinishedWalk?.listLength ?? 0
+  let isConsistent = unfinishedWalk?.isConsistent ?? true
 
-  // One known payment is not enough: payments made at the same time have no order of their own,
-  // so a new one may follow it
+  // One known payment is not enough: a new one may follow it, if it was signed at the same time or
+  // a bit earlier, but got into a block later
   const reachesTarget = ({ rows }) =>
     rows.some(({ id }) => targetIds.has(id)) &&
-    (newestTarget === -Infinity || getOldestTimestamp(rows) < newestTarget)
+    (newestTarget === -Infinity ||
+      getOldestTimestamp(rows) < newestTarget - LATE_TRANSACTION_MARGIN_S)
 
-  return walkOffsetPages({
+  const isComplete = await walkOffsetPages({
     startOffset: unfinishedWalk?.offset ?? 0,
     oldestTimestamp: unfinishedWalk?.oldestTimestamp,
     maxPages: MAX_ADM_HISTORY_PAGES,
     isKnown: (id) => collectedIds.has(id),
     fetchPage: (offset) => fetchHistoryPage(offset, session),
-    onPage: (page, { covered, isLast }) => {
+    onPage: (page, { covered, isLast, hasGap }) => {
       commitHistoryPage(context, page)
       page.rows.forEach(({ id }) => collectedIds.add(id))
+      if (hasGap || page.count < listLength) isConsistent = false
+      listLength = page.count || 0
 
       // The first load reads only the newest page, older ones are loaded on scroll
       const isFirstLoad = targetIds.size === 0
@@ -110,28 +133,32 @@ function catchUpNewTransactions(context, session) {
           targetIds: [...targetIds],
           offset: covered,
           oldestTimestamp: getMinTimestamp(context.state, collectedIds),
-          collectedIds: [...collectedIds]
+          collectedIds: [...collectedIds],
+          listLength,
+          isConsistent
         })
         return
       }
 
-      // New payments shift the older ones. The shift may already be included in `oldOffset`, if
-      // the user has scrolled down before: `getOldTransactions` finds the exact position itself
-      const oldOffset = context.state.oldOffset || 0
-      const newCount = [...collectedIds].filter((id) => !targetIds.has(id)).length
+      context.commit('setNewTxCatchUp', null)
+      if (!isConsistent) return { stop: true }
+
+      context.commit('markSyncedIds', [...collectedIds])
+      // Synced payments have no gaps between them, so their number is the position of the older
+      // ones. Payments that failed verification are not counted, `getOldTransactions` passes them
       context.commit(
         'setOldOffset',
         isFirstLoad
-          ? Math.max(oldOffset, covered)
-          : Math.max(oldOffset + newCount, isLast ? covered : 0)
+          ? Math.max(context.state.oldOffset || 0, covered)
+          : Object.keys(context.state.syncedIds).length
       )
-      context.commit('markSyncedIds', [...collectedIds])
-      context.commit('setNewTxCatchUp', null)
       if (isFirstLoad && !isLast) context.commit('bottom', false)
 
       return { stop: true }
     }
   })
+
+  return isComplete && isConsistent
 }
 
 export default {
@@ -180,11 +207,15 @@ export default {
 
     context.commit('areRecentLoading', true)
 
+    const catchUp = async () => {
+      const isContinued = Boolean(context.state.newTxCatchUp)
+      const isCaughtUp = await catchUpNewTransactions(context, session)
+      // Other payments may have arrived since the walk was interrupted
+      if (isContinued && isCaughtUp) await catchUpNewTransactions(context, session)
+    }
+
     try {
-      await Promise.all([
-        catchUpNewTransactions(context, session),
-        retryPostponedTransactions(context, session)
-      ])
+      await Promise.all([catchUp(), retryPostponedTransactions(context, session)])
     } finally {
       if (session.isActive()) {
         context.commit('areRecentLoading', false)
@@ -198,6 +229,9 @@ export default {
    * `oldOffset` is only an estimate of the position: it depends on the payments that arrived since
    * the last page and on the node that answers. A page is accepted if it continues the known
    * payments, otherwise the walk steps back.
+   *
+   * Payments newer than the known ones are shown, but not marked as synced: there may be missing
+   * payments between them, which `getNewTransactions` has to read.
    * @param {any} context Vuex action context
    */
   async getOldTransactions(context) {
@@ -216,22 +250,25 @@ export default {
 
       const isSynced = (id) => Boolean(context.state.syncedIds?.[id])
       const startOffset = context.state.oldOffset || 0
+      const syncedIds = Object.keys(context.state.syncedIds || {})
+      const newestSynced =
+        syncedIds.length > 0 ? getMaxTimestamp(context.state, syncedIds) : Infinity
 
       await walkOffsetPages({
         startOffset,
-        oldestTimestamp: getMinTimestamp(context.state, Object.keys(context.state.syncedIds || {})),
+        oldestTimestamp: getMinTimestamp(context.state, syncedIds),
         maxPages: MAX_ADM_OLDER_PAGES,
         isKnown: isSynced,
         fetchPage: (offset) => fetchHistoryPage(offset, session),
         onPage: (page, { covered, isLast }) => {
-          const hasOlderTransactions = page.rows.some(({ id }) => !isSynced(id))
+          const joinedIds = page.rows
+            .filter(({ id, timestamp }) => isSynced(id) || timestamp <= newestSynced)
+            .map(({ id }) => id)
+          const hasOlderTransactions = joinedIds.some((id) => !isSynced(id))
 
           commitHistoryPage(context, page)
           context.commit('setOldOffset', covered)
-          context.commit(
-            'markSyncedIds',
-            page.rows.map(({ id }) => id)
-          )
+          context.commit('markSyncedIds', joinedIds)
           if (isLast) context.commit('bottom', true)
 
           return { stop: hasOlderTransactions || (page.rows.length === 0 && covered > startOffset) }

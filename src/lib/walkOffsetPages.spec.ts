@@ -113,6 +113,69 @@ describe('walkOffsetPages', () => {
     expect(walk.missing()).toEqual([])
   })
 
+  it.each([10, 45, 100, 119])(
+    'finds the end of the list if the offset is %i rows past it',
+    async (excess) => {
+      const onPage = vi.fn()
+      const rows = range(120)
+      const isComplete = await walkOffsetPages({
+        startOffset: 120 + excess,
+        oldestTimestamp: -100,
+        maxPages: 20,
+        isKnown: (id) => Number(id) <= 100,
+        fetchPage: async (offset) => {
+          const page = rows.slice(offset, offset + LIMIT)
+          return { rows: page.map(toRow), fetchedCount: page.length, limit: LIMIT }
+        },
+        onPage
+      })
+
+      expect(isComplete).toBe(true)
+      const readIds = onPage.mock.calls.flatMap(([{ rows }]) => rows.map(({ id }: any) => id))
+      expect(readIds).toEqual(expect.arrayContaining(range(120).slice(101).map(String)))
+    }
+  )
+
+  it.each([25, 30, 60])(
+    'is not complete if the next nodes do not have the %i rows of the first page',
+    async (lag) => {
+      const walk = createWalk(range(60), { lag: (request) => (request > 0 ? lag : 0) })
+
+      await expect(walk.run()).resolves.toBe(false)
+      expect(walk.missing()).toHaveLength(35)
+    }
+  )
+
+  it('tells that rows may be missing before a page', async () => {
+    const positions: boolean[] = []
+    const read = async (rows: number[]) => {
+      positions.length = 0
+      const known = new Set<string>()
+      await walkOffsetPages({
+        maxPages: 40,
+        isKnown: (id) => known.has(id),
+        fetchPage: async (offset) => {
+          const page = rows.slice(offset, offset + LIMIT)
+          return {
+            rows: page.filter((row) => row >= 0).map(toRow),
+            fetchedCount: page.length,
+            limit: LIMIT
+          }
+        },
+        onPage: ({ rows }, { hasGap }) => {
+          rows.forEach(({ id }) => known.add(id))
+          positions.push(hasGap)
+        }
+      })
+    }
+
+    await read(range(100))
+    expect(positions).not.toContain(true)
+    // Nothing is known about the rows that failed verification
+    await read([...range(10), ...Array(40).fill(-1), ...range(60).slice(10)])
+    expect(positions).toContain(true)
+  })
+
   it('goes past rows that failed verification', async () => {
     const walk = createWalk([...range(10), ...Array(40).fill(-1), ...range(60).slice(10)])
 

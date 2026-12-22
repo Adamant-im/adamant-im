@@ -165,6 +165,8 @@ function createNetwork(initialRows: Record<string, any>[]) {
     order: (_request: Request): 'direct' | 'reversed' => 'direct',
     /** Number of the newest rows that the node answering this request does not have yet */
     lag: (_request: Request) => 0,
+    /** IDs of other rows that this node does not have yet */
+    lacks: (_request: Request): string[] => [],
     answer: (_request: Request): any => undefined
   }
 
@@ -177,21 +179,21 @@ function createNetwork(initialRows: Record<string, any>[]) {
 
     const { fromHeight = 0, offset = 0, limit = 100 } = params
     const direction = network.order(request) === 'direct' ? 1 : -1
-    const rows = network.rows
+    const list = network.rows
       .slice(network.lag(request))
-      .filter(({ height }) => height > fromHeight)
+      .filter(({ id, height }) => height > fromHeight && !network.lacks(request).includes(id))
       .sort((a, b) => b.timestamp - a.timestamp || (b.height - a.height) * direction)
-      .slice(offset, offset + limit)
+    const rows = list.slice(offset, offset + limit)
     const field = url.startsWith('/api/chatrooms/') ? 'messages' : 'transactions'
-    return { success: true, [field]: rows, nodeTimestamp: 5_000 }
+    return { success: true, count: list.length, [field]: rows, nodeTimestamp: 5_000 }
   })
 
   return network
 }
 
-function confirmHeights() {
+function confirmHeights(getRows: () => Record<string, any>[] = () => [...paymentsCache.values()]) {
   admMocks.getTransactionWithCorroboration.mockImplementation(async (id: string) => ({
-    transaction: [...paymentsCache.values()].find((tx) => tx.id === id) ?? null,
+    transaction: getRows().find((tx) => tx.id === id) ?? null,
     isInclusionCorroborated: true
   }))
 }
@@ -297,6 +299,21 @@ describe('ADM payment history', () => {
     expect(context.state.newTxCatchUp).toBeNull()
   })
 
+  it('loads payments that arrive while a refresh is interrupted', async () => {
+    const network = createNetwork(payments(10))
+    const context = createContext()
+    await admActions.getNewTransactions(context)
+
+    network.rows = payments(60)
+    network.requests.length = 0
+    network.answer = ({ index }) => (index === 1 ? { success: false, error: 'Error' } : undefined)
+    await expect(admActions.getNewTransactions(context)).rejects.toThrow()
+
+    network.rows = payments(80)
+    await admActions.getNewTransactions(context)
+    expect(loadedIds(context)).toEqual(idsOf(payments(80)))
+  })
+
   it.each([1, 5, 8])(
     'loads all payments if some nodes are %i payments behind and order equal times differently',
     async (lag) => {
@@ -320,6 +337,110 @@ describe('ADM payment history', () => {
       expect(loadedIds(context)).toEqual(idsOf(rows(110)))
     }
   )
+
+  it.each([
+    [65, 30],
+    [65, 35],
+    [400, 300]
+  ])(
+    'finds the end of %i payments if %i new ones arrive before scrolling and are then refreshed',
+    async (known, added) => {
+      const network = createNetwork(payments(known))
+      const context = createContext()
+      await admActions.getNewTransactions(context)
+      await admActions.getOldTransactions(context)
+
+      network.rows = payments(known + added)
+      await admActions.getOldTransactions(context)
+      await admActions.getNewTransactions(context)
+      for (let i = 0; i < 40 && !context.state.bottomReached; i += 1) {
+        await admActions.getOldTransactions(context)
+      }
+
+      expect(loadedIds(context)).toEqual(idsOf(payments(known + added)))
+    }
+  )
+
+  it.each([
+    [60, 45],
+    [60, 50],
+    [60, 60],
+    [100, 100]
+  ])(
+    'leaves no hole after %i payments if %i new ones arrive before the first scroll',
+    async (known, added) => {
+      const network = createNetwork(payments(known))
+      const context = createContext()
+      await admActions.getNewTransactions(context)
+
+      network.rows = payments(known + added)
+      await admActions.getOldTransactions(context)
+      await admActions.getNewTransactions(context)
+      await scrollToBottom(context)
+
+      expect(loadedIds(context)).toEqual(idsOf(payments(known + added)))
+    }
+  )
+
+  it('does not take the list of a lagging node for the whole history', async () => {
+    const network = createNetwork(payments(10))
+    const context = createContext()
+    await admActions.getNewTransactions(context)
+
+    network.rows = payments(40)
+    network.requests.length = 0
+    network.lag = ({ index }) => (index > 0 ? 30 : 0)
+    await admActions.getNewTransactions(context)
+    await admActions.getOldTransactions(context)
+    expect(context.state.bottomReached).toBe(false)
+
+    network.lag = () => 0
+    await admActions.getNewTransactions(context)
+    await scrollToBottom(context)
+    expect(loadedIds(context)).toEqual(idsOf(payments(40)))
+  })
+
+  it.each([22, 23, 24, 43])(
+    'loads a payment that got into a block late if %i newer ones follow it',
+    async (added) => {
+      const late: Record<string, any> = {
+        ...signedTransfer(48, undefined, { timestamp: 1_047 }),
+        height: 50
+      }
+      const known = payments(49)
+      const network = createNetwork(known)
+      const context = createContext()
+      await admActions.getNewTransactions(context)
+      await scrollToBottom(context)
+
+      network.rows = [...payments(50 + added, 51), late, ...known]
+      await admActions.getNewTransactions(context)
+
+      expect(loadedIds(context)).toEqual(idsOf(network.rows))
+    }
+  )
+
+  it('reads new payments again if a page came from a node without the last block', async () => {
+    const late: Record<string, any> = {
+      ...signedTransfer(53, undefined, { timestamp: 1_053 }),
+      height: 110
+    }
+    const network = createNetwork(payments(50))
+    const context = createContext()
+    await admActions.getNewTransactions(context)
+    await scrollToBottom(context)
+
+    network.rows = [...payments(109, 54), late, ...payments(52)]
+    network.requests.length = 0
+    network.lacks = ({ index }) => (index > 0 ? [late.id, payment(109).id] : [])
+    await admActions.getNewTransactions(context)
+    expect(loadedIds(context)).not.toContain(late.id)
+    expect(loadedIds(context)).toContain(payment(109).id)
+
+    network.lacks = () => []
+    await admActions.getNewTransactions(context)
+    expect(loadedIds(context)).toEqual(idsOf(network.rows))
+  })
 
   it('shows a payment after its second public key becomes available', async () => {
     const secondKey = createSecondKeyAnswer()
@@ -607,6 +728,144 @@ describe('Chat polling', () => {
     expect(store.getters['chat/numOfNewMessages'](alice.address)).toBe(1)
   })
 
+  it.each([
+    ['an empty list', 140],
+    ['a list without the received messages', 130]
+  ])('does not mark older messages as unread after %s from a lagging node', async (_name, lag) => {
+    // The newest 25 are signed within 12 seconds, so that polling reads past them
+    const rows = Array.from({ length: 140 }, (_, i) => 140 - i).map((index) =>
+      signedTransfer(index, undefined, {
+        timestamp: index > 115 ? 5_000 + Math.floor((index - 116) / 3) : 1_000 + index
+      })
+    )
+    const network = createNetwork(rows)
+    const store = createChatStore({
+      chats: { [alice.address]: { ...restoredState([rows[0]]).chats[alice.address] } }
+    })
+    store.state.chat.chats[alice.address].messages[0].isSignatureVerified = false
+    await store.dispatch('chat/getNewMessages')
+    expect(receivedHeights(store)).toHaveLength(100)
+
+    network.lag = () => lag
+    await store.dispatch('chat/getNewMessages')
+    network.lag = () => 0
+    await store.dispatch('chat/getNewMessages')
+    expect(receivedHeights(store).length).toBeGreaterThan(100)
+    expect(store.getters['chat/numOfNewMessages'](alice.address)).toBe(0)
+
+    network.rows = [{ ...signedTransfer(141, undefined, { timestamp: 6_000 }) }, ...rows]
+    await store.dispatch('chat/getNewMessages')
+    expect(store.getters['chat/numOfNewMessages'](alice.address)).toBe(1)
+  })
+
+  describe('with nodes that lag by a block', () => {
+    /** Signs messages with the numbers `from` to `to` that got into the block `height` */
+    const block = (height: number, from: number, to: number): Record<string, any>[] =>
+      range(from, to)
+        .reverse()
+        .map((index) => ({ ...payment(index), height }))
+    const receivedIds = (store: ReturnType<typeof createChatStore>) =>
+      store.getters['chat/messages'](alice.address)
+        .map(({ id }: any) => id)
+        .sort()
+    const idsOf = (rows: Record<string, any>[]) => rows.map(({ id }) => id).sort()
+
+    /** A session that has already received everything up to the height 100 */
+    async function startPolling(rows = payments(100)) {
+      const network = createNetwork(rows)
+      confirmHeights(() => network.rows)
+      const height = Math.max(...rows.map((row) => row.height))
+      const store = createChatStore({ lastMessageHeight: height, ...restoredState(rows) })
+      await store.dispatch('chat/getNewMessages')
+      network.requests.length = 0
+      return { network, store, poll: () => store.dispatch('chat/getNewMessages') }
+    }
+
+    it('receives the previous block if the next page comes from a node without the last one', async () => {
+      const { network, store, poll } = await startPolling()
+      network.rows = [...block(102, 103, 127), ...block(101, 101, 102), ...payments(100)]
+      network.lag = ({ index }) => (index > 0 ? 25 : 0)
+
+      await poll()
+      await poll()
+      expect(store.state.chat.lastMessageHeight).toBe(100)
+
+      network.lag = () => 0
+      await poll()
+      expect(store.state.chat.lastMessageHeight).toBe(102)
+      expect(receivedIds(store)).toEqual(idsOf(network.rows))
+    })
+
+    it('keeps an unfinished poll if the next answer is an empty list', async () => {
+      const { network, store, poll } = await startPolling()
+      network.rows = [...block(102, 121, 140), ...block(101, 101, 120), ...payments(100)]
+      network.answer = ({ index }) => (index === 1 ? { success: false, error: 'Error' } : undefined)
+
+      await expect(poll()).rejects.toThrow()
+      network.lag = () => 40
+      await poll()
+      expect(store.state.chat.lastMessageHeight).toBe(100)
+
+      network.lag = () => 0
+      await poll()
+      expect(store.state.chat.lastMessageHeight).toBe(102)
+      expect(receivedIds(store)).toEqual(idsOf(network.rows))
+      expect(store.getters['chat/numOfNewMessages'](alice.address)).toBe(40)
+    })
+
+    it.each([22, 30, 60, 100, 250])(
+      'does not raise the height above a message that a page lacks, %i new messages',
+      async (added) => {
+        const { network, store, poll } = await startPolling(payments(50))
+        // Signed early, but got into the last block
+        const newest = 50 + added
+        const late: Record<string, any> = { ...payment(53), height: newest }
+        network.rows = [...payments(newest, 54), late, ...payments(52)]
+        const lastBlock = [late.id, payment(newest).id, payment(newest - 1).id]
+        network.lacks = ({ index }) => (index > 0 ? lastBlock : [])
+
+        await poll()
+        const isOnePage = added < 25
+        expect(store.state.chat.lastMessageHeight).toBe(isOnePage ? newest : 50)
+        expect(receivedIds(store).includes(late.id)).toBe(isOnePage)
+
+        network.lacks = () => []
+        await poll()
+        expect(store.state.chat.lastMessageHeight).toBe(newest)
+        expect(receivedIds(store)).toEqual(idsOf(network.rows))
+      }
+    )
+
+    it('raises the height at once if only late messages are in the last block', async () => {
+      const { network, store, poll } = await startPolling(payments(50))
+      network.rows = [...block(151, 61, 150), ...block(152, 51, 60), ...payments(50)]
+
+      await poll()
+      expect(store.state.chat.lastMessageHeight).toBe(151)
+      expect(receivedIds(store)).toEqual(idsOf(network.rows))
+      await poll()
+      expect(store.state.chat.lastMessageHeight).toBe(152)
+    })
+
+    it('receives a late message after a restart without a saved height', async () => {
+      const late: Record<string, any> = { ...payment(53), height: 250 }
+      const network = createNetwork([...payments(250, 54), late, ...payments(52)])
+      network.lacks = ({ index }) => (index > 0 ? [late.id, payment(250).id] : [])
+      confirmHeights()
+      const store = createChatStore({ lastMessageHeight: 0, ...restoredState(payments(50)) })
+
+      await store.dispatch('chat/getNewMessages')
+      expect(store.state.chat.lastMessageHeight).toBe(0)
+      expect(store.state.chat.syncedTimestamp).toBe(getRealTimestamp(1_050))
+
+      network.lacks = () => []
+      await store.dispatch('chat/getNewMessages')
+      expect(store.state.chat.lastMessageHeight).toBe(250)
+      expect(receivedIds(store)).toEqual(idsOf(network.rows))
+      expect(store.getters['chat/numOfNewMessages'](alice.address)).toBe(200)
+    })
+  })
+
   it('receives messages past the limit of one poll while the second public key is unavailable', async () => {
     const secondKey = createSecondKeyAnswer()
     const network = createNetwork([
@@ -747,6 +1006,24 @@ describe('Chat history', () => {
       expect(receivedHeights(store).sort((a: number, b: number) => a - b)).toEqual(range(1, 90))
     }
   )
+})
+
+describe('Room history', () => {
+  it('does not take the short list of a lagging node for the start of the chat', async () => {
+    const network = createNetwork(payments(40))
+    const first = await admApi.getChatRoomMessages(alice.address, bob.address)
+    const next = () =>
+      admApi.getChatRoomMessages(alice.address, bob.address, { offset: first.lastOffset }, false, {
+        oldestTimestamp: first.oldestTimestamp
+      })
+
+    network.lag = () => 30
+    await expect(next()).rejects.toThrow()
+
+    network.lag = () => 0
+    const { messages } = await next()
+    expect(messages.map(({ height }: any) => height)).toEqual(expect.arrayContaining(range(1, 15)))
+  })
 })
 
 describe('Chat view', () => {

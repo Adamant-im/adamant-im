@@ -10,7 +10,13 @@ import * as admApi from '@/lib/adamant-api'
 import { EPOCH } from '@/lib/constants'
 import { getRealTimestamp } from '@/lib/chat/helpers/utils/getRealTimestamp'
 import { generateAdamantChats } from '@/store/modules/chat/utils/generateAdamantChats'
-import { ChatSync, CHAT_PAGE_SIZE, MAX_CHAT_POLL_PAGES, MAX_POSTPONED_ATTEMPTS } from './chatSync'
+import {
+  ChatSync,
+  CHAT_PAGE_SIZE,
+  MAX_CHAT_POLL_PAGES,
+  MAX_POSTPONED_ATTEMPTS,
+  MAX_UNPROVEN_POLLS
+} from './chatSync'
 
 /** The ID of a message is its height */
 const message = (height) => ({ id: String(height), height, timestamp: height })
@@ -21,10 +27,12 @@ describe('ChatSync', () => {
   let failingRequest
   /** Heights of the messages whose public key cannot be fetched */
   let withoutKey
+  /** Number of messages that the node counts, but does not return */
+  let getHiddenCount
 
   const process = (rows) => ({
     transactions: rows.filter(({ height }) => !withoutKey.has(height)),
-    rows: rows.map(({ id, timestamp }) => ({ id, timestamp })),
+    rows: rows.map(({ id, timestamp, height }) => ({ id, timestamp, height })),
     highestTransaction: rows[0] ?? null,
     postponed: rows.filter(({ height }) => withoutKey.has(height))
   })
@@ -34,6 +42,7 @@ describe('ChatSync', () => {
     requests = []
     failingRequest = -1
     withoutKey = new Set()
+    getHiddenCount = () => 0
 
     vi.mocked(admApi.getChats).mockImplementation(async (from, offset, orderBy, options) => {
       requests.push({ from, offset, limit: options.limit })
@@ -50,6 +59,7 @@ describe('ChatSync', () => {
         rows: process(rows).rows,
         highestTransaction: rows[0] ?? null,
         fetchedCount: rows.length,
+        count: Math.max(0, newestHeight - from) + getHiddenCount(),
         nodeTimestamp: 1
       }
     })
@@ -285,6 +295,128 @@ describe('ChatSync', () => {
     extra.push({ id: 'late', height: 142, timestamp: toTime(120) })
     await poll()
     expect(markedAsNew.sort()).toEqual([141, 142])
+  })
+
+  it('waits for a node that has the saved chats before it learns where the history ends', async () => {
+    const chats = {
+      U1: {
+        messages: [{ id: '90', timestamp: getRealTimestamp(90), isSignatureVerified: false }]
+      }
+    }
+    const { poll, received, markedAsNew } = createPolling(0, undefined, { chats })
+
+    newestHeight = 10
+    expect(await poll()).toMatchObject({ isComplete: false, syncedTimestamp: 0 })
+
+    newestHeight = 90
+    expect((await poll()).isComplete).toBe(true)
+    newestHeight = 91
+    await poll()
+    expectAllOnce(received, 0, 91)
+    expect(markedAsNew).toEqual([91])
+  })
+
+  it('stops repeating the poll if the nodes never agree on the number of messages', async () => {
+    newestHeight = 160
+    getHiddenCount = () => requests.length % 2
+    const { poll, received } = createPolling(10)
+
+    for (let polls = 0; polls < MAX_UNPROVEN_POLLS; polls += 1) {
+      expect(await poll()).toMatchObject({ isComplete: false, highestTransaction: null })
+    }
+    expect(await poll()).toMatchObject({ isComplete: true, highestTransaction: { height: 160 } })
+    expectAllOnce(received, 10, 160)
+
+    // The height may stay unconfirmed, but the next polls are short again
+    requests.length = 0
+    expect((await poll()).isComplete).toBe(true)
+    expect(requests).toEqual([{ from: 10, offset: 0, limit: 25 }])
+  })
+
+  it('goes on if the nodes do not return a received message any more', async () => {
+    newestHeight = 130
+    const { poll, received } = createPolling(100)
+    await expect(poll()).resolves.toMatchObject({ isComplete: true })
+    newestHeight = 170
+    failingRequest = 2
+    await expect(poll()).rejects.toThrow('Request timed out')
+
+    // The messages were in blocks that have been replaced
+    failingRequest = -1
+    newestHeight = 130
+    let polls = 0
+    while (!(await poll()).isComplete) polls += 1
+    expect(polls).toBe(MAX_UNPROVEN_POLLS)
+
+    newestHeight = 172
+    expect((await poll()).isComplete).toBe(true)
+    expectAllOnce(received, 100, 172)
+  })
+
+  it('never moves the height past a missing message, whatever nodes answer', async () => {
+    for (let seed = 1; seed <= 150; seed += 1) {
+      let state = seed
+      const random = (max) => {
+        state = (state * 48_271) % 2_147_483_647
+        return state % max
+      }
+      const messages = []
+      let lastBlock = 0
+      const addBlock = (size) => {
+        lastBlock += 1
+        for (let i = 0; i < size; i += 1) {
+          // Every tenth message is signed long before it gets into a block
+          const delay = random(10) === 0 ? random(90) : random(5)
+          const timestamp = 1_000 + lastBlock * 5 - delay
+          messages.push({ id: String(messages.length), height: lastBlock, timestamp })
+        }
+      }
+      vi.mocked(admApi.confirmChatHeight).mockImplementation(async ({ height }) => height)
+      vi.mocked(admApi.getChats).mockImplementation(async (from, offset, orderBy, options) => {
+        if (random(10) === 0) throw new Error('Request timed out')
+        // Nodes may be some blocks behind and order equal times differently
+        const nodeHeight = lastBlock - Math.max(0, random(5) - 2)
+        const direction = random(2) ? 1 : -1
+        const list = messages
+          .filter(({ height }) => height > from && height <= nodeHeight)
+          .sort((a, b) => b.timestamp - a.timestamp || (a.id - b.id) * direction)
+        const page = list.slice(offset, offset + options.limit)
+        const [highestTransaction = null] = [...page].sort((a, b) => b.height - a.height)
+        return {
+          rows: page,
+          transactions: page.filter(({ id }) => !options.isProcessed(id)),
+          postponed: [],
+          highestTransaction,
+          fetchedCount: page.length,
+          count: list.length,
+          nodeTimestamp: 1
+        }
+      })
+
+      const sync = new ChatSync({})
+      const received = new Set()
+      let fromHeight = 1
+      addBlock(0)
+      for (let polls = 0; polls < 40; polls += 1) {
+        if (random(2)) addBlock(random(5) ? random(4) : random(150))
+        try {
+          const { highestTransaction } = await sync.poll({
+            fromHeight,
+            isActive: () => true,
+            onMessages: ({ newMessages }) => newMessages.forEach(({ id }) => received.add(id))
+          })
+          fromHeight = await sync.confirmHeight(highestTransaction, fromHeight)
+        } catch (error) {
+          expect(error.message).toBe('Request timed out')
+        }
+
+        const missing = messages.filter(
+          ({ id, height }) => height <= fromHeight && !received.has(id)
+        )
+        expect(missing, `seed ${seed}, poll ${polls}`).toEqual([])
+      }
+      expect(fromHeight, `seed ${seed}`).toBeGreaterThan(1)
+    }
   })
 
   it('does not trust a message from the future as the time of the last poll', async () => {

@@ -89,10 +89,11 @@ function createServer(newest: number) {
     const unprocessed = page.filter(({ id }) => !isProcessed(id))
     return {
       transactions: unprocessed.filter(hasKey),
-      rows: page.map(({ id, timestamp }) => ({ id, timestamp })),
+      rows: page.map(({ id, timestamp, height }) => ({ id, timestamp, height })),
       highestTransaction: page[0] ?? null,
       postponed: unprocessed.filter((row) => !hasKey(row)),
       fetchedCount: page.length,
+      count: Math.max(0, server.newest - fromHeight),
       nodeTimestamp: 5_000
     }
   })
