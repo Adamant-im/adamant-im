@@ -157,7 +157,7 @@
     "autoprefixer": "^10.7.1",
     "cross-env": "^10.1.0",
     "dotenv": "^18.0.10",
-    "electron": "^44.12.2",
+    "electron": "^45.7.0",
     "electron-builder": "^26.18.1",
     "electron-devtools-installer": "^4.0.0",
     "eslint": "^10.17.0",
