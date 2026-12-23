@@ -72,7 +72,13 @@
 import { computed } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { NormalizedChatMessageTransaction } from '@/lib/chat/helpers'
-import { LocalFile, isLocalFile, formatBytes, extractFileExtension } from '@/lib/files'
+import {
+  LocalFile,
+  isImageExtension,
+  isLocalFile,
+  formatBytes,
+  extractFileExtension
+} from '@/lib/files'
 import {
   sanitizeAttachmentExtension,
   sanitizeAttachmentFileName
@@ -119,7 +125,7 @@ const isImage = computed(() => {
     return props.file.file.isImage
   }
 
-  return ['jpg', 'jpeg', 'png'].includes(props.file.extension!)
+  return isImageExtension(props.file.extension)
 })
 
 const fileName = computed(() => {

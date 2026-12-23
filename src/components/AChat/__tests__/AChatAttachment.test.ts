@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { enableAutoUnmount, flushPromises, mount } from '@vue/test-utils'
 import { QueryClient, VueQueryPlugin } from '@tanstack/vue-query'
 import { createI18n } from 'vue-i18n'
+import { reactive } from 'vue'
 import { createStore } from 'vuex'
 
 // The key cache of the root store, read by the lib code
@@ -49,6 +50,7 @@ const image = { id: 'bafkreib', nonce: 'cd', size: 20, name: 'photo', extension:
 
 const getAttachmentUrl = vi.fn()
 const getImageUrl = vi.fn()
+const ipfsNodes = reactive([{ status: 'online' }])
 let queryClient: QueryClient
 
 const createPlugins = () => [
@@ -60,7 +62,8 @@ const createPlugins = () => [
         getters: { getUploadProgress: () => () => 100, getImageUrl: () => getImageUrl },
         actions: { getAttachmentUrl: (_context, payload) => getAttachmentUrl(payload) }
       },
-      options: { namespaced: true, state: { formatMessages: false } }
+      options: { namespaced: true, state: { formatMessages: false } },
+      nodes: { namespaced: true, getters: { ipfs: () => ipfsNodes } }
     }
   }),
   createI18n({ legacy: false, locale: 'en', messages: { en: {} }, missingWarn: false }),
@@ -115,6 +118,7 @@ beforeEach(() => {
   queryClient = new QueryClient()
   getAttachmentUrl.mockReset().mockResolvedValue('blob:url')
   getImageUrl.mockReset()
+  ipfsNodes[0].status = 'online'
   Object.keys(cachedKeys).forEach((address) => delete cachedKeys[address])
 })
 
@@ -228,6 +232,19 @@ describe('AChatFileLoader', () => {
     expect(getAttachmentUrl).not.toHaveBeenCalled()
   })
 
+  it('loads a failed preview again when IPFS nodes are back online', async () => {
+    ipfsNodes[0].status = 'offline'
+    getAttachmentUrl.mockRejectedValueOnce(new Error('No nodes'))
+    const wrapper = mountLoader(receive({ files: [image] }), image)
+    await flushPromises()
+    expect(wrapper.text()).toBe('none')
+
+    ipfsNodes[0].status = 'online'
+    await flushPromises()
+
+    expect(wrapper.text()).toBe('blob:url')
+  })
+
   it('allows opening an oversized legacy image preview in the modal via its error tile', async () => {
     const twelveMb = 12 * 1024 * 1024
     const oversizedImage = {
@@ -278,6 +295,46 @@ describe('AChatFileLoader', () => {
     await flushPromises()
 
     expect(wrapper.find('.modal-open-stub').text()).toBe(`bafkreifull12mb:${twelveMb}`)
+  })
+})
+
+describe('images in a message', () => {
+  const isShownAsImage = (extension?: string) =>
+    mountAttachment(receive({ files: [{ ...image, extension }] }))
+      .find('.v-img-stub')
+      .exists()
+
+  it.each(['JPG', 'Png', 'gif', 'webp'])('shows a %s file as an image', (extension) => {
+    expect(isShownAsImage(extension)).toBe(true)
+  })
+
+  it.each(['svg', 'heic', 'pdf', undefined])('shows a %s file as a document', (extension) => {
+    expect(isShownAsImage(extension)).toBe(false)
+  })
+
+  it('offers to load an image again if it could not be loaded in the viewer', async () => {
+    getAttachmentUrl.mockRejectedValueOnce(new Error('No nodes'))
+    const wrapper = mount(AChatImageModalItem as any, {
+      props: { transaction: receive({ files: [image] }), file: image },
+      global: {
+        plugins: createPlugins(),
+        stubs: {
+          VCarouselItem: { props: ['src'], template: '<div :data-src="src"><slot /></div>' },
+          VBtn: { template: '<button><slot /></button>' },
+          VIcon: true,
+          VProgressCircular: true
+        }
+      }
+    })
+    expect(wrapper.find('v-progress-circular-stub').exists()).toBe(true)
+    await flushPromises()
+    expect(wrapper.text()).toContain('chats.image_loading_error')
+
+    await wrapper.find('button').trigger('click')
+    await flushPromises()
+
+    expect(wrapper.attributes('data-src')).toBe('blob:url')
+    expect(wrapper.find('button').exists()).toBe(false)
   })
 })
 

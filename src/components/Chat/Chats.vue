@@ -42,7 +42,6 @@
           <chat-preview
             v-if="displayChat(transaction.contactId)"
             :key="dateRefreshKey"
-            :ref="transaction.contactId"
             :is-loading-separator="index === separatorIndex"
             :is-loading-separator-active="loading && areAdmNodesOnline"
             :user-id="userId"
@@ -133,10 +132,9 @@ const isShowChatStartDialog = computed({
 
 const messagesContainer = useTemplateRef('messagesContainer')
 const lastPartnerId = ref<string | null>(null)
-const savedRoute = ref(null)
+const savedRoute = ref<string | null>(null)
 const savedScrollTop = ref(0)
 const loading = ref(false)
-const loadingSeparator = ref<InstanceType<typeof ChatPreview>[]>([])
 const allowRetry = ref(false)
 
 const dateRefreshKey = ref(0)
@@ -185,8 +183,10 @@ onActivated(() => {
 })
 
 onDeactivated(() => {
-  if (history.state.back.includes('/chats/')) {
-    savedRoute.value = history.state.back
+  // There is no previous page after a reload or when the app is opened by a link
+  const previousRoute = history.state?.back
+  if (typeof previousRoute === 'string' && previousRoute.includes('/chats/')) {
+    savedRoute.value = previousRoute
   }
 })
 
@@ -278,23 +278,19 @@ const onScroll = (event?: Event) => {
   const scrollTop = elem.scrollTop
   const clientHeight = elem.clientHeight
 
-  let isLoadingSeparatorVisible = false
-  if (loadingSeparator.value && loadingSeparator.value[0] && loadingSeparator.value[0].$el) {
-    const el = loadingSeparator.value[0].$el
-    if (el.offsetTop > 0) {
-      // loadingSeparator is visible
-      const loadingSeparatorTop = el.offsetTop
-      const loadingSeparatorHeight = el.clientHeight // it is nearly about bottom menu height
-      isLoadingSeparatorVisible =
-        scrollTop + clientHeight > loadingSeparatorTop + loadingSeparatorHeight
-    }
-  }
-
   const isScrolledToBottom = scrollHeight - scrollTop - scrollOffset < clientHeight
 
-  if (isLoadingSeparatorVisible || isScrolledToBottom) {
+  if (isScrolledToBottom) {
     loadChatsPaged()
   }
+}
+
+/** On a tall screen the first chats may not fill the list, and then there is nothing to scroll */
+const loadUntilScrollable = () => {
+  const list = messagesContainer.value
+  if (!list || list.clientHeight === 0) return
+
+  if (list.scrollHeight <= list.clientHeight) loadChatsPaged()
 }
 
 const loadChatsPaged = async () => {
@@ -314,6 +310,11 @@ const loadChatsPaged = async () => {
     allowRetry.value = true
   }
 }
+
+watch([isFulfilled, () => lastMessages.value.length], loadUntilScrollable, {
+  flush: 'post',
+  immediate: true
+})
 
 const messagesCount = (partnerId: string) => {
   const messages = store.getters['chat/messages'](partnerId)

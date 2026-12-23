@@ -1,4 +1,4 @@
-import { computed, defineComponent, PropType, unref } from 'vue'
+import { computed, defineComponent, PropType, unref, watch } from 'vue'
 import { useStore } from 'vuex'
 import { useQuery } from '@tanstack/vue-query'
 
@@ -7,6 +7,7 @@ import { getSessionId } from '@/lib/accountSession'
 import { FileAsset } from '@/lib/adamant-api/asset'
 import { NormalizedChatMessageTransaction } from '@/lib/chat/helpers'
 import { LocalFile, isLocalFile } from '@/lib/files'
+import type { NodeStatusResult } from '@/lib/nodes/abstract.node'
 
 /** Bound inline auto-fetched previews when declared `size` is omitted or preview blob is loaded */
 const INLINE_PREVIEW_MAX_SIZE = 10 * 1024 * 1024
@@ -56,7 +57,7 @@ export const AChatFileLoader = defineComponent(
       }
     })
 
-    const { data, isLoading, error } = useQuery({
+    const { data, isLoading, error, refetch } = useQuery({
       // The query cache outlives a logout, while the URLs in it are revoked. The key and the nonce
       // are listed because the same CID in another message may decrypt differently.
       queryKey: [
@@ -83,6 +84,14 @@ export const AChatFileLoader = defineComponent(
       retry: false,
       refetchOnWindowFocus: false,
       refetchOnMount: true
+    })
+
+    // A preview that failed without a connection would stay broken until the chat is opened again
+    const areIpfsNodesOnline = computed(() =>
+      store.getters['nodes/ipfs'].some((node: NodeStatusResult) => node.status === 'online')
+    )
+    watch(areIpfsNodesOnline, (isOnline) => {
+      if (isOnline && error.value && !isLocalFile(props.file)) void refetch()
     })
 
     const fileUrl = computed(() => {

@@ -29,6 +29,8 @@ export function startNewSession(): void {
   sessionIdRef.value += 1
 }
 
+export type SessionGuard = ReturnType<typeof createSessionGuard>
+
 /** Remembers the current session, so that it can be checked after every asynchronous step */
 export function createSessionGuard() {
   const initialSessionId = sessionIdRef.value

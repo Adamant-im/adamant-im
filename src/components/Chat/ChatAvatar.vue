@@ -1,7 +1,7 @@
 <template>
   <div :class="classes" :style="avatarSizeStyles" @click="$attrs.onClick">
-    <img v-if="avatar" :src="avatar" :width="size" :height="size" />
-    <canvas ref="avatar" :width="canvasSize" :height="canvasSize" :class="`${className}__canvas`" />
+    <img v-if="image" :src="image" :width="size" :height="size" />
+    <canvas ref="canvas" :width="canvasSize" :height="canvasSize" :class="`${className}__canvas`" />
   </div>
 </template>
 
@@ -25,6 +25,10 @@ export default {
       default: false
     }
   },
+  data: () => ({
+    /** Identicon of the address, shown until the public key is known */
+    fallbackAvatar: null
+  }),
   computed: {
     className: () => 'chat-avatar',
     isClickable() {
@@ -38,14 +42,27 @@ export default {
         '--a-chat-avatar-size': `${this.size}px`
       }
     },
-    avatar() {
-      return this.$store.getters['identicon/avatar'](this.userId)
+    image() {
+      return this.$store.getters['identicon/avatar'](this.userId) || this.fallbackAvatar
     },
     canvasSize() {
       return this.size < 40 ? 40 : this.size
     },
     isAvatarCached() {
       return this.$store.getters['identicon/isAvatarCached'](this.userId)
+    },
+    publicKey() {
+      return this.$store.getters.publicKey(this.userId)
+    }
+  },
+  watch: {
+    userId() {
+      this.fallbackAvatar = null
+      this.getAvatar()
+    },
+    // The key may be requested by another component, or later, if there was no connection
+    publicKey() {
+      this.getAvatar()
     }
   },
   mounted() {
@@ -53,47 +70,43 @@ export default {
   },
   methods: {
     /**
-     * Creates and saves avatar Base64 data
-     * to store, if is not cached.
+     * Creates the avatar and saves it to the store, if it is not there yet. An identicon of the
+     * address is not saved: it differs from the one of the public key, and would replace it until
+     * the app is restarted.
      */
-    getAvatar() {
-      if (!this.isAvatarCached) {
-        this.getBase64Image().then((Base64) => {
-          this.$store.dispatch('identicon/saveAvatar', {
-            userId: this.userId,
-            Base64
-          })
+    async getAvatar() {
+      if (this.isAvatarCached) return
+      if (!this.usePublicKey) {
+        this.fallbackAvatar = this.drawIdenticon(this.userId)
+        return
+      }
+
+      const { userId } = this
+      try {
+        const publicKey = await getPublicKey(userId)
+        if (this.isAvatarCached || !this.$refs.canvas || userId !== this.userId) return
+
+        this.$store.dispatch('identicon/saveAvatar', {
+          userId,
+          Base64: this.drawIdenticon(publicKey)
         })
+      } catch {
+        // The user has no public key yet, or there is no connection
+        if (this.$refs.canvas && userId === this.userId) {
+          this.fallbackAvatar = this.drawIdenticon(userId)
+        }
       }
     },
     /**
-     * Returns Base64 image data using hidden canvas.
-     * @returns {Promise<string>} Base64 data
+     * Draws an identicon on the hidden canvas.
+     * @param {string} seed public key or address
+     * @returns {string} Base64 image data
      */
-    getBase64Image() {
-      const el = this.$refs.avatar
-      const identicon = new Identicon()
+    drawIdenticon(seed) {
+      const { canvas } = this.$refs
+      new Identicon().avatar(canvas, seed, this.canvasSize)
 
-      // generate avatar by `publicKey` or `userId`
-      if (this.usePublicKey) {
-        return getPublicKey(this.userId)
-          .then((key) => {
-            identicon.avatar(el, key, this.canvasSize)
-
-            return el.toDataURL()
-          })
-          .catch(() => {
-            // use `userId` to generate identicon if the user
-            // does not have a public key yet
-            identicon.avatar(el, this.userId, this.canvasSize)
-
-            return el.toDataURL()
-          })
-      } else {
-        identicon.avatar(el, this.userId, this.canvasSize)
-      }
-
-      return Promise.resolve(el.toDataURL())
+      return canvas.toDataURL()
     }
   }
 }

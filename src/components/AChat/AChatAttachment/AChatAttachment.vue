@@ -42,7 +42,7 @@
               :title="t('chats.retry_message')"
               :size="CHAT_STATUS_ICON_ERROR_SIZE"
               color="red"
-              @click="$emit('resend')"
+              @click="$emit('click:status')"
             />
             <v-icon v-else :icon="statusIcon" :size="CHAT_STATUS_ICON_SIZE" />
           </div>
@@ -112,7 +112,7 @@ import { usePartnerId } from '../hooks/usePartnerId'
 import { useTransactionTime } from '../hooks/useTransactionTime'
 import { FileAsset } from '@/lib/adamant-api/asset'
 import { NormalizedChatMessageTransaction } from '@/lib/chat/helpers'
-import { isFileAsset, isLocalFile, LocalFile } from '@/lib/files'
+import { isFileAsset, isImageExtension, isLocalFile, LocalFile } from '@/lib/files'
 import { downloadFile, isStringEqualCI } from '@/lib/textHelpers'
 import { TransactionStatus, tsIcon, RECEIVED_MAX_FILE_COUNT } from '@/lib/constants'
 import QuotedMessage from '../QuotedMessage.vue'
@@ -167,7 +167,7 @@ export default defineComponent({
       type: Boolean
     }
   },
-  emits: ['resend', 'click:quotedMessage', 'swipe:left', 'longpress'],
+  emits: ['click:status', 'click:quotedMessage', 'swipe:left', 'longpress'],
   setup(props, { emit }) {
     const { t } = useI18n()
     const store = useStore()
@@ -223,9 +223,7 @@ export default defineComponent({
       () =>
         files.value.length > 0 &&
         files.value.every((file) =>
-          isLocalFile(file)
-            ? file.file.isImage
-            : ['jpg', 'jpeg', 'png'].includes(file.extension ?? '')
+          isLocalFile(file) ? file.file.isImage : isImageExtension(file.extension)
         )
     )
 

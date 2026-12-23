@@ -18,7 +18,7 @@ const SWIPE_RATIO_ACTIVATION = 2
 const SWIPE_OFFSET_X_ACTIVATION = 16
 
 /**
- * Triggers `onSwipe` event when the `offsetX`
+ * Triggers `onSwipe` event once per swipe, when the `offsetX`
  * reaches `SWIPE_TRIGGER_ACTIVATION` value
  */
 const SWIPE_TRIGGER_ACTIVATION = 100
@@ -29,6 +29,7 @@ const SWIPE_TRIGGER_ACTIVATION = 100
  */
 export function useSwipeLeft(onSwipe) {
   const swipeStarted = ref(false)
+  let isTriggered = false
   const elementLeftOffset = ref(0)
 
   const onMove = (e) => {
@@ -49,7 +50,8 @@ export function useSwipeLeft(onSwipe) {
       elementLeftOffset.value = e.touchmoveX - e.touchstartX
     }
 
-    if (swipeStarted.value && offsetX > SWIPE_TRIGGER_ACTIVATION) {
+    if (swipeStarted.value && !isTriggered && offsetX > SWIPE_TRIGGER_ACTIVATION) {
+      isTriggered = true
       onSwipe()
     }
   }
@@ -57,6 +59,7 @@ export function useSwipeLeft(onSwipe) {
   const onSwipeEnd = () => {
     elementLeftOffset.value = 0
     swipeStarted.value = false
+    isTriggered = false
   }
 
   return {
