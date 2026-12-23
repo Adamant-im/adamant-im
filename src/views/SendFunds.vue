@@ -10,6 +10,7 @@
       :reply-to-id="replyToId"
       @send="onSend"
       @error="onError"
+      @cancel="onCancel"
     />
   </navigation-wrapper>
 </template>
@@ -119,6 +120,12 @@ const onSend = (transactionId: string, crypto: CryptoSymbol) => {
   } else {
     router.replace(`/transactions/${crypto}/${transactionId}`)
   }
+}
+
+const onCancel = () => {
+  const userComeFrom = getSafeInternalRedirect(route.query.from)
+
+  if (userComeFrom) router.replace(userComeFrom)
 }
 
 const onError = (message: string) => {

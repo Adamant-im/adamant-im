@@ -10,6 +10,12 @@ exports[`SendFundsForm > renders the correct markup 1`] = `
     info="[object Object]"
     modelvalue="false"
   />
+  <chat-dialog-stub
+    data-v-7dc72237=""
+    modelvalue="false"
+    text="transfer.no_address_text"
+    title="transfer.no_address_title"
+  />
   <div
     data-v-7dc72237=""
     modelvalue="true"

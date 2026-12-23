@@ -5,6 +5,13 @@
       :info="warningOnPartnerInfo"
     />
 
+    <chat-dialog
+      :model-value="noAddressReason !== null"
+      :title="noAddressTitle"
+      :text="noAddressText"
+      @update:model-value="closeNoAddressDialog"
+    />
+
     <v-form ref="form" v-model="validForm" @submit.prevent="confirm">
       <div v-if="addressReadonly" class="fake-input">
         <div class="fake-input__label">
@@ -28,7 +35,9 @@
           {{ readonlyRecipientLabel }}
         </div>
         <div class="fake-input__box">
-          <span class="fake-input__value" dir="ltr">{{ cryptoAddress }}</span>
+          <span class="fake-input__value" dir="ltr">{{
+            isAddressLoading ? HOURGLASS : cryptoAddress
+          }}</span>
         </div>
       </div>
       <v-text-field
@@ -169,7 +178,7 @@
         <v-btn
           :class="`${className}__button`"
           class="a-btn-primary"
-          :disabled="disabledButton"
+          :disabled="disabledButton || isAddressLoading"
           @click="confirm"
         >
           {{ $t('transfer.send_button') }}
@@ -237,6 +246,7 @@ import {
 import { PendingTransactionError } from '@/lib/pending-transactions'
 import { computed, markRaw, nextTick } from 'vue'
 
+import ChatDialog from '@/components/Chat/ChatDialog.vue'
 import QrcodeCapture from '@/components/QrcodeCapture.vue'
 import QrcodeScannerDialog from '@/components/QrcodeScannerDialog.vue'
 import { BigNumber } from 'bignumber.js'
@@ -296,6 +306,7 @@ function validateForm() {
 
 export default {
   components: {
+    ChatDialog,
     QrcodeCapture,
     QrcodeScannerDialog,
     WarningOnPartnerAddressDialog,
@@ -324,7 +335,7 @@ export default {
       type: String
     }
   },
-  emits: ['send', 'error'],
+  emits: ['send', 'error', 'cancel'],
   setup() {
     const store = useStore()
 
@@ -337,6 +348,7 @@ export default {
     return {
       checkIsOnline,
       COMMON_INLINE_SPINNER_SIZE,
+      HOURGLASS: Symbols.HOURGLASS,
       mdiDotsVertical,
       mdiMenuDown
     }
@@ -385,6 +397,9 @@ export default {
     gasEstimateRequest: null,
     confirmedFeeSnapshot: null,
     fetchAddressSeq: 0,
+    isAddressLoading: false,
+    /** Why the wallet address of the partner is unknown: `offline`, `missing` or `null` */
+    noAddressReason: null,
 
     // Account exists check
     account: {
@@ -399,6 +414,17 @@ export default {
   }),
   computed: {
     className: () => 'send-funds-form',
+
+    noAddressTitle() {
+      return this.noAddressReason === 'offline'
+        ? this.$t('transfer.no_address_title_offline')
+        : this.$t('transfer.no_address_title', { crypto: this.currency })
+    },
+    noAddressText() {
+      return this.noAddressReason === 'offline'
+        ? this.$t('transfer.no_address_text_offline', { crypto: this.currency })
+        : this.$t('transfer.no_address_text', { crypto: this.currency })
+    },
 
     /**
      * Label for a textData input
@@ -1248,8 +1274,10 @@ export default {
         const requestedCurrency = this.currency
         const requestedPartner = this.address
         const session = createSessionGuard()
+        const isCurrentRequest = () => session.isActive() && requestSeq === this.fetchAddressSeq
 
-        this.$store
+        this.isAddressLoading = true
+        return this.$store
           .dispatch('partners/fetchAddress', {
             crypto: requestedCurrency,
             partner: requestedPartner,
@@ -1257,14 +1285,16 @@ export default {
           })
           .then((addresses) => {
             if (
-              !session.isActive() ||
-              requestSeq !== this.fetchAddressSeq ||
+              !isCurrentRequest() ||
               this.dialog ||
               this.currency !== requestedCurrency ||
-              this.address !== requestedPartner ||
-              !Array.isArray(addresses) ||
-              addresses.length === 0
+              this.address !== requestedPartner
             ) {
+              return
+            }
+
+            if (!Array.isArray(addresses) || addresses.length === 0) {
+              if (this.addressReadonly) this.noAddressReason = 'missing'
               return
             }
 
@@ -1285,7 +1315,19 @@ export default {
               this.showWarningOnPartnerAddressDialog = true
             }
           })
+          .catch((error) => {
+            logger.log('SendFundsForm', 'warn', 'Failed to get the address of the partner', error)
+            if (isCurrentRequest()) this.noAddressReason = 'offline'
+          })
+          .finally(() => {
+            if (isCurrentRequest()) this.isAddressLoading = false
+          })
       }
+    },
+    /** Without the address the form is of no use, so the user goes back to the chat */
+    closeNoAddressDialog() {
+      this.noAddressReason = null
+      this.$emit('cancel')
     },
     validateMinAmount(amount, currency) {
       const min = getMinAmount(currency)
