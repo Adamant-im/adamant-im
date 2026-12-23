@@ -284,14 +284,15 @@ test.describe('Navigation layout regressions', () => {
     await page.locator('.back-button').click()
     await expect(page).toHaveURL(/\/options$/)
 
-    const restoredRootScrollTop = await page.evaluate(() => {
-      const scrollPane = document.querySelector('.sidebar__layout') as HTMLElement | null
+    // The position is restored a few frames after the route changes
+    const distanceFrom = (top: number | null) =>
+      page.evaluate((expectedTop) => {
+        const scrollPane = document.querySelector('.sidebar__layout')
 
-      return scrollPane ? Math.ceil(scrollPane.scrollTop) : null
-    })
+        return scrollPane ? Math.abs(scrollPane.scrollTop - expectedTop) : Infinity
+      }, top ?? 0)
 
-    expect(restoredRootScrollTop).not.toBeNull()
-    expect(Math.abs((restoredRootScrollTop ?? 0) - (rootScrollTop ?? 0))).toBeLessThanOrEqual(1)
+    await expect.poll(() => distanceFrom(rootScrollTop)).toBeLessThanOrEqual(1)
 
     await page.evaluate(() => {
       const item = document.querySelector('.actions-list .v-list-item') as HTMLElement | null
@@ -300,21 +301,7 @@ test.describe('Navigation layout regressions', () => {
     await expect(page).toHaveURL(/\/options\/nodes$/)
     await expect(page.locator('.settings-table-shell')).toBeVisible()
 
-    const restoredChildScrollTop = await page.evaluate(async () => {
-      const scrollPane = document.querySelector('.sidebar__layout') as HTMLElement | null
-
-      if (!scrollPane) {
-        return null
-      }
-
-      await new Promise((resolve) => window.requestAnimationFrame(() => resolve(undefined)))
-      await new Promise((resolve) => window.requestAnimationFrame(() => resolve(undefined)))
-
-      return Math.ceil(scrollPane.scrollTop)
-    })
-
-    expect(restoredChildScrollTop).not.toBeNull()
-    expect(Math.abs((restoredChildScrollTop ?? 0) - (childScrollTop ?? 0))).toBeLessThanOrEqual(1)
+    await expect.poll(() => distanceFrom(childScrollTop)).toBeLessThanOrEqual(1)
   })
 
   test('resets settings scroll state after logout and starts from the top on relogin', async ({
