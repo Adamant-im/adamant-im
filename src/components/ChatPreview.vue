@@ -76,6 +76,12 @@
       <!-- Attachment -->
       <template v-else-if="isAttachment">
         <v-list-item-subtitle :class="`${className}__subtitle`">
+          <v-icon
+            v-if="isOutgoingTransaction"
+            :icon="admStatusIcon"
+            :size="CHAT_PREVIEW_STATUS_ICON_SIZE"
+            :class="[`${className}__status-icon`, `${className}__status-icon--leading`]"
+          />
           {{ attachmentText }}
         </v-list-item-subtitle>
       </template>
