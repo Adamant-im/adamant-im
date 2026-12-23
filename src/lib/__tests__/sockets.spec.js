@@ -104,4 +104,34 @@ describe('SocketClient subscriptions', () => {
 
     client.destroy()
   })
+
+  it('connects again when the user turns sockets back on', () => {
+    vi.useFakeTimers()
+
+    const client = new SocketClient()
+    client.setNodes([
+      {
+        hostname: 'node.example',
+        wsProtocol: 'wss:',
+        wsPortNeeded: false,
+        online: true,
+        active: true,
+        outOfSync: false,
+        socketSupport: true,
+        hasMinNodeVersion: true,
+        hasSupportedProtocol: true
+      }
+    ])
+    client.setSocketEnabled(true)
+    client.init('U123456')
+    client.setSocketEnabled(false)
+    vi.advanceTimersByTime(client.REVISE_CONNECTION_TIMEOUT * 2)
+    expect(connection.close).toHaveBeenCalledTimes(1)
+    expect(io).toHaveBeenCalledTimes(1)
+
+    client.setSocketEnabled(true)
+
+    expect(io).toHaveBeenCalledTimes(2)
+    client.destroy()
+  })
 })
