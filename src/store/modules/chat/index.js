@@ -156,7 +156,25 @@ const getReactionsByMessageId = cachePerChat((chat) => {
   return reactions
 })
 
+/** Messages about transfers of other coins by the hash of the transfer */
+const getMessagesByHash = cachePerChat(
+  (chat) =>
+    new Map(chat.messages.filter(({ hash }) => hash).map((message) => [message.hash, message]))
+)
+
 const getters = {
+  /**
+   * Returns the message about a transfer of another coin.
+   * @param {string} hash Hash of the transfer
+   * @returns {Message | undefined}
+   */
+  messageByHash: (state) => (hash) => {
+    for (const chat of Object.values(state.chats)) {
+      const message = getMessagesByHash(chat).get(hash)
+      if (message) return message
+    }
+  },
+
   /**
    * Returns partner IDs.
    * @returns {string[]}

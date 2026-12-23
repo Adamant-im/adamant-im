@@ -40,12 +40,7 @@ export function useBalanceCheck() {
     return isSame ? previous : next
   })
 
-  const updateBalance = async () => {
-    await store.dispatch('requestBalanceUpdate')
-    await store.dispatch('updateBalance', {
-      requestedByUser: true
-    })
-  }
+  const updateBalance = () => store.dispatch('updateAllBalances')
 
   watch(isOnline, async (newValue) => {
     if (newValue) {

@@ -62,7 +62,7 @@ describe('useBalanceCheck', () => {
   it('updates the balances when the nodes of one more coin are back', async () => {
     nodes[1].status = 'online'
     await nextTick()
-    expect(store.dispatch).toHaveBeenCalledWith('updateBalance', { requestedByUser: true })
+    expect(store.dispatch).toHaveBeenCalledWith('updateAllBalances')
 
     store.dispatch.mockClear()
     nodes[1].status = 'offline'

@@ -445,18 +445,7 @@ export default {
         )
       }
 
-      // If crypto is not ADM: we have to scan all the messages
-      const admTx = {}
-      Object.values(this.$store.state.chat.chats).some((chat) => {
-        Object.values(chat.messages).some((msg) => {
-          if (msg.hash && msg.hash === this.id) {
-            Object.assign(admTx, msg)
-          }
-          return !!admTx.id
-        })
-        return !!admTx.id
-      })
-      return admTx
+      return this.$store.getters['chat/messageByHash'](this.id) || {}
     },
     getHistoryRates() {
       this.$store.dispatch('rate/getHistoryRates', {

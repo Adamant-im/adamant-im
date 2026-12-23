@@ -30,7 +30,7 @@
         <transaction-list-item
           v-for="(transaction, i) in transactions"
           :id="transaction.id"
-          :key="i"
+          :key="`${crypto}:${transaction.id ?? i}`"
           :sender-id="sender(transaction)"
           :recipient-id="recipient(transaction)"
           :timestamp="transaction.timestamp || NaN"
@@ -76,6 +76,8 @@ import { useI18n } from 'vue-i18n'
 import navigationGuard from '@/router/navigationGuard'
 import { CoinTransaction } from '@/lib/nodes/types/transaction'
 import { NodeStatusResult } from '@/lib/nodes/abstract.node'
+import { getCoinNodeType } from '@/lib/nodes/utils/getCoinNodeType'
+import { logger } from '@/utils/devTools/logger'
 
 const props = withDefaults(
   defineProps<{
@@ -132,7 +134,7 @@ const transactions = computed(() => {
 })
 const hasTransactions = computed(() => transactions.value && transactions.value.length > 0)
 const nodes = computed<NodeStatusResult[]>(
-  () => store.getters[`nodes/${props.crypto.toLowerCase()}`]
+  () => store.getters[`nodes/${getCoinNodeType(props.crypto)}`]
 )
 const areNodesDisabled = computed(() => nodes.value?.some((node) => node.status === 'disabled'))
 const areNodesOnline = computed(() => nodes.value?.some((node) => node.status === 'online'))
@@ -188,6 +190,12 @@ const getNewTransactions = () => {
   }
 }
 
+const getOldTransactions = () =>
+  store.dispatch(`${cryptoModule.value}/getOldTransactions`).catch((err) => {
+    // They are requested again on the next scroll
+    logger.log('Transactions', 'warn', err)
+  })
+
 const onScroll = (event: Event) => {
   if (isRestoringAccountScroll.value) {
     return
@@ -201,7 +209,7 @@ const onScroll = (event: Event) => {
 
   // If we've scrolled to the very bottom, fetch the older transactions from server
   if (!isOlderLoading.value && height + scrollPosition >= scrollHeight) {
-    store.dispatch(`${cryptoModule.value}/getOldTransactions`)
+    getOldTransactions()
   }
   // If we've scrolled to the very top, fetch the recent transactions from server
   if (!isRecentLoading.value && scrollPosition === 0) {
@@ -263,10 +271,14 @@ const goToChat = (partnerId: string) => {
   })
 }
 
-const handleLoading = (isConnected: boolean) => {
-  if (isConnected && isRecentLoading.value) getNewTransactions()
-  if (isConnected && isOlderLoading.value)
-    store.dispatch(`${cryptoModule.value}/getOldTransactions`)
+const isAccountReady = computed(() => !isLoginViaPassword.value || isIDBReady.value)
+
+/** Continues loading once the connection is back. A failed first request has to be repeated too */
+const resumeLoading = () => {
+  if (!isAccountReady.value) return
+
+  if (isRecentLoading.value || !isFulfilled.value) getNewTransactions()
+  if (isOlderLoading.value) getOldTransactions()
 }
 
 const addScrollListener = () => {
@@ -277,7 +289,7 @@ const removeScrollListener = () => {
 }
 
 onMounted(() => {
-  if (!isLoginViaPassword.value || isIDBReady.value) {
+  if (isAccountReady.value) {
     getNewTransactions()
   }
 
@@ -323,13 +335,12 @@ const onHasViewChange = async (nextHasView: boolean, previousHasView: boolean) =
 
 watch(hasView, onHasViewChange)
 
-watch(isOnline, (online) => {
-  if (props.crypto !== 'ADM') handleLoading(online as boolean)
-})
-
-watch(areNodesOnline, (nodesOnline) => {
-  if (props.crypto === 'ADM') handleLoading(nodesOnline)
-})
+watch(
+  () => isOnline.value && areNodesOnline.value,
+  (isConnected) => {
+    if (isConnected) resumeLoading()
+  }
+)
 
 watch(isIDBReady, (newVal) => {
   if (newVal) {

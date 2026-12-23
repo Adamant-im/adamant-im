@@ -124,7 +124,7 @@ const createSpecificActions = (api) => ({
   requestBalanceUpdate: {
     root: true,
     handler({ dispatch }) {
-      dispatch('updateBalance')
+      return dispatch('updateBalance')
     }
   },
 

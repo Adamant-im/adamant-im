@@ -99,4 +99,16 @@ describe('Store: chat messages', () => {
   it('creates unique local IDs', () => {
     expect(new Set(Array.from({ length: 100 }, createLocalId)).size).toBe(100)
   })
+
+  it('finds the message about a transfer of another coin by its hash', () => {
+    expect(store.getters['chat/messageByHash']('0xabc')).toBeUndefined()
+
+    push({ id: '1', timestamp: 1 })
+    push({ id: '2', timestamp: 2, type: 'ETH', hash: '0xabc', message: 'For coffee' })
+
+    expect(store.getters['chat/messageByHash']('0xabc')).toMatchObject({
+      id: '2',
+      message: 'For coffee'
+    })
+  })
 })
