@@ -148,6 +148,8 @@ const { resume, pause } = useTimeoutPoll(async () => {
 }, BALANCE_UPDATE_INTERVAL_MS)
 
 onMounted(() => {
+  // Balances of hidden coins are not updated until this screen is open
+  void store.dispatch('updateAllBalances')
   resume()
 })
 

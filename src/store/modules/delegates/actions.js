@@ -1,5 +1,6 @@
 import * as constants from '../../../lib/constants'
 import * as admApi from '../../../lib/adamant-api'
+import { createSessionGuard } from '@/lib/accountSession'
 import { logger } from '@/utils/devTools/logger'
 
 const UNCONFIRMED_POLL_INTERVAL_MS = 3000
@@ -19,7 +20,7 @@ function _getDelegates(
   offset = 0,
   votes = []
 ) {
-  admApi.getDelegates(limit, offset).then((response) => {
+  return admApi.getDelegates(limit, offset).then((response) => {
     if (response.success && Array.isArray(response.delegates)) {
       for (const delegate of response.delegates) {
         if (!admApi.isPublicKeyBoundToAddress(delegate.address, delegate.publicKey)) {
@@ -111,33 +112,32 @@ export default {
           constants.Delegates.ACTIVE_DELEGATES,
           i * constants.Delegates.ACTIVE_DELEGATES,
           votes
-        )
+        ).catch((err) => logger.log('actions', 'warn', err))
       }
     } catch (err) {
       logger.log('actions', 'warn', err)
     }
   },
-  voteForDelegates(context, payload) {
+  /**
+   * Sends the votes and reloads the delegates.
+   * @returns {Promise<void>} rejects if the votes were not accepted, the choice is kept then
+   */
+  async voteForDelegates(context, payload) {
+    const session = createSessionGuard()
+
+    const response = await admApi.voteForDelegates(payload.votes)
+    if (!response?.success) {
+      throw new Error(response?.error || 'Vote failed')
+    }
+    if (!session.isActive()) return
+
     context.commit('reset')
-    // context.commit('ajax_start', null, { root: true })
-    admApi.voteForDelegates(payload.votes).then((response) => {
-      if (response.success) {
-        context.commit('set_last_transaction_status', false)
-        // removing an UI waiting state if transaction confirmation run to much time
-        window.setTimeout(() => {
-          // context.commit('ajax_end', null, { root: true })
-          context.dispatch('getDelegates', { address: payload.address })
-        }, 15000)
-        checkUnconfirmedTransactions(context)
-      } else {
-        context.commit(
-          'send_error',
-          { msg: response?.body?.error || response?.error || 'Vote failed' },
-          { root: true }
-        )
-        context.dispatch('getDelegates', { address: payload.address })
-      }
-    })
+    context.commit('set_last_transaction_status', false)
+    // removing an UI waiting state if transaction confirmation run to much time
+    window.setTimeout(() => {
+      if (session.isActive()) context.dispatch('getDelegates', { address: payload.address })
+    }, 15000)
+    checkUnconfirmedTransactions(context)
   },
   getForgingTimeForDelegate(context, delegate) {
     admApi.getNextForgers().then((response) => {

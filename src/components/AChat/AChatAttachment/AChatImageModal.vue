@@ -68,8 +68,10 @@ import { FileOpener } from '@capacitor-community/file-opener'
 
 import AChatImageModalItem from './AChatImageModalItem.vue'
 import AChatModalFile from './AChatModalFile.vue'
+import { useAttachmentPublicKey } from '@/components/AChat/hooks/useAttachmentPublicKey'
 import { NormalizedChatMessageTransaction } from '@/lib/chat/helpers'
 import { FileAsset } from '@/lib/adamant-api/asset'
+import { isImageExtension } from '@/lib/files'
 import {
   buildSafeAttachmentFileName,
   getNativeAttachmentPath,
@@ -394,11 +396,7 @@ export default {
       closeModal()
     }
 
-    const publicKey = computed(() =>
-      props.transaction.senderId === store.state.address
-        ? props.transaction.recipientPublicKey
-        : props.transaction.senderPublicKey
-    )
+    const publicKey = useAttachmentPublicKey(() => props.transaction)
 
     const downloading = ref(false)
     const downloadFile = async () => {
@@ -437,7 +435,7 @@ export default {
     }
 
     const isTypeImage = (file: FileAsset) => {
-      return file.extension ? ['jpg', 'jpeg', 'png'].includes(file.extension) : false
+      return isImageExtension(file.extension)
     }
 
     return {

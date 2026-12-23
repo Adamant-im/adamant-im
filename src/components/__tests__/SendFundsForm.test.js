@@ -1,4 +1,4 @@
-import { vi, describe, it, beforeEach, expect } from 'vitest'
+import { vi, describe, it, beforeEach, afterEach, expect } from 'vitest'
 global.config = new Proxy(
   {},
   {
@@ -113,7 +113,7 @@ vi.mock('@/lib/nodes/rate-info-service/index', () => ({
 vi.mock('@/lib/bitcoin/btc-base-api', () => ({ default: vi.fn() }))
 vi.mock('./__mocks__/plugins/i18n', () => ({ default: { t: (k) => k, tc: (k) => k } }))
 
-import { shallowMount } from '@vue/test-utils'
+import { flushPromises, shallowMount } from '@vue/test-utils'
 import { nextTick } from 'vue'
 import { createStore } from 'vuex'
 import { createI18n } from 'vue-i18n'
@@ -1115,5 +1115,54 @@ describe('SendFundsForm', () => {
       expect(validateNaturalUnits(0.000000001, 'ADM')).toBe(false)
       expect(validateNaturalUnits(1, 'ADM')).toBe(true)
     })
+  })
+
+  describe('wallet address of the partner', () => {
+    const PARTNER = 'U123456'
+    const openForm = (fetchAddress) => {
+      vi.spyOn(store, 'dispatch').mockImplementation((type) =>
+        type === 'partners/fetchAddress' ? fetchAddress() : Promise.resolve()
+      )
+
+      return shallowMount(SendFundsForm, {
+        global: { plugins: [store, i18n, vuetify], mocks: { $route: { query: {} } } },
+        props: { cryptoCurrency: 'ETH', recipientAddress: PARTNER, addressReadonly: true }
+      })
+    }
+
+    afterEach(() => {
+      vi.restoreAllMocks()
+    })
+
+    it('is requested by the form, which cannot be sent until the address is known', async () => {
+      let resolveAddress
+      const wrapper = openForm(() => new Promise((resolve) => (resolveAddress = resolve)))
+      expect(wrapper.vm.isAddressLoading).toBe(true)
+
+      resolveAddress(['0x90f8bf6a479f320ead074411a4b0e7944ea8c9c1'])
+      await flushPromises()
+
+      expect(wrapper.vm.isAddressLoading).toBe(false)
+      expect(wrapper.vm.noAddressReason).toBe(null)
+      expect(wrapper.vm.cryptoAddress).toBe('0x90f8bf6a479f320ead074411a4b0e7944ea8c9c1')
+    })
+
+    it.each([
+      ['missing', () => Promise.resolve(false)],
+      ['offline', () => Promise.reject(new Error('All ADM nodes are offline'))]
+    ])(
+      'tells that it is %s and lets the user go back to the chat',
+      async (reason, fetchAddress) => {
+        const wrapper = openForm(fetchAddress)
+        await flushPromises()
+        expect(wrapper.vm.noAddressReason).toBe(reason)
+        expect(wrapper.vm.isAddressLoading).toBe(false)
+
+        wrapper.vm.closeNoAddressDialog()
+
+        expect(wrapper.vm.noAddressReason).toBe(null)
+        expect(wrapper.emitted('cancel')).toHaveLength(1)
+      }
+    )
   })
 })

@@ -161,6 +161,7 @@ const submit = () => {
 
       await store.dispatch('removePassword')
       logger.log('password-set-dialog', 'warn', err)
+      store.dispatch('snackbar/show', { message: t('errors.something_went_wrong') })
     })
     .finally(() => {
       password.value = ''

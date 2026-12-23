@@ -51,4 +51,21 @@ describe('useSwipeLeft', () => {
     expect(onSwipe).not.toHaveBeenCalled()
     expect(offset).toBe(0)
   })
+
+  it('replies once per swipe, however long it is', () => {
+    applyLocale('en')
+    const onSwipe = vi.fn()
+    const { onMove, onSwipeEnd } = useSwipeLeft(onSwipe)
+    const move = (touchmoveX) =>
+      onMove({ touchstartX: 300, touchmoveX, touchstartY: 300, touchmoveY: 300 })
+
+    move(190)
+    move(150)
+    move(110)
+    expect(onSwipe).toHaveBeenCalledOnce()
+
+    onSwipeEnd()
+    move(190)
+    expect(onSwipe).toHaveBeenCalledTimes(2)
+  })
 })

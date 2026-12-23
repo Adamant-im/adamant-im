@@ -99,7 +99,7 @@ describe('LoginForm.vue', () => {
       }
     })
 
-    const promise = wrapper.vm.login()
+    const promise = wrapper.vm.login('correct passphrase')
     await expect(promise).resolves.toEqual(true)
 
     expect(wrapper.emitted().login).toBeTruthy()
@@ -113,9 +113,7 @@ describe('LoginForm.vue', () => {
       }
     })
 
-    wrapper.vm.passphrase = 'incorrect passphrase'
-
-    const promise = wrapper.vm.login()
+    const promise = wrapper.vm.login('incorrect passphrase')
 
     try {
       await promise
@@ -142,5 +140,22 @@ describe('LoginForm.vue', () => {
     // antifreeze
     wrapper.vm.antiFreeze()
     expect(wrapper.vm.showSpinner).toBe(false)
+  })
+
+  it('accepts a pasted passphrase with extra spaces and capitals, and submits it once', () => {
+    const passphrase =
+      'abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about'
+    const wrapper = mount(LoginForm, {
+      shallow: true,
+      props: { modelValue: ` ${passphrase.replace('abandon', 'Abandon')}\n` },
+      global: { plugins: [i18n, store] }
+    })
+    const dispatch = vi.spyOn(store, 'dispatch')
+
+    wrapper.vm.submit()
+    wrapper.vm.submit()
+
+    expect(dispatch.mock.calls).toEqual([['login', passphrase]])
+    expect(wrapper.emitted().error).toBeUndefined()
   })
 })

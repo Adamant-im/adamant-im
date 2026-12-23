@@ -41,21 +41,24 @@ export function useFormattedDate() {
     startToday.setHours(0, 0, 0, 0)
 
     const date = new Date(timestamp)
-    if (date.getTime() > startToday.getTime()) {
+    if (date.getTime() >= startToday.getTime()) {
       return t('chats.date_today') + ', ' + getTime(date)
     }
 
-    const startYesterday = new Date(startToday.getTime() - 86400000)
-    if (date.getTime() > startYesterday.getTime()) {
+    // A day may last 23 or 25 hours when the clocks change
+    const startYesterday = new Date(startToday)
+    startYesterday.setDate(startYesterday.getDate() - 1)
+    if (date.getTime() >= startYesterday.getTime()) {
       return t('chats.date_yesterday') + ', ' + getTime(date)
     }
 
-    let options: Record<string, unknown> = { weekday: 'short' }
-    if (Date.now() - timestamp > 4 * 3600 * 24 * 1000) {
-      options = { day: 'numeric', month: 'short' }
-    }
+    const isRecent = Date.now() - timestamp <= 4 * 3600 * 24 * 1000
+    const options: Intl.DateTimeFormatOptions = isRecent
+      ? { weekday: 'short' }
+      : { day: 'numeric', month: 'short' }
 
-    if (startToday.getFullYear() !== date.getFullYear()) {
+    // A weekday of the last days is clear without a year, even right after the New Year
+    if (!isRecent && startToday.getFullYear() !== date.getFullYear()) {
       options.year = 'numeric'
     }
 

@@ -3,8 +3,12 @@ import { MAX_FILE_EXTENSION_DISPLAY_LENGTH } from '@/lib/constants'
 /**
  * Format size in a human-readable format.
  * @param size - Size of the file in bytes
+ * @returns An empty string if the size is unknown
  */
-export function formatBytes(size: number) {
+export function formatBytes(size?: number | null) {
+  // The sender of a file may leave its size out
+  if (typeof size !== 'number' || !Number.isFinite(size)) return ''
+
   if (size < 1024) {
     return size + ' B'
   } else if (size < 1024 ** 2) {
@@ -27,6 +31,17 @@ export function extractFileExtension(fileName: string) {
   }
 
   return fileName.split('.').at(-1)
+}
+
+/** Images that every supported browser can show */
+const IMAGE_EXTENSIONS = ['jpg', 'jpeg', 'png', 'gif', 'webp']
+
+/**
+ * Whether a received file can be shown as an image. SVG is left out on purpose: it is a document
+ * that may contain scripts and links.
+ */
+export function isImageExtension(extension?: string | null) {
+  return IMAGE_EXTENSIONS.includes(extension?.toLowerCase() ?? '')
 }
 
 export function formatFileExtension(extension?: string) {

@@ -139,7 +139,12 @@ const resizeHandler = () => {
   currentClientHeight.value = messagesRef.value.clientHeight
 }
 
-const resizeObserver = ref(new ResizeObserver(resizeHandler))
+const updatePlaceholderHeight = () => {
+  placeholderHeight.value = placeholderRef.value?.clientHeight || 0
+}
+
+const resizeObserver = new ResizeObserver(resizeHandler)
+const placeholderResizeObserver = new ResizeObserver(updatePlaceholderHeight)
 
 const emitScroll = throttle(() => emit('scroll', currentScrollTop.value, isScrolledToBottom()), 200)
 
@@ -249,23 +254,19 @@ onMounted(() => {
   messagesRef.value?.addEventListener('scroll', onScroll)
   if (messagesRef.value) {
     currentClientHeight.value = messagesRef.value.clientHeight
-    resizeObserver.value.observe(messagesRef.value)
+    resizeObserver.observe(messagesRef.value)
   }
 
-  const updatePlaceholderHeight = () => {
-    placeholderHeight.value = placeholderRef.value?.clientHeight || 0
-  }
   updatePlaceholderHeight()
   if (placeholderRef.value) {
-    new ResizeObserver(updatePlaceholderHeight).observe(placeholderRef.value)
+    placeholderResizeObserver.observe(placeholderRef.value)
   }
 })
 
 onBeforeUnmount(() => {
   messagesRef.value?.removeEventListener('scroll', onScroll)
-  if (messagesRef.value) {
-    resizeObserver.value.unobserve(messagesRef.value)
-  }
+  resizeObserver.disconnect()
+  placeholderResizeObserver.disconnect()
 })
 
 defineExpose({

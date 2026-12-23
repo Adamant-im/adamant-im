@@ -220,9 +220,10 @@ describe('AChat UI style contract', () => {
     )
 
     expect(listContent).toContain('--a-chat-message-actions-list-offset-top')
-    expect(listContent).toContain("t('chats.chat_actions.retry')")
+    // Both menus share one list of actions, so that a failed message can be retried from either
+    expect(listContent).toContain('useMessageActions(() => props.transaction)')
     expect(listContent).toContain('chatActionSurface.a-chat-action-surface()')
-    expect(menuContent).toContain("t('chats.chat_actions.retry')")
+    expect(menuContent).toContain('useMessageActions(() => props.transaction)')
     expect(menuContent).toContain('--a-chat-message-actions-menu-overlay-inset-inline')
     expect(menuContent).toContain('chatActionSurface.a-chat-action-surface()')
     expect(menuContent).toContain('--a-chat-message-actions-menu-list-min-width')

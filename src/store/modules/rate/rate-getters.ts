@@ -2,35 +2,21 @@ import { GetterTree } from 'vuex'
 import { RootState } from '@/store/types'
 import { RateState } from '@/store/modules/rate/types'
 
+/** Shown instead of an amount while its rate is not known */
+const UNKNOWN_AMOUNT = '…'
+
 export const getters: GetterTree<RateState, RootState> = {
-  ratesBySeconds: (state) => (timestamp: number) => {
-    return state.historyRates[timestamp];
-  },
-  historyRateAmount: (state, { ratesBySeconds }) => (timestamp: number, amount: number, crypto: string, currency: string) => {
-    return ratesBySeconds(timestamp)[`${crypto}/${currency}`] * amount
-  },
   historyRate:
-    (state, { ratesBySeconds, historyRateAmount }, rootState) => (timestamp: number, amount: number, crypto: string) => {
-      const fiatCurrency = rootState.options.currentRate
+    (state, getters, rootState) => (timestamp: number, amount: number, crypto: string) => {
+      const currency = rootState.options.currentRate
+      const fiatAmount = Number(state.historyRates[timestamp]?.[`${crypto}/${currency}`]) * amount
 
-      const calculatedRatesBySeconds = ratesBySeconds(timestamp);
-
-      if (calculatedRatesBySeconds) {
-        const calculatedHistoryAmount = historyRateAmount(timestamp, amount, crypto, fiatCurrency);
-
-        if (!isNaN(calculatedHistoryAmount)) {
-          return  `${calculatedHistoryAmount.toFixed(
-            2
-          )} ${fiatCurrency}`
-        }
-      }
-
-      return  `� ${fiatCurrency}`
+      return `${isNaN(fiatAmount) ? UNKNOWN_AMOUNT : fiatAmount.toFixed(2)} ${currency}`
     },
   rate: (state, getters, rootState) => (amount: number, crypto: string) => {
-    const currentCurrency = rootState.options.currentRate
-    const store = state.rates[`${crypto}/${currentCurrency}`]
-    const rate = store * amount
-    return isNaN(rate) ? '�' : `${rate.toFixed(2)} ${currentCurrency}`
+    const currency = rootState.options.currentRate
+    const fiatAmount = state.rates[`${crypto}/${currency}`] * amount
+
+    return isNaN(fiatAmount) ? UNKNOWN_AMOUNT : `${fiatAmount.toFixed(2)} ${currency}`
   }
 }

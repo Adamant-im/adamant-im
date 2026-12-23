@@ -239,3 +239,14 @@ export function attachmentAsset(
     storage: { id: 'ipfs' }
   }
 }
+
+/**
+ * Reply to a message with files
+ * @see https://aips.adamant.im/AIPS/aip-16
+ */
+export function replyWithAttachmentAsset(replyToId: string, attachment: AttachmentAsset) {
+  return {
+    replyto_id: replyToId,
+    reply_message: attachment
+  }
+}

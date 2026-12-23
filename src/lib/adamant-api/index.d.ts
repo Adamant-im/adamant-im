@@ -82,7 +82,11 @@ export function getCurrentAccount(): Promise<CurrentAccount>
 
 export function isReady(): boolean
 
+export function isPublicKeyBoundToAddress(address: string, publicKey: string): boolean
+
 export function getPublicKey(address: string): Promise<string>
+
+export function getCachedPublicKey(address: string): string | undefined
 
 export type SendMessageParams = {
   to: string // address

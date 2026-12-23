@@ -1,6 +1,7 @@
 import dbPromise from '@/lib/idb/db'
 import { deriveStorageKey, encrypt, decrypt } from '../crypto'
 import { hexToBytes } from '@/lib/hex'
+import { toPersistedChat } from '../persistedChat'
 
 const storeName = 'chatList'
 
@@ -208,7 +209,7 @@ export default {
       tx.objectStore(storeName).put({
         name: deriveStorageKey(storeName, name),
         chatId: encrypt(name),
-        value: encrypt(value)
+        value: encrypt(toPersistedChat(value))
       })
 
       return tx.done
@@ -228,7 +229,7 @@ export default {
         tx.objectStore(storeName).put({
           name: deriveStorageKey(storeName, name),
           chatId: encrypt(name),
-          value: encrypt(value)
+          value: encrypt(toPersistedChat(value))
         })
       })
 

@@ -108,7 +108,6 @@
 import { computed, defineComponent, onMounted, onBeforeUnmount, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useStore } from 'vuex'
-import type { IScannerControls } from '@zxing/browser'
 
 import { Scanner } from '@/lib/zxing'
 import SafeHtml from '@/components/common/SafeHtml'
@@ -143,11 +142,12 @@ export default defineComponent({
 
     const videoElement = ref<HTMLVideoElement | null>(null)
     const cameraStatus = ref<CameraStatus>('waiting')
-    const scanner = ref<Scanner | null>(null)
+    let scanner: Scanner | null = null
     const cameras = ref<MediaDeviceInfo[]>([])
     const currentCamera = ref<number | null>(null)
     const noStreamDetails = ref<string | null>(null)
-    const scannerControls = ref<IScannerControls | null>(null)
+    let isUnmounted = false
+    let isScanned = false
 
     const show = computed<boolean>({
       get() {
@@ -168,26 +168,27 @@ export default defineComponent({
 
     const init = async () => {
       try {
-        scanner.value = new Scanner({
+        scanner = new Scanner({
           videoElement: videoElement.value!
         })
 
-        await scanner.value.init()
-        cameras.value = await scanner.value.getCameras()
+        await scanner.init()
+        const foundCameras = await scanner.getCameras()
+        if (!isUnmounted) cameras.value = foundCameras
       } catch (error) {
+        if (isUnmounted) return
         cameraStatus.value = 'nocamera'
         onError(error as Error)
       }
     }
 
-    const destroyScanner = () => {
-      if (!scannerControls.value) return
-      return scanner.value?.stop(scannerControls.value)
-    }
-
     const onScan = (content: string) => {
+      // The same code may be decoded again before the camera is off
+      if (isScanned) return
+
+      isScanned = true
+      scanner?.stop()
       emit('scan', content)
-      destroyScanner()
       show.value = false
     }
 
@@ -209,12 +210,13 @@ export default defineComponent({
     })
 
     watch(currentCamera, () => {
-      void scanner.value?.start(
-        currentCamera.value,
-        (result, _, controls) => {
-          if (result) onScan(result.getText()) // text is private field for zxing/browser
+      // Until the user allows the camera, the browser does not tell which of them is the back one
+      const useFrontCamera = cameras.value.length > 1 && currentCamera.value === 0
 
-          if (controls) scannerControls.value = controls
+      void scanner?.start(
+        useFrontCamera,
+        (result) => {
+          if (result) onScan(result.getText()) // text is private field for zxing/browser
         },
         (error) => {
           if (error.name === 'NotAllowedError') {
@@ -234,7 +236,8 @@ export default defineComponent({
     })
 
     onBeforeUnmount(() => {
-      destroyScanner()
+      isUnmounted = true
+      scanner?.stop()
     })
 
     return {

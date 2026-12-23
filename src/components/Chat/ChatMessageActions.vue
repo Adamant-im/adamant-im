@@ -9,7 +9,7 @@
   >
     <template #top>
       <transition name="slide-y-reverse-transition" mode="out-in">
-        <AChatMessageStatusNote v-if="isRejectedOutgoingMessage" key="rejected-status-note" />
+        <AChatMessageStatusNote v-if="isRejected" key="rejected-status-note" />
 
         <EmojiPicker
           v-else-if="showEmojiPicker"
@@ -20,7 +20,7 @@
         />
 
         <AChatReactionSelect
-          v-else
+          v-else-if="canRefer"
           key="reaction-select"
           :transaction="transaction"
           @reaction:add="sendReaction"
@@ -43,7 +43,6 @@
 </template>
 
 <script setup lang="ts">
-import { computed } from 'vue'
 import { NormalizedChatMessageTransaction } from '@/lib/chat/helpers'
 import EmojiPicker from '@/components/EmojiPicker.vue'
 import {
@@ -52,9 +51,7 @@ import {
   AChatMessageActionsDropdown,
   AChatMessageStatusNote
 } from '@/components/AChat'
-import { TransactionStatus } from '@/lib/constants'
-import { useStore } from 'vuex'
-import { isStringEqualCI } from '@/lib/textHelpers'
+import { useMessageActions } from '@/components/AChat/hooks/useMessageActions'
 
 const props = defineProps<{
   transaction: NormalizedChatMessageTransaction
@@ -73,13 +70,7 @@ const emit = defineEmits<{
   (e: 'update:showEmojiPicker', value: boolean): void
 }>()
 
-const store = useStore()
-const isRejectedOutgoingMessage = computed(
-  () =>
-    props.transaction.type === 'message' &&
-    props.transaction.status === TransactionStatus.REJECTED &&
-    isStringEqualCI(props.transaction.senderId, store.state.address)
-)
+const { isRejected, canRefer } = useMessageActions(() => props.transaction)
 
 const toggleActionsDropdown = (open: boolean) => {
   emit('open:change', open, props.transaction)

@@ -15,7 +15,7 @@
       :partner-id="partnerId"
     >
       <template #avatar v-if="showPartnerReactionAvatar && reaction.senderId === partnerId">
-        <chat-avatar :user-id="partnerId" :size="CHAT_REACTION_AVATAR_SIZE" />
+        <chat-avatar :user-id="partnerId" :size="CHAT_REACTION_AVATAR_SIZE" use-public-key />
       </template>
     </a-chat-reaction>
   </div>
@@ -25,9 +25,8 @@
 import { usePartnerId } from '@/components/AChat/hooks/usePartnerId'
 import { isIncomingMessage } from '@/components/AChat/helpers/isIncomingMessage'
 import { isEmptyReaction, NormalizedChatMessageTransaction } from '@/lib/chat/helpers'
-import { computed, PropType, watch } from 'vue'
+import { computed, PropType } from 'vue'
 import { useStore } from 'vuex'
-import { vibrate } from '@/lib/vibrate'
 import { isStringEqualCI } from '@/lib/textHelpers'
 import { CHAT_REACTION_AVATAR_SIZE } from '@/components/AChat/helpers/uiMetrics'
 import AChatReaction from './AChatReaction.vue'
@@ -77,14 +76,6 @@ const reactions = computed(() => {
 
   return list.sort((left, right) => left.timestamp - right.timestamp)
 })
-
-watch(
-  () => store.getters['chat/numOfNewMessages'](partnerId.value),
-  (numOfNewMessages) => {
-    if (numOfNewMessages > 0) vibrate.veryShort()
-  },
-  { immediate: true }
-)
 </script>
 
 <style lang="scss">

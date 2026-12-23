@@ -69,6 +69,7 @@ import { useRouter } from 'vue-router'
 import { isAxiosError } from 'axios'
 import { isAllNodesOfflineError, isAllNodesDisabledError } from '@/lib/nodes/utils/errors'
 import { SessionChangedError } from '@/lib/accountSession'
+import { normalizePassphrase } from '@/lib/passphrase'
 import { mdiEye, mdiEyeOff } from '@mdi/js'
 import { useSaveCursor } from '@/hooks/useSaveCursor'
 import { logger } from '@/utils/devTools/logger'
@@ -123,14 +124,18 @@ const passphrase = computed({
 })
 
 const submit = () => {
-  if (!validateMnemonic(passphrase.value, wordlist)) {
+  // Enter may be pressed again while the first attempt is in progress
+  if (showSpinner.value) return
+
+  const normalizedPassphrase = normalizePassphrase(passphrase.value)
+  if (!validateMnemonic(normalizedPassphrase, wordlist)) {
     return emit('error', t('login.invalid_passphrase'))
   }
   freeze()
-  login()
+  login(normalizedPassphrase)
 }
-const login = () => {
-  const promise = store.dispatch('login', passphrase.value)
+const login = (normalizedPassphrase: string) => {
+  const promise = store.dispatch('login', normalizedPassphrase)
   promise
     .then(() => {
       emit('login')

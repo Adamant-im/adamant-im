@@ -96,7 +96,8 @@ describe('TransactionListItem.vue', () => {
             getters: {
               'rate/historyRate': () => '42.00 USD',
               'partners/displayName': () => '',
-              'chat/isPartnerInChatList': () => false
+              'chat/isPartnerInChatList': () => false,
+              'chat/messageByHash': () => undefined
             },
             dispatch: dispatchSpy
           }
@@ -167,7 +168,8 @@ describe('TransactionListItem.vue', () => {
             getters: {
               'rate/historyRate': () => '42.00 USD',
               'partners/displayName': () => '',
-              'chat/isPartnerInChatList': () => false
+              'chat/isPartnerInChatList': () => false,
+              'chat/messageByHash': () => undefined
             },
             dispatch: vi.fn()
           }
@@ -216,6 +218,7 @@ describe('TransactionListItem.vue', () => {
               }
             },
             getters: {
+              'chat/messageByHash': () => undefined,
               'rate/historyRate': () => '42.00 USD',
               'partners/displayName': (address) =>
                 address === 'UPartnerAdamantAddress' ? 'Doge Partner' : '',
@@ -279,7 +282,8 @@ describe('TransactionListItem.vue', () => {
             getters: {
               'rate/historyRate': historyRateGetter,
               'partners/displayName': () => '',
-              'chat/isPartnerInChatList': () => false
+              'chat/isPartnerInChatList': () => false,
+              'chat/messageByHash': () => undefined
             },
             dispatch: vi.fn()
           }
@@ -330,7 +334,8 @@ describe('TransactionListItem.vue', () => {
             getters: {
               'rate/historyRate': () => '42.00 USD',
               'partners/displayName': () => '',
-              'chat/isPartnerInChatList': () => false
+              'chat/isPartnerInChatList': () => false,
+              'chat/messageByHash': () => undefined
             },
             dispatch: vi.fn()
           }
@@ -379,7 +384,8 @@ describe('TransactionListItem.vue', () => {
               getters: {
                 'rate/historyRate': () => '',
                 'partners/displayName': () => '',
-                'chat/isPartnerInChatList': () => false
+                'chat/isPartnerInChatList': () => false,
+                'chat/messageByHash': () => undefined
               },
               dispatch: vi.fn()
             }

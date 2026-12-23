@@ -187,7 +187,7 @@ function createActions(options) {
     requestBalanceUpdate: {
       root: true,
       handler({ dispatch }) {
-        dispatch('updateBalance')
+        return dispatch('updateBalance')
       }
     },
 

@@ -1,4 +1,4 @@
-import { toRaw } from 'vue'
+import { computed, isReactive, toRaw } from 'vue'
 import { getPublicKey } from '@/lib/adamant-api'
 import validateAddress from '@/lib/validateAddress'
 import * as admApi from '@/lib/adamant-api'
@@ -10,6 +10,7 @@ import {
   createReaction,
   normalizeMessage,
   createAttachment,
+  createLocalAttachmentAsset,
   queueSignedMessage,
   isChatTransactionVisible
 } from '@/lib/chat/helpers'
@@ -24,8 +25,12 @@ import {
 } from '@/lib/constants'
 import { isStringEqualCI } from '@/lib/textHelpers'
 import { BigNumber } from '@/lib/bignumber'
-import { replyMessageAsset, attachmentAsset } from '@/lib/adamant-api/asset'
-import { uploadFile } from '../../../lib/files'
+import {
+  attachmentAsset,
+  replyMessageAsset,
+  replyWithAttachmentAsset
+} from '@/lib/adamant-api/asset'
+import { isLocalFile, uploadFile } from '../../../lib/files'
 import { generateAdamantChats } from './utils/generateAdamantChats'
 import {
   AllNodesDisabledError,
@@ -102,7 +107,74 @@ const state = () => ({
   pendingMessages: {}
 })
 
+/**
+ * Caches a value derived from the messages of a chat. It is computed again only after the messages
+ * it reads change, so a new message in one chat does not cost anything in the others.
+ * @template T
+ * @param {(chat: Chat) => T} compute
+ * @returns {(chat: Chat) => T}
+ */
+function cachePerChat(compute) {
+  const cache = new WeakMap()
+
+  return (chat) => {
+    // Changes of a plain object cannot be tracked
+    if (!isReactive(chat)) return compute(chat)
+
+    if (!cache.has(chat)) {
+      cache.set(
+        chat,
+        computed(() => compute(chat))
+      )
+    }
+
+    return cache.get(chat).value
+  }
+}
+
+/** Messages of a chat in chronological order. The returned array is shared, so do not change it */
+const getSortedMessages = cachePerChat((chat) =>
+  [...chat.messages].sort((left, right) => left.timestamp - right.timestamp)
+)
+
+/** Reactions of a chat in chronological order by the ID of the message they refer to */
+const getReactionsByMessageId = cachePerChat((chat) => {
+  const reactions = new Map()
+
+  getSortedMessages(chat).forEach((message) => {
+    if (message.type !== 'reaction') return
+
+    const messageId = message.asset.reactto_id
+    const messageReactions = reactions.get(messageId)
+    if (messageReactions) {
+      messageReactions.push(message)
+    } else {
+      reactions.set(messageId, [message])
+    }
+  })
+
+  return reactions
+})
+
+/** Messages about transfers of other coins by the hash of the transfer */
+const getMessagesByHash = cachePerChat(
+  (chat) =>
+    new Map(chat.messages.filter(({ hash }) => hash).map((message) => [message.hash, message]))
+)
+
 const getters = {
+  /**
+   * Returns the message about a transfer of another coin.
+   * @param {string} hash Hash of the transfer
+   * @returns {Message | undefined}
+   */
+  messageByHash: (state) => (hash) => {
+    for (const chat of Object.values(state.chats)) {
+      const message = getMessagesByHash(chat).get(hash)
+      if (message) return message
+    }
+  },
+
   /**
    * Returns partner IDs.
    * @returns {string[]}
@@ -117,11 +189,7 @@ const getters = {
   messages: (state) => (senderId) => {
     const chat = state.chats[senderId]
 
-    if (chat) {
-      return [...chat.messages].sort((left, right) => left.timestamp - right.timestamp)
-    }
-
-    return []
+    return chat ? getSortedMessages(chat) : []
   },
 
   /**
@@ -142,33 +210,24 @@ const getters = {
     return getConnectionAwareTimeout(getters.chatsPollingTimeout)
   },
 
-  reactions: (state, getters) => (transactionId, partnerId) => {
-    const messages = getters.messages(partnerId)
+  /**
+   * Last reaction of a user to a message. Skips the reactions that could not be sent, because the
+   * partner still sees the previous one.
+   * @returns {Message|null}
+   */
+  lastReaction: (state) => (transactionId, partnerId, senderId) => {
+    const chat = state.chats[partnerId]
+    const reactions = (chat && getReactionsByMessageId(chat).get(transactionId)) || []
 
-    return messages.filter(
-      (message) => message.type === 'reaction' && message.asset.reactto_id === transactionId
+    return (
+      reactions.findLast(
+        (reaction) => reaction.senderId === senderId && reaction.status !== TS.REJECTED
+      ) || null
     )
   },
 
-  reactionsBySenderId: (state, getters) => (transactionId, partnerId, senderId) => {
-    const reactions = getters.reactions(transactionId, partnerId)
-
-    return reactions.filter((reaction) => reaction.senderId === senderId)
-  },
-
-  lastReaction: (state, getters) => (transactionId, partnerId, senderId) => {
-    const reactions = getters.reactionsBySenderId(transactionId, partnerId, senderId)
-
-    if (reactions.length === 0) return null
-
-    return reactions[reactions.length - 1]
-  },
-
   isLastReaction: (state, getters) => (transactionId, partnerId) => {
-    const messages = getters.messages(partnerId)
-    const index = messages.findIndex((message) => message.id === transactionId)
-
-    return index === messages.length - 1
+    return getters.messages(partnerId).at(-1)?.id === transactionId
   },
 
   /**
@@ -176,19 +235,14 @@ const getters = {
    * @param {number} id Message Id
    * @returns {Message}
    */
-  messageById: (state, getters) => (id) => {
-    const partnerIds = getters.partners
-    let message
+  messageById: (state) => (id) => {
+    for (const chat of Object.values(state.chats)) {
+      const message = chat.messages.find((message) => message.id === id)
 
-    partnerIds.forEach((senderId) => {
-      const found = getters.messages(senderId).find((message) => message.id === id)
+      if (message) return message
+    }
 
-      if (found) {
-        message = found
-      }
-    })
-
-    return message
+    return undefined
   },
 
   /**
@@ -320,26 +374,24 @@ const getters = {
 
     getters.partners.forEach((partnerId) => {
       const numOfNewMessages = getters.numOfNewMessages(partnerId)
+      if (numOfNewMessages === 0) return
 
-      // get last `n` messages
-      const partnerMessages = getters.messages(partnerId)
-      const lastPartnerMessages = partnerMessages.slice(partnerMessages.length - numOfNewMessages)
-
-      messages = [...messages, ...lastPartnerMessages]
+      messages = [...messages, ...getters.messages(partnerId).slice(-numOfNewMessages)]
     })
 
     return messages
   },
 
   /**
-   * Returns last unread message from all chats.
+   * Returns the most recent unread message from all chats.
    * @returns {Message|null}
    */
-  lastUnreadMessage: (state, getters) => {
-    const length = getters.unreadMessages.length
-
-    return getters.unreadMessages[length - 1] || null
-  },
+  lastUnreadMessage: (state, getters) =>
+    getters.unreadMessages.reduce(
+      (last, message) =>
+        last && (last.timestamp ?? 0) > (message.timestamp ?? 0) ? last : message,
+      null
+    ),
 
   lastMessages: (state, getters) => {
     const partners = getters.partners
@@ -673,8 +725,10 @@ const mutations = {
    * @param {string} id Local id (random generated)
    * @param {string} realId Real id (from server)
    * @param {string} status Message status
+   * @param {object} asset
+   * @param {Array} uploadedCids Files of an attachment that are uploaded already, for a retry
    */
-  updateMessage(state, { partnerId, id, realId, status, asset }) {
+  updateMessage(state, { partnerId, id, realId, status, asset, uploadedCids }) {
     const chat = state.chats[partnerId]
 
     if (chat) {
@@ -689,6 +743,9 @@ const mutations = {
         }
         if (asset) {
           message.asset = asset
+        }
+        if (uploadedCids) {
+          message.uploadedCids = uploadedCids
         }
       }
     }
@@ -962,6 +1019,31 @@ function startPendingTimeout({ dispatch }, { messageId, recipientId }, delayMs) 
 }
 
 /**
+ * Asset to send for an attachment message.
+ * @param {{files: FileData[], message?: string, replyToId?: string, cids?: Array}} attachment
+ * @returns {object}
+ */
+function createAttachmentPayload({ files, message, replyToId, cids }) {
+  const asset = attachmentAsset(files, message, cids)
+
+  return replyToId ? replyWithAttachmentAsset(replyToId, asset) : asset
+}
+
+/**
+ * Registers a message as pending before a retry requested by the user. A rejected message is not in
+ * the list any more. Without the entry, a retry that finds no nodes would leave the message pending
+ * forever: nothing would send it again or reject it.
+ * @param {object} context Vuex action context
+ * @param {{messageId: string}} message
+ * @param {number} waitingTimeMs
+ */
+function registerRetry({ state, commit }, message, waitingTimeMs) {
+  if (state.pendingMessages[message.messageId]) return
+
+  commit('addPendingMessage', { ...message, expiresAt: Date.now() + waitingTimeMs })
+}
+
+/**
  * Runs a retry of a pending message.
  *
  * Only one retry of a message runs at a time: a repeated call joins it. The message cannot expire
@@ -1072,6 +1154,11 @@ async function retryAttachment(
     partnerId: recipientId
   })
 
+  const attachment = {
+    files,
+    message: message.message,
+    replyToId: message.isReply ? message.asset.replyto_id : undefined
+  }
   const existingUploadedCids = uploadedCids ?? state?.pendingMessages?.[messageId]?.uploadedCids
   let uploadData
 
@@ -1102,16 +1189,9 @@ async function retryAttachment(
     // Preserve any partially uploaded CIDs for the next retry, keep status PENDING,
     // and exit before queuing the ADM message while IPFS is still offline.
     if (uploadData?.newCids) {
-      const partialAsset = message.isReply
-        ? {
-            replyto_id: message.asset.replyto_id,
-            reply_message: attachmentAsset(files, message.message, uploadData.newCids)
-          }
-        : attachmentAsset(files, message.message, uploadData.newCids)
-
       commit('updateMessage', {
         id: messageId,
-        asset: partialAsset,
+        asset: createLocalAttachmentAsset({ ...attachment, cids: uploadData.newCids }),
         partnerId: recipientId
       })
 
@@ -1126,16 +1206,12 @@ async function retryAttachment(
   }
 
   session.assertActive()
-  const newAsset = message.isReply
-    ? {
-        replyto_id: message.asset.replyto_id,
-        reply_message: attachmentAsset(files, message.message, uploadData.newCids)
-      }
-    : attachmentAsset(files, message.message, uploadData.newCids)
+  const uploadedAttachment = { ...attachment, cids: uploadData.newCids }
 
   commit('updateMessage', {
     id: messageId,
-    asset: newAsset,
+    asset: createLocalAttachmentAsset(uploadedAttachment),
+    ...(uploadData.uploadedCids ? { uploadedCids: uploadData.uploadedCids } : {}),
     partnerId: recipientId
   })
 
@@ -1145,7 +1221,11 @@ async function retryAttachment(
     messageId
   })
 
-  return queueMessage(newAsset, recipientId, MessageType.RICH_CONTENT_MESSAGE)
+  return queueMessage(
+    createAttachmentPayload(uploadedAttachment),
+    recipientId,
+    MessageType.RICH_CONTENT_MESSAGE
+  )
     .then((res) => {
       session.assertActive()
       if (!res.success) {
@@ -1598,7 +1678,7 @@ const actions = {
     const senderPublicKey = await getPublicKey(rootState.address)
     session.assertActive()
 
-    let messageObject = createAttachment({
+    const messageObject = createAttachment({
       message,
       recipientId,
       senderId: rootState.address,
@@ -1613,177 +1693,140 @@ const actions = {
       userId: rootState.address
     })
 
-    const cids = files.map((file) => [file.cid, file.preview?.cid]).filter((cid) => !!cid)
-    let newAsset = replyToId
-      ? { replyto_id: replyToId, reply_message: attachmentAsset(files, message) }
-      : attachmentAsset(files, message)
-    commit('updateMessage', {
-      id: messageObject.id,
-      partnerId: recipientId,
-      asset: newAsset
-    })
+    const messageId = messageObject.id
+    const attachment = { files, message, replyToId }
+
+    /** Keeps the message pending, so that it is sent when the connection is back */
+    const keepPending = ({ newCids, uploadedCids }) => {
+      commit('addPendingMessage', {
+        messageId,
+        type: MessageType.RICH_CONTENT_MESSAGE,
+        cids: newCids,
+        ...(uploadedCids ? { uploadedCids } : {}),
+        recipientId,
+        ...startPendingTimeout(
+          { dispatch },
+          { messageId, recipientId },
+          Number(CryptosInfo.ADM.timeout.attachment)
+        ),
+        files
+      })
+
+      commit('updateMessage', { id: messageId, status: TS.PENDING, partnerId: recipientId })
+    }
+
+    const reject = (error, { uploadedCids } = {}) => {
+      if (getters.isNoNodesDialogAllowed(error)) {
+        commit('setNoActiveNodesDialog', { value: true, afterSendingMessage: true })
+      }
+
+      commit('updateMessage', {
+        id: messageId,
+        status: TS.REJECTED,
+        ...(uploadedCids ? { uploadedCids } : {}),
+        partnerId: recipientId
+      })
+    }
 
     const areAdmNodesDisabled = rootGetters['nodes/adm'].every((node) => node.status === 'disabled')
 
     if (areAdmNodesDisabled) {
-      throw new AllNodesDisabledError('adm')
+      const error = new AllNodesDisabledError('adm')
+      reject(error)
+      throw error
     }
 
-    cids.forEach(([cid]) => {
+    files.forEach(({ cid }) => {
       commit('attachment/setUploadProgress', { cid, progress: 0 }, { root: true })
     })
 
     const uploadData = await dispatch('uploadConsistently', {
       files,
-      cids
+      cids: files.map((file) => [file.cid, file.preview?.cid])
     })
     session.assertActive()
 
     // Heisenbug: After uploading an MP4 file, the CID returned by the IPFS node differs from the locally computed one.
     // So we update the CIDs one more time, just to be sure.
-    newAsset = replyToId
-      ? {
-          replyto_id: replyToId,
-          reply_message: attachmentAsset(files, message, uploadData.newCids)
-        }
-      : attachmentAsset(files, message, uploadData.newCids)
-
+    const uploadedAttachment = { ...attachment, cids: uploadData.newCids }
     commit('updateMessage', {
-      id: messageObject.id,
+      id: messageId,
       partnerId: recipientId,
-      asset: newAsset
+      asset: createLocalAttachmentAsset(uploadedAttachment)
     })
 
     if (uploadData.error) {
-      if (!isAllNodesOfflineError(uploadData.error)) {
-        if (getters.isNoNodesDialogAllowed(uploadData.error)) {
-          commit('setNoActiveNodesDialog', { value: true, afterSendingMessage: true })
-        }
+      if (isAllNodesOfflineError(uploadData.error)) {
+        // Never queue/send the ADM message while IPFS upload is incomplete: keep the attachment
+        // pending for retry once IPFS recovers so the sender is not charged for missing files.
+        keepPending(uploadData)
+      } else {
+        reject(uploadData.error, uploadData)
 
-        commit('updateMessage', {
-          id: messageObject.id,
-          status: TS.REJECTED,
-          partnerId: recipientId
-        })
-
-        for (const [cid] of cids) {
+        files.forEach(({ cid }) => {
           commit('attachment/resetUploadProgress', { cid }, { root: true })
-        }
-
-        throw uploadData.error
+        })
       }
-
-      // Never queue/send the ADM message while IPFS upload is incomplete: keep the attachment
-      // pending for retry once IPFS recovers so the sender is not charged for missing files.
-      const pendingTimeout = startPendingTimeout(
-        { dispatch },
-        { messageId: messageObject.id, recipientId },
-        Number(CryptosInfo.ADM.timeout.attachment)
-      )
-
-      commit('addPendingMessage', {
-        messageId: messageObject.id,
-        type: MessageType.RICH_CONTENT_MESSAGE,
-        cids: uploadData.newCids,
-        ...(uploadData.uploadedCids ? { uploadedCids: uploadData.uploadedCids } : {}),
-        recipientId,
-        ...pendingTimeout,
-        files
-      })
-
-      commit('updateMessage', {
-        id: messageObject.id,
-        status: TS.PENDING,
-        partnerId: recipientId
-      })
 
       throw uploadData.error
     }
 
-    session.assertActive()
-    return queueMessage(newAsset, recipientId, MessageType.RICH_CONTENT_MESSAGE)
-      .then((res) => {
-        session.assertActive()
+    try {
+      const res = await queueMessage(
+        createAttachmentPayload(uploadedAttachment),
+        recipientId,
+        MessageType.RICH_CONTENT_MESSAGE
+      )
+      session.assertActive()
 
-        if (isAllNodesOfflineError(res)) {
-          throw new AllNodesOfflineError('adm')
-        }
+      if (isAllNodesOfflineError(res)) {
+        throw new AllNodesOfflineError('adm')
+      }
 
-        if (isAllNodesDisabledError(res)) {
-          throw new AllNodesDisabledError('adm')
-        }
+      if (isAllNodesDisabledError(res)) {
+        throw new AllNodesDisabledError('adm')
+      }
 
-        if (!res.success) {
-          throw new Error(i18n.global.t('chats.message_rejected'))
-        }
+      if (!res.success) {
+        throw new Error(i18n.global.t('chats.message_rejected'))
+      }
 
-        // update `message.status` to 'REGISTERED'
-        // and `message.id` with `realId` from server
-        commit('updateMessage', {
-          id: messageObject.id,
-          realId: res.transactionId,
-          status: TS.REGISTERED, // not confirmed yet, wait to be stored in the blockchain (optional line)
-          partnerId: recipientId
-        })
-
-        return res
+      // update `message.status` to 'REGISTERED'
+      // and `message.id` with `realId` from server
+      commit('updateMessage', {
+        id: messageId,
+        realId: res.transactionId,
+        status: TS.REGISTERED, // not confirmed yet, wait to be stored in the blockchain (optional line)
+        partnerId: recipientId
       })
-      .catch((err) => {
-        if (!session.isActive()) {
-          throw err
-        }
 
-        // update `message.status` to 'REJECTED' if the error is not caused by connection
-        if (!isAllNodesOfflineError(err)) {
-          if (getters.isNoNodesDialogAllowed(err)) {
-            commit('setNoActiveNodesDialog', { value: true, afterSendingMessage: true })
-          }
-
-          commit('updateMessage', {
-            id: messageObject.id,
-            status: TS.REJECTED,
-            partnerId: recipientId
-          })
+      return res
+    } catch (err) {
+      if (session.isActive()) {
+        if (isAllNodesOfflineError(err)) {
+          keepPending(uploadData)
         } else {
-          // if the error is caused by connection we keep the message in PENDING status
-          // and try to resend it after the connection is restored
-
-          // timeout for self deleting out of pending messages
-          const pendingTimeout = startPendingTimeout(
-            { dispatch },
-            { messageId: messageObject.id, recipientId },
-            Number(CryptosInfo.ADM.timeout.attachment)
-          )
-
-          // put the message into pending messages object
-          commit('addPendingMessage', {
-            messageId: messageObject.id,
-            type: MessageType.RICH_CONTENT_MESSAGE,
-            cids: uploadData.newCids,
-            ...(uploadData.uploadedCids ? { uploadedCids: uploadData.uploadedCids } : {}),
-            recipientId,
-            ...pendingTimeout,
-            files
-          })
-
-          commit('updateMessage', {
-            id: messageObject.id,
-            status: TS.PENDING,
-            partnerId: recipientId
-          })
+          reject(err, uploadData)
         }
+      }
 
-        throw err // call the error again so that it can be processed inside view
-      })
+      throw err // call the error again so that it can be processed inside view
+    }
   },
 
   /**
    * Resend message, in case the connection fails.
-   * @param {string} id Recipient Id
-   * @param {number} id Message Id
+   * @param {string} recipientId
+   * @param {string} messageId
    * @returns {Promise}
    */
   resendMessage(context, { recipientId, messageId }) {
+    registerRetry(
+      context,
+      { messageId, recipientId, type: MessageType.BASIC_ENCRYPTED_MESSAGE },
+      Number(CryptosInfo.ADM.timeout.message)
+    )
+
     return runPendingRetry(context, { messageId, recipientId }, () =>
       retryMessage(context, { recipientId, messageId })
     )
@@ -1798,7 +1841,43 @@ const actions = {
    * @returns {Promise}
    */
   resendAttachment(context, payload) {
+    registerRetry(
+      context,
+      { ...payload, type: MessageType.RICH_CONTENT_MESSAGE },
+      Number(CryptosInfo.ADM.timeout.attachment)
+    )
+
     return runPendingRetry(context, payload, () => retryAttachment(context, payload))
+  },
+
+  /**
+   * Sends a rejected attachment again. The files are kept only until the app is closed.
+   * @param {string} recipientId
+   * @param {string} messageId
+   * @returns {Promise}
+   */
+  async resendRejectedAttachment({ getters, commit, dispatch }, { recipientId, messageId }) {
+    const message = getters.partnerMessageById(recipientId, messageId)
+    const files = (message?.localFiles ?? []).filter(isLocalFile).map(({ file }) => file)
+    if (files.length === 0) {
+      throw new Error(i18n.global.t('chats.file_not_found'))
+    }
+
+    const uploadedCids = message.uploadedCids
+    files.forEach(({ cid }, index) => {
+      // A file without upload progress counts as uploaded
+      if (!uploadedCids?.[index]) {
+        commit('attachment/setUploadProgress', { cid, progress: 0 }, { root: true })
+      }
+    })
+
+    return dispatch('resendAttachment', {
+      recipientId,
+      messageId,
+      files,
+      cids: files.map((file, index) => uploadedCids?.[index] ?? [file.cid, file.preview?.cid]),
+      uploadedCids
+    })
   },
 
   async uploadConsistently({ commit, rootGetters }, { files, cids, uploadedCids }) {

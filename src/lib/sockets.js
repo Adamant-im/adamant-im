@@ -166,7 +166,12 @@ export class SocketClient extends EventEmitter {
 
   setSocketEnabled(value) {
     this.isSocketEnabled = value
-    if (!value) this.disconnect()
+    clearTimeout(this.interval)
+    if (value) {
+      this.reviseConnection()
+    } else {
+      this.disconnect()
+    }
   }
 
   /**

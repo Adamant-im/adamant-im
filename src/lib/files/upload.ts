@@ -61,16 +61,6 @@ export async function uploadFile(
   }
 }
 
-export function readFileAsDataURL(file: File): Promise<string> {
-  return new Promise((resolve) => {
-    const reader = new FileReader()
-    reader.onload = (e: ProgressEvent<FileReader>) => {
-      resolve(e.target?.result as string)
-    }
-    reader.readAsDataURL(file)
-  })
-}
-
 export function readFileAsBuffer(file: File): Promise<Uint8Array<ArrayBuffer>> {
   return new Promise((resolve, reject) => {
     const reader = new FileReader()
@@ -82,9 +72,7 @@ export function readFileAsBuffer(file: File): Promise<Uint8Array<ArrayBuffer>> {
       resolve(uint8Array)
     }
 
-    reader.onerror = (error) => {
-      reject(error)
-    }
+    reader.onerror = () => reject(reader.error)
 
     reader.readAsArrayBuffer(file)
   })

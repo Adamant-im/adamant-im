@@ -36,6 +36,17 @@
             </template>
           </a-chat-message>
 
+          <a-chat-attachment
+            v-else-if="actionMessage.type === 'attachment'"
+            :transaction="actionMessage"
+            :data-id="'action-message'"
+            :partner-id="partnerId"
+            html
+            disable-max-width
+            elevation
+            swipe-disabled
+          />
+
           <a-chat-transaction
             v-else-if="isTransaction(actionMessage.type)"
             :transaction="actionMessage"
@@ -51,7 +62,7 @@
           <template #top>
             <transition name="slide-y-reverse-transition" mode="out-in">
               <AChatMessageStatusNote
-                v-if="isRejectedOutgoingMessage(actionMessage)"
+                v-if="isRejectedOutgoingMessage(actionMessage, userId)"
                 key="rejected-status-note"
               />
 
@@ -64,7 +75,7 @@
               />
 
               <AChatReactionSelect
-                v-else
+                v-else-if="canReferToMessage(actionMessage, userId)"
                 key="reaction-select"
                 :transaction="actionMessage"
                 @reaction:add="sendReaction"
@@ -153,7 +164,7 @@
           :flashing="flashingMessageId === message.id"
           :data-id="message.id"
           :partner-id="partnerId"
-          @resend="() => logger.log('Chat', 'debug', 'Not implemented')"
+          @click:status="openStatusActions(message)"
           @click:quoted-message="onQuotedMessageClick"
           @swipe:left="onSwipeLeft(message)"
           @longpress="onMessageLongPress(message)"
@@ -166,12 +177,14 @@
             <AChatReactions @click="handleClickReactions(message)" :transaction="message" />
 
             <ChatMessageActions
+              v-if="hasActions(message)"
               :transaction="message"
               :open="actionsDropdownMessageId === message.id"
               :show-emoji-picker="showEmojiPicker"
               @open:change="toggleActionsDropdown"
               @click:reply="openReplyPreview"
               @click:copy="copyMessageToClipboard"
+              @click:retry="retryRejectedMessage"
               @reaction:add="sendReaction"
               @reaction:remove="removeReaction"
               @emoji:select="onEmojiSelect"
@@ -225,7 +238,7 @@
           :message-text="messageText"
           @message="onMessage"
           @error="onMessageError"
-          @esc="replyMessageId = -1"
+          @esc="cancelReplyMessage"
           :validator="validateMessage"
           :partner-id="partnerId"
         >
@@ -234,7 +247,7 @@
               v-model="isMenuOpen"
               class="chat-menu"
               :partner-id="partnerId"
-              :reply-to-id="replyMessageId !== -1 ? replyMessageId : undefined"
+              :reply-to-id="replyToId"
               @files="handleAttachments"
             />
           </template>
@@ -282,13 +295,14 @@ import AChatReactions from '@/components/AChat/AChatReactions/AChatReactions.vue
 import { FileData } from '@/lib/files'
 import { emojiWeight } from '@/lib/chat/emoji-weight/emojiWeight'
 import { NormalizedChatMessageTransaction } from '@/lib/chat/helpers'
+import { canReferToMessage, isRejectedOutgoingMessage } from '@/lib/chat/helpers/messageActions'
+import { isMessageTooLong } from '@/lib/chat/messageLength'
 import { vibrate } from '@/lib/vibrate'
 import { useAttachments } from '@/stores/attachments'
 import { computed, nextTick, onBeforeMount, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import Visibility from 'visibilityjs'
 import copyToClipboard from 'copy-to-clipboard'
 import { logger } from '@/utils/devTools/logger'
-import { isStringEqualCI } from '@/lib/textHelpers'
 
 import {
   Cryptos,
@@ -388,6 +402,7 @@ const handleAttachments = (files: FileData[]) => {
 
   chatFormRef.value.focus()
 }
+const replyToId = computed(() => (replyMessageId.value === -1 ? undefined : replyMessageId.value))
 const hasAttachment = computed(() => attachments.list.length > 0)
 
 const loading = ref(false)
@@ -432,15 +447,14 @@ const userMessages = computed(() =>
 )
 const userId = computed(() => store.state.address)
 const isNewChat = computed(() => store.getters['chat/isNewChat'](props.partnerId))
+const isNotReaction = (message: NormalizedChatMessageTransaction) => message.type !== 'reaction'
 const groupedMessages = computed(() => {
-  if (!messages.value.length) return []
+  // Reactions are shown next to the messages they refer to
+  const visibleMessages: NormalizedChatMessageTransaction[] = messages.value.filter(isNotReaction)
 
-  const result: NormalizedChatMessageTransaction[] = []
-  let group: NormalizedChatMessageTransaction[] = []
-
-  messages.value.forEach((msg: NormalizedChatMessageTransaction, index: number) => {
-    const prevMsg = messages.value[index - 1]
-    const nextMsg = messages.value[index + 1]
+  visibleMessages.forEach((msg, index) => {
+    const prevMsg = visibleMessages[index - 1]
+    const nextMsg = visibleMessages[index + 1]
 
     const isSameGroupAsPrev =
       prevMsg &&
@@ -452,19 +466,10 @@ const groupedMessages = computed(() => {
       nextMsg.timestamp - msg.timestamp < CHAT_MESSAGE_BUBBLE_TIME_OFFSET
 
     msg.showTime = !isSameGroupAsPrev
-
-    msg.showBubble = false
-
-    group.push(msg)
-
-    if (!isSameGroupAsNext) {
-      group[group.length - 1].showBubble = true
-      result.push(...group)
-      group = []
-    }
+    msg.showBubble = !isSameGroupAsNext
   })
 
-  return result
+  return visibleMessages
 })
 
 const getPartnerName = (address: string) => {
@@ -517,15 +522,19 @@ watch(
   () => store.state.notification.desktopActivateClickCount,
   () => {
     nextTick(() => {
-      chatRef.value.scrollToBottom()
+      chatRef.value?.scrollToBottom()
     })
   }
 )
 
+watch(numOfNewMessages, (count, previousCount) => {
+  if (count > previousCount) vibrate.veryShort()
+})
+
 watch(lastMessage, () => {
   nextTick(() => {
     if (isScrolledToBottom.value) {
-      chatRef.value.scrollToBottom()
+      chatRef.value?.scrollToBottom()
     }
 
     if (!Visibility.hidden() && isScrolledToBottom.value) markAsRead()
@@ -578,33 +587,47 @@ onBeforeMount(() => {
   window.addEventListener('keydown', onKeyPress)
 })
 
+const onVisibilityChange = (_event: Event, state: string) => {
+  if (state !== 'visible') return
+
+  const wasScrolledToBottom = isScrolledToBottom.value
+  const previousScrollPosition = scrollPosition.value
+  const currentDate = new Date().toDateString()
+  const isNewDay = currentDate !== lastVisibleDate.value
+
+  if (isNewDay) {
+    dateRefreshKey.value = Date.now()
+    lastVisibleDate.value = currentDate
+  }
+
+  nextTick(() => {
+    // Messages that arrived in the meantime must not move the ones the user was reading
+    if (wasScrolledToBottom) {
+      chatRef.value?.scrollToBottom()
+    } else if (isNewDay && previousScrollPosition !== false) {
+      chatRef.value?.scrollTo(previousScrollPosition)
+    }
+  })
+
+  if (wasScrolledToBottom) markAsRead()
+}
+
 onMounted(async () => {
+  // Must be registered before the first request: the chat may be closed before it ends
+  visibilityId.value = Visibility.change(onVisibilityChange)
+
   if (isFulfilled.value && chatPage.value <= 0) {
     await fetchChatMessages()
+    if (isUnmounted) return
   }
 
   await handleEmptyChat()
+  if (isUnmounted) return
 
   scrollBehavior()
   nextTick(() => {
     if (!chatRef.value) return
     isScrolledToBottom.value = chatRef.value.isScrolledToBottom()
-  })
-  visibilityId.value = Visibility.change((event, state) => {
-    if (state === 'visible') {
-      const currentDate = new Date().toDateString()
-
-      if (currentDate !== lastVisibleDate.value) {
-        dateRefreshKey.value = Date.now()
-        lastVisibleDate.value = currentDate
-      }
-
-      nextTick(() => {
-        chatRef.value?.maintainScrollPosition()
-      })
-
-      if (isScrolledToBottom.value) markAsRead()
-    }
   })
 
   const draftMessage = store.getters['draftMessage/draftReplyTold'](props.partnerId)
@@ -617,6 +640,7 @@ onBeforeUnmount(() => {
   Visibility.unbind(Number(visibilityId.value))
   isUnmounted = true
   cancelFetchRetry()
+  clearTimeout(highlightTimeoutId)
 })
 
 const handleEmptyChat = async () => {
@@ -639,13 +663,9 @@ const handleEmptyChat = async () => {
  * @returns If `false` then validation passed without errors.
  */
 const validateMessage = (message: string): string | false => {
-  if (hasAttachment.value) {
-    // When attaching files, the message is not mandatory
-    return false
-  }
-
-  // Ensure that message contains at least one non-whitespace character
-  if (!message.trim().length) {
+  // Ensure that message contains at least one non-whitespace character. When attaching files, the
+  // message is not mandatory
+  if (!hasAttachment.value && !message.trim().length) {
     return validationErrors.emptyMessage
   }
 
@@ -660,7 +680,7 @@ const validateMessage = (message: string): string | false => {
     }
   }
 
-  if (message.length * 1.5 > 20000) {
+  if (isMessageTooLong({ message, replyToId: replyToId.value, files: attachments.list })) {
     return validationErrors.messageTooLong
   }
 
@@ -671,7 +691,7 @@ const onMessage = (message: string) => {
   sendMessage(message)
   replyMessageId.value = -1
   attachments.$reset()
-  setTimeout(() => chatRef.value.scrollToBottom())
+  setTimeout(() => chatRef.value?.scrollToBottom())
 }
 const cancelPreviewFile = () => {
   attachments.$reset()
@@ -694,40 +714,27 @@ const onMessageError = (error: string) => {
 
 const cancelReplyMessage = () => {
   replyMessageId.value = -1
-  store.commit('draftMessage/deleteReplyTold', {
-    replyToId: replyMessageId.value,
-    partnerId: props.partnerId
-  })
+  store.commit('draftMessage/deleteReplyTold', { partnerId: props.partnerId })
 }
 
 const sendMessage = (message: string) => {
   store.dispatch('draftMessage/deleteDraft', { partnerId: props.partnerId })
-  const replyToId = replyMessageId.value !== -1 ? replyMessageId.value : undefined
+  const payload = { message, recipientId: props.partnerId, replyToId: replyToId.value }
+  const sending =
+    attachments.list.length > 0
+      ? store.dispatch('chat/sendAttachment', { ...payload, files: attachments.list })
+      : store.dispatch('chat/sendMessage', payload)
 
-  if (attachments.list.length > 0) {
-    store.dispatch('chat/sendAttachment', {
-      files: attachments.list,
-      message,
-      recipientId: props.partnerId,
-      replyToId
-    })
-
-    return
-  }
-
-  return store
-    .dispatch('chat/sendMessage', {
-      message,
-      recipientId: props.partnerId,
-      replyToId
-    })
-    .catch((err) => {
-      logger.log('chat', 'warn', err.message)
-    })
+  // The status of the message tells the user that it was not sent
+  return sending.catch((err) => {
+    logger.log('chat', 'warn', err.message)
+  })
 }
 
-const resendMessage = (recipientId: string, messageId: string) => {
-  return store.dispatch('chat/resendMessage', { recipientId, messageId }).catch((err) => {
+const resendMessage = ({ id, type }: NormalizedChatMessageTransaction) => {
+  const action = type === 'attachment' ? 'chat/resendRejectedAttachment' : 'chat/resendMessage'
+
+  return store.dispatch(action, { recipientId: props.partnerId, messageId: id }).catch((err) => {
     store.dispatch('snackbar/show', {
       message: err.message
     })
@@ -739,29 +746,30 @@ const retryRejectedMessage = (message: NormalizedChatMessageTransaction) => {
   closeActionsMenu()
   closeActionsDropdown()
 
-  return resendMessage(props.partnerId, message.id)
+  return resendMessage(message)
 }
+
+const dispatchReaction = (reactToId: string, reactMessage: string) =>
+  store
+    .dispatch('chat/sendReaction', { recipientId: props.partnerId, reactToId, reactMessage })
+    .catch((err) => {
+      // The previous reaction is shown again, so tell the user why
+      store.dispatch('snackbar/show', { message: t('chats.message_not_sent_status') })
+      logger.log('chat', 'warn', err.message)
+    })
 
 const sendReaction = (reactToId: string, emoji: string) => {
   closeActionsMenu()
   closeActionsDropdown()
   emojiWeight.addReaction(emoji)
-  return store.dispatch('chat/sendReaction', {
-    recipientId: props.partnerId,
-    reactToId,
-    reactMessage: emoji
-  })
+  return dispatchReaction(reactToId, emoji)
 }
 
 const removeReaction = (reactToId: string, emoji: string) => {
   closeActionsMenu()
   closeActionsDropdown()
   emojiWeight.removeReaction(emoji)
-  return store.dispatch('chat/sendReaction', {
-    recipientId: props.partnerId,
-    reactToId,
-    reactMessage: ''
-  })
+  return dispatchReaction(reactToId, '')
 }
 
 const onEmojiSelect = (transactionId: string, emoji: string) => {
@@ -822,23 +830,18 @@ const onQuotedMessageClick = async (transactionId: string) => {
 }
 
 const onMessageLongPress = (transaction: NormalizedChatMessageTransaction) => {
-  if (isWelcomeMessage(transaction)) return
+  if (isWelcomeMessage(transaction) || !hasActions(transaction)) return
 
   openActionsMenu(transaction)
   vibrate.veryShort()
 }
 
 const onSwipeLeft = (message: NormalizedChatMessageTransaction) => {
-  if (isWelcomeMessage(message)) return
+  if (isWelcomeMessage(message) || !canReferToMessage(message, userId.value)) return
 
   openReplyPreview(message)
   vibrate.veryShort()
 }
-
-const isRejectedOutgoingMessage = (transaction: NormalizedChatMessageTransaction) =>
-  transaction.type === 'message' &&
-  transaction.status === 'REJECTED' &&
-  isStringEqualCI(transaction.senderId, store.state.address)
 
 const openActionsMenu = (transaction: NormalizedChatMessageTransaction) => {
   showEmojiPicker.value = false
@@ -908,10 +911,18 @@ const isRealMessage = (transaction: NormalizedChatMessageTransaction) => {
   return !isWelcomeMessage(transaction)
 }
 
+/** An attachment without a text has no actions while its files are being uploaded */
+const hasActions = (transaction: NormalizedChatMessageTransaction) =>
+  isRejectedOutgoingMessage(transaction, userId.value) ||
+  canReferToMessage(transaction, userId.value) ||
+  Boolean(transaction.message)
+
+let highlightTimeoutId: ReturnType<typeof setTimeout> | undefined
 const highlightMessage = (transactionId: string) => {
+  clearTimeout(highlightTimeoutId)
   flashingMessageId.value = transactionId
 
-  setTimeout(() => {
+  highlightTimeoutId = setTimeout(() => {
     flashingMessageId.value = -1
   }, 1000)
 }
@@ -993,9 +1004,9 @@ const fetchUntilFindTransaction = (transactionId: string) => {
       props.partnerId,
       transactionId
     )
-    if (transactionFound) return
+    if (transactionFound || isUnmounted) return
 
-    if (store.state.chat.offset > -1) {
+    if (store.getters['chat/chatOffset'](props.partnerId) > -1) {
       await new Promise((resolve) => setTimeout(resolve, 200))
       return fetchMessages()
     }
@@ -1018,8 +1029,13 @@ const scrollBehavior = () => {
     if (!chatRef.value) {
       return
     }
-    if (numOfNewMessages.value > 0) {
-      chatRef.value.scrollToMessage(numOfNewMessages.value - 1)
+    const numOfVisibleNewMessages =
+      numOfNewMessages.value > 0
+        ? messages.value.slice(-numOfNewMessages.value).filter(isNotReaction).length
+        : 0
+
+    if (numOfVisibleNewMessages > 0) {
+      chatRef.value.scrollToMessage(numOfVisibleNewMessages - 1)
     } else if (scrollPosition.value !== false) {
       chatRef.value.scrollTo(scrollPosition.value)
     } else {

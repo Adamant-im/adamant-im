@@ -3,6 +3,7 @@ import { useStore } from 'vuex'
 import { MessageType } from '@/lib/constants'
 import { NodeStatusResult } from '@/lib/nodes/abstract.node'
 import { FileData } from '@/lib/files'
+import { logger } from '@/utils/devTools/logger'
 
 type PendingMessage = {
   recipientId: string
@@ -11,6 +12,11 @@ type PendingMessage = {
   files?: FileData[]
   cids?: [string, string | undefined][]
   uploadedCids?: ([string, string | undefined] | null)[]
+}
+
+/** The store keeps the message pending or rejects it, so there is nothing else to do */
+const logFailedRetry = (error: unknown) => {
+  logger.log('useResendPendingMessages', 'info', 'A pending message was not sent', error)
 }
 
 export function useResendPendingMessages() {
@@ -38,6 +44,7 @@ export function useResendPendingMessages() {
           .then((res) => {
             if (res.success) store.commit('chat/deletePendingMessage', id)
           })
+          .catch(logFailedRetry)
       }
     })
   }
@@ -57,6 +64,7 @@ export function useResendPendingMessages() {
           .then((res) => {
             if (res.success) store.commit('chat/deletePendingMessage', id)
           })
+          .catch(logFailedRetry)
       }
     })
   }

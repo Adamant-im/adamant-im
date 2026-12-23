@@ -76,8 +76,6 @@
 </template>
 
 <script>
-import { nextTick } from 'vue'
-
 import { Cryptos } from '@/lib/constants'
 import { generateURI, parseURIasAIP } from '@/lib/uri'
 import validateAddress from '@/lib/validateAddress'
@@ -154,7 +152,7 @@ export default {
           message: this.$t('chats.incorrect_address')
         })
 
-        return Promise.reject(new Error(this.$t('chats.incorrect_address')))
+        return
       }
 
       this.$emit('start-chat', this.recipientAddress, this.uriMessage, this.recipientName, true)
@@ -194,17 +192,16 @@ export default {
      * @param {ClipboardEvent} e Event
      */
     onPasteURI(e) {
-      const data = e.clipboardData.getData('text')
-      nextTick(() => {
-        const { address } = parseURIasAIP(data)
+      // An address is often copied with a space or a line break around it
+      const data = e.clipboardData.getData('text').trim()
+      const { address } = parseURIasAIP(data)
 
-        if (validateAddress('ADM', address)) {
-          e.preventDefault()
-          this.getInfoFromURI(data)
-        } else {
-          this.$emit('error', this.$t('transfer.error_incorrect_address', { crypto: 'ADM' }))
-        }
-      })
+      if (validateAddress('ADM', address)) {
+        e.preventDefault()
+        this.getInfoFromURI(data)
+      } else {
+        this.$emit('error', this.$t('transfer.error_incorrect_address', { crypto: 'ADM' }))
+      }
     },
 
     /**

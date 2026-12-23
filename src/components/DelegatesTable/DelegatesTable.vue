@@ -48,7 +48,10 @@ function sortDelegatesByColumnCompareFn(sortBy) {
  * @returns {(delegate: unknown) => boolean}
  */
 function filterDelegatesFn(searchQuery) {
-  return (delegate) => delegate.username.includes(searchQuery)
+  // Names of delegates are lowercase, while mobile keyboards start with a capital letter
+  const query = searchQuery.trim().toLowerCase()
+
+  return (delegate) => delegate.username.toLowerCase().includes(query)
 }
 
 export default defineComponent({

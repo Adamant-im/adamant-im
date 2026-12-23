@@ -22,6 +22,7 @@ const { t } = useI18n()
   justify-content: center;
   padding: var(--a-space-2) var(--a-space-3);
   border-radius: var(--a-radius-md);
+  color: rgb(var(--v-theme-on-surface));
   background-color: rgb(var(--v-theme-surface));
   border: var(--a-border-width-thin) solid rgb(var(--v-theme-error));
   min-height: var(--a-chat-actions-overlay-reaction-height);

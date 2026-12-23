@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from 'vitest'
 import { mount } from '@vue/test-utils'
+import { mdiCloseCircleOutline } from '@mdi/js'
 import { createStore } from 'vuex'
 import { createI18n } from 'vue-i18n'
 import { defineComponent } from 'vue'
@@ -139,7 +140,8 @@ function createTransaction(
 
 function mountPreview(
   status: (typeof TransactionStatus)[keyof typeof TransactionStatus],
-  incoming = false
+  incoming = false,
+  transaction: object = {}
 ) {
   const store = createStoreMock()
 
@@ -147,7 +149,7 @@ function mountPreview(
     props: {
       userId: 'U1111111111111111111',
       contactId: 'U2222222222222222222',
-      transaction: createTransaction(status, incoming)
+      transaction: { ...createTransaction(status, incoming), ...transaction }
     },
     global: {
       plugins: [store, i18n],
@@ -189,5 +191,14 @@ describe('ChatPreview status colors', () => {
     expect(outgoingIcon.classes()).not.toContain('chat-brief__status-icon--trailing')
     expect(incomingIcon.classes()).toContain('chat-brief__status-icon--trailing')
     expect(incomingIcon.classes()).not.toContain('chat-brief__status-icon--leading')
+  })
+
+  it('shows that an attachment was not sent', () => {
+    const attachment = { type: 'attachment', asset: { files: [{ id: 'cid' }] } }
+    const outgoing = mountPreview(TransactionStatus.REJECTED, false, attachment)
+    const incoming = mountPreview(TransactionStatus.CONFIRMED, true, attachment)
+
+    expect(outgoing.find('.v-icon').attributes('data-icon')).toBe(mdiCloseCircleOutline)
+    expect(incoming.find('.v-icon').exists()).toBe(false)
   })
 })

@@ -50,18 +50,14 @@
         </v-list-item>
       </v-list>
     </v-menu>
-
-    <ChatDialog v-model="dialog" :title="dialogTitle" :text="dialogText" />
   </div>
 </template>
 
 <script setup lang="ts">
-import { ref, computed, useTemplateRef } from 'vue'
+import { computed, useTemplateRef } from 'vue'
 import { useRouter } from 'vue-router'
 import { useStore } from 'vuex'
 import { useI18n } from 'vue-i18n'
-import { Cryptos } from '@/lib/constants'
-import ChatDialog from '@/components/Chat/ChatDialog.vue'
 import CryptoIcon from '@/components/icons/CryptoIcon.vue'
 import IconBox from '@/components/icons/IconBox.vue'
 import UploadFile from '../UploadFile.vue'
@@ -69,14 +65,8 @@ import { mdiFile, mdiImage, mdiPlusCircleOutline } from '@mdi/js'
 import { useChatStateStore } from '@/stores/modal-state'
 import type { FileData } from '@/lib/files'
 import { CoinSymbol } from '@/store/modules/wallets/types'
-import { isAllNodesDisabledError, isAllNodesOfflineError } from '@/lib/nodes/utils/errors'
 import { useScreenSize } from '@/hooks/useScreenSize'
 import { COMMON_TRIGGER_ICON_SIZE } from '@/components/common/helpers/uiMetrics'
-
-const fetchingErrors = {
-  noAddress: 'No crypto wallet address',
-  connection: 'Connection error'
-} as const
 
 const emit = defineEmits<{
   (e: 'files', value: FileData[]): void
@@ -97,10 +87,6 @@ const { setChatMenuOpen } = chatStateStore
 const uploadImageRef = useTemplateRef<InstanceType<typeof UploadFile>>('uploadImageRef')
 const uploadFileRef = useTemplateRef<InstanceType<typeof UploadFile>>('uploadFileRef')
 
-const dialog = ref(false)
-const dialogTitle = ref('')
-const dialogText = ref('')
-const crypto = ref('')
 const acceptImage = 'image/* , video/*'
 
 const isDesktop = !isMobileView.value
@@ -120,62 +106,20 @@ function handleFileSelected(imageData: FileData) {
   emit('files', [imageData])
 }
 
+/** The form requests the wallet address of the partner itself, so it opens without a delay */
 function sendFunds(selectedCrypto: string) {
-  fetchCryptoAddress(selectedCrypto)
-    .then(() => {
-      router.push({
-        name: 'SendFunds',
-        params: {
-          cryptoCurrency: selectedCrypto,
-          recipientAddress: partnerId || ''
-        },
-        query: {
-          fromChat: 'true',
-          from: `/chats/${partnerId}`,
-          replyToId
-        }
-      })
-    })
-    .catch((e: Error) => {
-      crypto.value = selectedCrypto
-
-      if (e.message.includes(fetchingErrors.noAddress)) {
-        dialogTitle.value = t('transfer.no_address_title', { crypto: selectedCrypto })
-        dialogText.value = t('transfer.no_address_text', { crypto: selectedCrypto })
-      }
-
-      if (e.message.includes(fetchingErrors.connection)) {
-        dialogTitle.value = t('transfer.no_address_title_offline')
-        dialogText.value = t('transfer.no_address_text_offline', { crypto: selectedCrypto })
-      }
-
-      dialog.value = true
-    })
-}
-
-function fetchCryptoAddress(selectedCrypto: string): Promise<any> {
-  if (selectedCrypto === Cryptos.ADM) {
-    return Promise.resolve()
-  }
-
-  return store
-    .dispatch('partners/fetchAddress', {
-      crypto: selectedCrypto,
-      partner: partnerId,
-      moreInfo: true
-    })
-    .catch((error: Error) => {
-      if (isAllNodesOfflineError(error) || isAllNodesDisabledError(error)) {
-        throw new Error(fetchingErrors.connection)
-      }
-    })
-    .then((address: any) => {
-      if (!address) {
-        throw new Error(fetchingErrors.noAddress)
-      }
-
-      return address
-    })
+  router.push({
+    name: 'SendFunds',
+    params: {
+      cryptoCurrency: selectedCrypto,
+      recipientAddress: partnerId
+    },
+    query: {
+      fromChat: 'true',
+      from: `/chats/${partnerId}`,
+      replyToId
+    }
+  })
 }
 </script>
 

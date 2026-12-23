@@ -88,6 +88,7 @@ import { useRoute, useRouter } from 'vue-router'
 import { CoinSymbol } from '@/store/modules/wallets/types'
 import { useI18n } from 'vue-i18n'
 import { NodeStatusResult } from '@/lib/nodes/abstract.node'
+import { getCoinNodeType } from '@/lib/nodes/utils/getCoinNodeType'
 import { useBalanceCheck } from '@/hooks/useBalanceCheck'
 import { Tab, TABS } from '@/components/nodes/types'
 
@@ -117,14 +118,6 @@ const currentCurrency = computed({
   }
 })
 
-const admNodes = computed<NodeStatusResult[]>(() => store.getters['nodes/adm'])
-const allAdmNodesDisabled = computed(() =>
-  admNodes.value.every((node) => node.status === 'disabled')
-)
-const coinNodes = computed<NodeStatusResult[]>(() => store.getters['nodes/coins'])
-const allCoinNodesDisabled = computed(() =>
-  coinNodes.value.every((node) => node.status === 'disabled')
-)
 const wallets = computed<Wallet[]>(() => {
   const state = store.state
   return orderedVisibleWalletSymbols.value.map((crypto: CoinSymbol) => {
@@ -165,12 +158,14 @@ const walletWindowKey = computed(() => {
   return `window-${walletOrderKey.value}`
 })
 
-const areNodesDisabled = (crypto: CryptoSymbol) => {
-  return crypto === 'ADM' ? allAdmNodesDisabled.value : allCoinNodesDisabled.value
+const areNodesDisabled = (crypto: string) => {
+  const nodes: NodeStatusResult[] = store.getters[`nodes/${getCoinNodeType(crypto)}`]
+
+  return nodes.every((node) => node.status === 'disabled')
 }
 
 const updateBalances = () => {
-  if (allCoinNodesDisabled.value) {
+  if (areNodesDisabled(currentWallet.value)) {
     store.dispatch('snackbar/show', {
       message: t('home.no_active_nodes_pull_down', {
         coin: currentWallet.value
@@ -180,13 +175,9 @@ const updateBalances = () => {
 
   isRefreshing.value = true
 
-  store
-    .dispatch('updateBalance', {
-      requestedByUser: true
-    })
-    .finally(() => {
-      isRefreshing.value = false
-    })
+  store.dispatch('updateAllBalances').finally(() => {
+    isRefreshing.value = false
+  })
 
   vibrate.veryShort()
 }
@@ -216,13 +207,8 @@ const goToCoinNodes = (tab: Tab) => {
 }
 
 const handleBalanceClick = (crypto: string) => {
-  const isAdm = crypto === 'ADM'
-
-  const targetType = isAdm ? TABS.adm : TABS.coins
-  const isDisabled = isAdm ? allAdmNodesDisabled.value : allCoinNodesDisabled.value
-
-  if (isDisabled) {
-    return goToCoinNodes(targetType)
+  if (areNodesDisabled(crypto)) {
+    return goToCoinNodes(crypto === Cryptos.ADM ? TABS.adm : TABS.coins)
   }
 
   goToTransactions(crypto)

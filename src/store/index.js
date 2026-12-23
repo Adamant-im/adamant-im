@@ -371,6 +371,14 @@ const store = {
         })
     },
 
+    /** Updates the balances of all coins on behalf of the user. Never rejects */
+    updateAllBalances({ dispatch }) {
+      return Promise.allSettled([
+        dispatch('requestBalanceUpdate'),
+        dispatch('updateBalance', { requestedByUser: true })
+      ])
+    },
+
     startInterval: {
       root: true,
       handler({ dispatch, getters }) {

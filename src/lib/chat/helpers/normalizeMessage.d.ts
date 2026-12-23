@@ -17,7 +17,8 @@ export type NormalizedChatMessageTransaction = Pick<
   hash: string
   isReply?: boolean
   isReaction?: boolean
-  recipientPublicKey?: string
+  /** `null` in messages from `/api/chats/get`. Use `useAttachmentPublicKey` to choose the key */
+  recipientPublicKey?: string | null
   senderPublicKey?: string
   asset: any // @todo types
   localFiles?: LocalFile[] // in case of attachments

@@ -10,9 +10,11 @@ type DecodeContinuouslyCallback = (
 type ModalErrorCallback = (error: Error) => void
 
 export class Scanner {
-  cameraStream!: MediaStream
+  cameraStream: MediaStream | null = null
   codeReader!: BrowserQRCodeReader
   videoElement: HTMLVideoElement
+  private controls: IScannerControls | null = null
+  private isStopped = false
 
   constructor({ videoElement }: { videoElement: HTMLVideoElement }) {
     this.videoElement = videoElement
@@ -23,25 +25,36 @@ export class Scanner {
     this.codeReader = new BrowserQRCodeReader()
   }
 
+  /**
+   * @param useFrontCamera The back camera is preferred otherwise. A device that has only one camera
+   *   uses it in any case.
+   */
   async start(
-    currentCamera: number | null,
+    useFrontCamera: boolean,
     decodeCallback: DecodeContinuouslyCallback,
     modalCallback: ModalErrorCallback
   ) {
     // Stop all tracks from media stream before camera changing
-    if (this.cameraStream) this.stopVideoTracks()
+    this.stopStream()
 
     try {
       // Request new media stream and attach to video element as source object
-      const facingMode = currentCamera === 1 ? 'environment' : 'user'
+      const facingMode = useFrontCamera ? 'user' : 'environment'
       this.cameraStream = await navigator.mediaDevices.getUserMedia({
         video: { facingMode },
         audio: false
       })
-      this.videoElement.srcObject = this.cameraStream
+      // The dialog may be closed while the browser asks for the permission
+      if (this.isStopped) return this.stopStream()
 
-      this.codeReader.decodeFromVideoElement(this.videoElement, decodeCallback)
+      this.videoElement.srcObject = this.cameraStream
+      this.controls = await this.codeReader.decodeFromVideoElement(
+        this.videoElement,
+        decodeCallback
+      )
+      if (this.isStopped) this.stopStream()
     } catch (error) {
+      if (this.isStopped) return this.stopStream()
       // If something went wrong, show the reason in the modal window
       modalCallback(error as Error)
     }
@@ -76,13 +89,16 @@ export class Scanner {
     return cameras
   }
 
-  stop(controls: IScannerControls) {
-    // Stop all tracks from the requested media stream before controls stopping
-    this.stopVideoTracks()
-    controls.stop()
+  /** Turns the camera off for good, also if it is still being turned on */
+  stop() {
+    this.isStopped = true
+    this.stopStream()
   }
 
-  private stopVideoTracks() {
-    this.cameraStream.getVideoTracks().forEach((track) => track.stop())
+  private stopStream() {
+    this.cameraStream?.getVideoTracks().forEach((track) => track.stop())
+    this.cameraStream = null
+    this.controls?.stop()
+    this.controls = null
   }
 }

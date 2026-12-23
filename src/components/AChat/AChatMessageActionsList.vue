@@ -1,19 +1,25 @@
 <template>
-  <v-list density="compact" variant="text" elevation="9" :class="classes.root">
-    <v-list-item @click="onClickPrimaryAction">
-      <v-list-item-title>{{ primaryActionLabel }}</v-list-item-title>
+  <v-list
+    v-if="primaryAction || canCopy"
+    density="compact"
+    variant="text"
+    elevation="9"
+    :class="classes.root"
+  >
+    <v-list-item v-if="primaryAction" @click="$emit(primaryAction.event)">
+      <v-list-item-title>{{ primaryAction.label }}</v-list-item-title>
 
       <template #append>
         <v-icon
-          :icon="primaryActionIcon"
-          :class="{ [classes.replyIcon]: primaryActionIcon === mdiReply }"
+          :icon="primaryAction.icon"
+          :class="{ [classes.replyIcon]: primaryAction.event === 'click:reply' }"
         />
       </template>
     </v-list-item>
 
-    <v-divider />
+    <v-divider v-if="primaryAction && canCopy" />
 
-    <v-list-item @click="emit('click:copy')">
+    <v-list-item v-if="canCopy" @click="$emit('click:copy')">
       <v-list-item-title>{{ t('chats.chat_actions.copy') }}</v-list-item-title>
 
       <template #append>
@@ -24,13 +30,11 @@
 </template>
 
 <script lang="ts">
-import { computed, defineComponent, PropType } from 'vue'
+import { defineComponent, PropType } from 'vue'
 import { useI18n } from 'vue-i18n'
-import { mdiContentCopy, mdiRefresh, mdiReply } from '@mdi/js'
-import { useStore } from 'vuex'
+import { mdiContentCopy } from '@mdi/js'
 import { NormalizedChatMessageTransaction } from '@/lib/chat/helpers'
-import { TransactionStatus } from '@/lib/constants'
-import { isStringEqualCI } from '@/lib/textHelpers'
+import { useMessageActions } from './hooks/useMessageActions'
 
 const className = 'message-actions-list'
 const classes = {
@@ -46,39 +50,11 @@ export default defineComponent({
     }
   },
   emits: ['click:reply', 'click:copy', 'click:retry'],
-  setup(props, { emit }) {
+  setup(props) {
     const { t } = useI18n()
-    const store = useStore()
+    const { primaryAction, canCopy } = useMessageActions(() => props.transaction)
 
-    const isRejectedOutgoingMessage = computed(
-      () =>
-        props.transaction.type === 'message' &&
-        props.transaction.status === TransactionStatus.REJECTED &&
-        isStringEqualCI(props.transaction.senderId, store.state.address)
-    )
-    const primaryActionLabel = computed(() =>
-      isRejectedOutgoingMessage.value
-        ? t('chats.chat_actions.retry')
-        : t('chats.chat_actions.reply')
-    )
-    const primaryActionIcon = computed(() =>
-      isRejectedOutgoingMessage.value ? mdiRefresh : mdiReply
-    )
-
-    const onClickPrimaryAction = () => {
-      emit(isRejectedOutgoingMessage.value ? 'click:retry' : 'click:reply')
-    }
-
-    return {
-      classes,
-      t,
-      emit,
-      onClickPrimaryAction,
-      primaryActionLabel,
-      primaryActionIcon,
-      mdiContentCopy,
-      mdiReply
-    }
+    return { classes, t, primaryAction, canCopy, mdiContentCopy }
   }
 })
 </script>

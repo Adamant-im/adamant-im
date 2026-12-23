@@ -86,4 +86,28 @@ describe('useFormattedDate', () => {
     expect(formatted).toMatch(/^1 /)
     expect(formatted).toMatch(/12:34$/)
   })
+
+  describe('recent dates', () => {
+    afterEach(() => {
+      vi.useRealTimers()
+    })
+
+    const formatAt = (now: Date, date: Date) => {
+      vi.useFakeTimers({ now })
+      return useFormattedDate().formatDate(date.getTime())
+    }
+
+    it('counts midnight as the day that starts with it', () => {
+      const now = new Date(2024, 5, 10, 12, 0, 0)
+
+      expect(formatAt(now, new Date(2024, 5, 10, 0, 0, 0))).toBe('Today, 00:00')
+      expect(formatAt(now, new Date(2024, 5, 9, 0, 0, 0))).toBe('Yesterday, 00:00')
+    })
+
+    it('does not add a year to a weekday right after the New Year', () => {
+      expect(formatAt(new Date(2025, 0, 2, 12, 0, 0), new Date(2024, 11, 30, 9, 5, 0))).toBe(
+        'Mon, 09:05'
+      )
+    })
+  })
 })

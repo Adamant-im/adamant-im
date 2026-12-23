@@ -19,14 +19,13 @@ import {
   cropImage,
   detectImageMimeType,
   readFileAsBuffer,
-  readFileAsDataURL,
   stripImageMetadata,
   type FileData
 } from '@/lib/files'
 import { UPLOAD_MAX_FILE_COUNT, UPLOAD_MAX_FILE_SIZE } from '@/lib/constants'
 import { useAttachments } from '@/stores/attachments'
 
-import { createSessionGuard } from '@/lib/accountSession'
+import { createSessionGuard, type SessionGuard } from '@/lib/accountSession'
 import { encodeFile, getPublicKey } from '@/lib/adamant-api'
 
 function getImageResolution(file: File): Promise<{ width?: number; height?: number }> {
@@ -84,6 +83,103 @@ export default defineComponent({
       }
     }
 
+    /** Encrypts a file and adds it to the message */
+    const prepareFile = async (rawFile: File, session: SessionGuard) => {
+      const file = await removeMetadata(rawFile)
+      if (!file) return
+
+      if (file.size >= UPLOAD_MAX_FILE_SIZE) {
+        void store.dispatch('snackbar/show', {
+          message: t('chats.max_file_size', { count: UPLOAD_MAX_FILE_SIZE })
+        })
+        return
+      }
+
+      const arrayBuffer = await readFileAsBuffer(file)
+      const { width, height } = file.type.startsWith('image/') ? await getImageResolution(file) : {}
+      // An image the browser cannot show, such as HEIC in Chrome, is sent as a regular file
+      const isImage = Boolean(width && height)
+      const encodedFile = await encodeFile(arrayBuffer, { to: props.partnerId })
+      const cid = await computeCID(encodedFile.binary)
+      const publicKey = await getPublicKey(props.partnerId)
+      if (!session.isActive()) return
+
+      // Cache the attachment
+      const blob = new Blob([arrayBuffer], { type: file.type })
+      const url = URL.createObjectURL(blob)
+
+      // Cache image URL
+      store.commit('attachment/setAttachment', {
+        cid,
+        publicKey,
+        nonce: encodedFile.nonce,
+        url
+      })
+
+      const fileData: FileData = {
+        cid,
+        name: file.name,
+        type: file.type,
+        content: url,
+        encoded: encodedFile,
+        isImage,
+        file: file,
+        width,
+        height
+      }
+
+      if (isImage) {
+        // Preview: skip cleanly when canvas pixel export is unavailable or randomized (e.g. Tor Browser / RFP)
+        try {
+          const previewFile = await cropImage(file)
+          const previewArrayBuffer = await readFileAsBuffer(previewFile)
+          const { width: previewWidth, height: previewHeight } =
+            await getImageResolution(previewFile)
+          const previewEncodedFile = await encodeFile(previewArrayBuffer, { to: props.partnerId })
+          const previewCid = await computeCID(previewEncodedFile.binary)
+          if (!session.isActive()) return
+
+          // Cache the attachment
+          const previewBlob = new Blob([previewArrayBuffer], { type: previewFile.type })
+          const previewUrl = URL.createObjectURL(previewBlob)
+
+          fileData.preview = {
+            cid: previewCid,
+            file: previewFile,
+            encoded: previewEncodedFile,
+            content: previewUrl,
+            width: previewWidth!,
+            height: previewHeight!
+          }
+
+          store.commit('attachment/setAttachment', {
+            cid: previewCid,
+            publicKey,
+            nonce: previewEncodedFile.nonce,
+            url: previewUrl
+          })
+        } catch {
+          // Fall back to sending the stripped image without a canvas-generated preview
+        }
+      }
+
+      emit('file', fileData)
+    }
+
+    /** One file that cannot be read must not stop the others */
+    const attachFile = async (rawFile: File, session: SessionGuard) => {
+      try {
+        await prepareFile(rawFile, session)
+      } catch (error) {
+        if (!session.isActive()) return
+
+        logger.log('UploadFile', 'warn', 'Failed to attach a file:', error)
+        void store.dispatch('snackbar/show', {
+          message: `${t('chats.file_loading_error')}: ${rawFile.name}`
+        })
+      }
+    }
+
     const uploadFile = async (event: Event) => {
       const input = event.target as HTMLInputElement
       const selectedFiles = input.files
@@ -111,94 +207,15 @@ export default defineComponent({
         })
       }
 
-      for (const rawFile of allowedFiles) {
-        const file = await removeMetadata(rawFile)
-        if (!file) continue
-
-        if (file.size >= UPLOAD_MAX_FILE_SIZE) {
-          void store.dispatch('snackbar/show', {
-            message: t('chats.max_file_size', { count: UPLOAD_MAX_FILE_SIZE })
-          })
-          continue
+      try {
+        for (const rawFile of allowedFiles) {
+          await attachFile(rawFile, session)
+          if (!session.isActive()) return
         }
-
-        const dataURL = await readFileAsDataURL(file)
-        const arrayBuffer = await readFileAsBuffer(file)
-        const { width, height } = file.type.startsWith('image/')
-          ? await getImageResolution(file)
-          : {}
-        // An image the browser cannot show, such as HEIC in Chrome, is sent as a regular file
-        const isImage = Boolean(width && height)
-        const encodedFile = await encodeFile(arrayBuffer, { to: props.partnerId })
-        const cid = await computeCID(encodedFile.binary)
-        const publicKey = await getPublicKey(props.partnerId)
-        if (!session.isActive()) return
-
-        // Cache the attachment
-        const blob = new Blob([arrayBuffer], { type: file.type })
-        const url = URL.createObjectURL(blob)
-
-        // Cache image URL
-        store.commit('attachment/setAttachment', {
-          cid,
-          publicKey,
-          nonce: encodedFile.nonce,
-          url
-        })
-
-        const fileData: FileData = {
-          cid,
-          name: file.name,
-          type: file.type,
-          content: dataURL,
-          encoded: encodedFile,
-          isImage,
-          file: file,
-          width,
-          height
-        }
-
-        if (isImage) {
-          // Preview: skip cleanly when canvas pixel export is unavailable or randomized (e.g. Tor Browser / RFP)
-          try {
-            const previewFile = await cropImage(file)
-            const previewDataURL = await readFileAsDataURL(previewFile)
-            const previewArrayBuffer = await readFileAsBuffer(previewFile)
-            const { width: previewWidth, height: previewHeight } =
-              await getImageResolution(previewFile)
-            const previewEncodedFile = await encodeFile(previewArrayBuffer, { to: props.partnerId })
-            const previewCid = await computeCID(previewEncodedFile.binary)
-            if (!session.isActive()) return
-
-            // Cache the attachment
-            const previewBlob = new Blob([previewArrayBuffer], { type: previewFile.type })
-            const previewUrl = URL.createObjectURL(previewBlob)
-
-            fileData.preview = {
-              cid: previewCid,
-              file: previewFile,
-              encoded: previewEncodedFile,
-              content: previewDataURL,
-              width: previewWidth!,
-              height: previewHeight!
-            }
-
-            store.commit('attachment/setAttachment', {
-              cid: previewCid,
-              publicKey,
-              nonce: previewEncodedFile.nonce,
-              url: previewUrl
-            })
-          } catch {
-            // Fall back to sending the stripped image without a canvas-generated preview
-          }
-        }
-
-        emit('file', fileData)
+      } finally {
+        // Reset the input value to allow selecting the same files again
+        input.value = ''
       }
-
-      // Reset the input value to allow selecting the same files again
-      input.value = ''
     }
 
     return {

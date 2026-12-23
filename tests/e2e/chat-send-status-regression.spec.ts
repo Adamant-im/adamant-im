@@ -386,7 +386,11 @@ test.describe('Chat send status regressions', () => {
     await expect(page.locator('.a-chat-reaction-select')).toHaveCount(0)
     await expect.poll(getSnackbarCallCount).toBe(0)
 
-    await page.keyboard.press('Escape')
+    // The first Escape closes the notification about the lost connection, the next one the menu
+    await expect(async () => {
+      await page.keyboard.press('Escape')
+      await expect(page.locator('.a-chat-message-status-note')).toHaveCount(0, { timeout: 1_000 })
+    }).toPass()
 
     await page
       .locator('.a-chat__message[data-id="text-rejected-single"] .a-chat__status .v-icon')

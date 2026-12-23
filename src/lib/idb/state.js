@@ -2,6 +2,11 @@ import merge from 'deepmerge'
 import Modules from './stores/Modules'
 import Chats from './stores/Chats'
 import Security from './stores/Security'
+import {
+  rejectInterruptedMessages,
+  toPersistedChat,
+  toPersistedPendingMessages
+} from './persistedChat'
 import { Cryptos, EPOCH, TransactionStatus } from '@/lib/constants'
 import { cloneState } from '@/lib/cloneState'
 import utils from '@/lib/adamant'
@@ -12,7 +17,7 @@ import { getNetworkMessages } from '@/lib/chat/helpers/getNetworkMessages'
 import { logger } from '@/utils/devTools/logger'
 
 /** Modules that will be stored in IDB **/
-const modules = ['adm', 'eth', 'doge', 'bnb', 'dash', 'usds', 'res', 'partners', 'delegates']
+const modules = ['adm', 'btc', 'eth', 'doge', 'bnb', 'dash', 'usds', 'res', 'partners', 'delegates']
 const ALLOWED_IDB_MODULES = new Set([...modules, 'chat'])
 const ALLOWED_IDB_SECURITY_KEYS = new Set(['passphrase', 'balance', 'address', 'publicKeys'])
 const UNSAFE_OBJECT_KEYS = new Set(['__proto__', 'constructor', 'prototype'])
@@ -51,6 +56,9 @@ function sanitizeRestoredModule(name, value) {
       sanitized.lastMessageHeight = 0
     }
     delete sanitized.lastMessageHeightVersion
+    if ('pendingMessages' in sanitized) {
+      sanitized.pendingMessages = toPersistedPendingMessages(sanitized.pendingMessages)
+    }
     if ('postponedMessages' in sanitized) {
       sanitized.postponedMessages = Array.isArray(sanitized.postponedMessages)
         ? sanitized.postponedMessages.filter((message) => message?.transaction?.id)
@@ -162,12 +170,19 @@ export function toPersistedModule(name, value) {
       delete module[field]
     })
     delete module.chats
+    if (module.pendingMessages) {
+      module.pendingMessages = toPersistedPendingMessages(module.pendingMessages)
+    }
     module.lastMessageHeightVersion = CHAT_LAST_MESSAGE_HEIGHT_VERSION
   }
 
   if (Cryptos[name.toUpperCase()]) {
     module.transactions = {}
 
+    // A fee rate, a height and spendable outputs are only valid at the moment they are requested
+    if (name === 'btc') {
+      Object.assign(module, { utxo: [], feeRate: 0, height: 0 })
+    }
     if ('bottomReached' in module) {
       module.bottomReached = false
     }
@@ -214,7 +229,7 @@ function cloneModules(state) {
 
   // clone `chat` module, except `chats` key
   if (state.chat) {
-    const chat = toPersistedModule('chat', cloneModuleState('chat', state.chat))
+    const chat = cloneModuleState('chat', toPersistedModule('chat', state.chat))
 
     modulesToStore.push({
       name: 'chat',
@@ -239,7 +254,7 @@ function cloneChats(state) {
     keys.forEach((key) => {
       chats.push({
         name: key,
-        value: state.chat.chats[key]
+        value: toPersistedChat(state.chat.chats[key])
       })
     })
   }
@@ -352,6 +367,14 @@ async function readPersistedState(passwordOverride) {
       return
     }
     persistedState[name] = name === 'publicKeys' ? sanitizeRestoredPublicKeys(value) : value
+  })
+
+  const { chat, address } = persistedState
+  Object.entries(chat.chats).forEach(([partnerId, value]) => {
+    chat.chats[partnerId] = rejectInterruptedMessages(toPersistedChat(value), {
+      address,
+      pendingMessages: chat.pendingMessages ?? {}
+    })
   })
 
   return persistedState
