@@ -2308,12 +2308,13 @@ describe('Store: chat.js', () => {
         }
 
         const promise = actions.resendMessage(
-          { commit, dispatch, getters: mockGetters },
+          { state: { pendingMessages: {} }, commit, dispatch, getters: mockGetters },
           { recipientId, messageId }
         )
         await expect(promise).resolves.toEqual({ success: true, transactionId })
 
         expect(commit.args).toEqual([
+          ['addPendingMessage', expect.objectContaining({ messageId, recipientId })],
           [
             'updateMessage',
             {
@@ -2353,12 +2354,13 @@ describe('Store: chat.js', () => {
         }
 
         const promise = actions.resendMessage(
-          { commit, dispatch, getters: mockGetters },
+          { state: { pendingMessages: {} }, commit, dispatch, getters: mockGetters },
           { recipientId, messageId }
         )
         await expect(promise).rejects.toEqual(new Error('No connection'))
 
         expect(commit.args).toEqual([
+          ['addPendingMessage', expect.objectContaining({ messageId, recipientId })],
           [
             'updateMessage',
             {
@@ -2594,6 +2596,7 @@ describe('Store: chat.js', () => {
         await expect(
           actions.resendAttachment(
             {
+              state: { pendingMessages: {} },
               commit,
               dispatch,
               getters
@@ -2608,6 +2611,7 @@ describe('Store: chat.js', () => {
         ).resolves.toEqual({ success: true, transactionId: 'tx-attachment-2' })
 
         expect(commit.args).toEqual([
+          ['addPendingMessage', expect.objectContaining({ messageId, recipientId, files })],
           [
             'updateMessage',
             {
@@ -2673,6 +2677,7 @@ describe('Store: chat.js', () => {
         await expect(
           actions.resendAttachment(
             {
+              state: { pendingMessages: {} },
               commit,
               dispatch,
               getters

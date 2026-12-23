@@ -1,6 +1,6 @@
-import utils from '@/lib/adamant'
 import { TransactionStatus as TS } from '@/lib/constants'
 import { reactionAsset } from '@/lib/adamant-api/asset'
+import { createLocalId } from './createLocalId'
 
 /**
  * Creates a message object with uniq ID.
@@ -18,7 +18,7 @@ export function createReaction({
   status = TS.PENDING
 }) {
   const transaction = {
-    id: utils.epochTime(), // @todo uuid will be better
+    id: createLocalId(),
     recipientId,
     senderId,
     message: '',

@@ -1,9 +1,9 @@
 import { FileData } from '@/lib/files'
-import utils from '@/lib/adamant'
 import { EncodedFile } from '@/lib/adamant-api'
 import { NormalizedChatMessageTransaction } from '@/lib/chat/helpers/normalizeMessage'
 import { TransactionStatus as TS, TransactionStatusType } from '@/lib/constants'
 import { attachmentAsset } from '@/lib/adamant-api/asset'
+import { createLocalId } from './createLocalId'
 
 type Params = {
   recipientId: string
@@ -18,6 +18,22 @@ type Params = {
   replyToId?: string
   status?: TransactionStatusType
 }
+
+/**
+ * Creates the asset of an attachment message shown on this device. It has the same shape that
+ * `normalizeMessage` gives to a received message, also when the message is a reply.
+ */
+export function createLocalAttachmentAsset({
+  files,
+  message,
+  replyToId,
+  cids
+}: Pick<Params, 'files' | 'message' | 'replyToId'> & { cids?: [string, string][] }) {
+  const asset = attachmentAsset(files, message, cids)
+
+  return replyToId ? { ...asset, replyto_id: replyToId } : asset
+}
+
 /**
  * Creates a message object with uniq ID.
  */
@@ -32,7 +48,7 @@ export function createAttachment({
   status = TS.PENDING
 }: Params) {
   const timestamp = Date.now()
-  const id = utils.epochTime().toString()
+  const id = createLocalId()
 
   const transaction: NormalizedChatMessageTransaction = {
     id,
@@ -45,9 +61,7 @@ export function createAttachment({
     status,
     timestamp: Date.now(),
     type: 'attachment',
-    asset: replyToId
-      ? { replyto_id: replyToId, reply_message: attachmentAsset(files, message) }
-      : attachmentAsset(files, message),
+    asset: createLocalAttachmentAsset({ files, message, replyToId }),
     /**
      * When sending a message, we need to store the files locally.
      */
