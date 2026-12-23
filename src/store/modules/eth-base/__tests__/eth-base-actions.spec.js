@@ -28,8 +28,14 @@ vi.mock('@/lib/nodes/eth-indexer', () => {
     generation: network.generation,
     getTransactions: (params) =>
       node.getTransactions ? node.getTransactions(params) : getTransactionsMock(params),
+    ...(node.getTransactionsPage
+      ? { getTransactionsPage: (params) => node.getTransactionsPage(params) }
+      : {}),
     getTimestampGroup: (params) =>
-      node.getTimestampGroup ? node.getTimestampGroup(params) : getTimestampGroupMock(params)
+      node.getTimestampGroup ? node.getTimestampGroup(params) : getTimestampGroupMock(params),
+    ...(node.getTimestampGroupPage
+      ? { getTimestampGroupPage: (params) => node.getTimestampGroupPage(params) }
+      : {})
   })
 
   const stub = {
@@ -638,5 +644,105 @@ describe('eth-base getOldTransactions', () => {
     for (const [options] of getTransactionsMock.mock.calls) {
       expect(options.limit).toBe(CHUNK_SIZE)
     }
+  })
+
+  it('keeps older token history reachable when a full page contains dropped non-transfer rows', async () => {
+    const page1Items = Array.from({ length: 24 }, (_, i) => makeTx(1_700_000_050 - i, i))
+    const page2Items = [makeTx(1_700_000_010, 99)]
+    const pageSpy = vi
+      .fn()
+      .mockResolvedValueOnce({
+        items: page1Items,
+        rawCount: CHUNK_SIZE,
+        rawMinTime: 1_700_000_026,
+        rawMaxTime: 1_700_000_050
+      })
+      .mockResolvedValueOnce({
+        items: page2Items,
+        rawCount: 1,
+        rawMinTime: 1_700_000_010,
+        rawMaxTime: 1_700_000_010
+      })
+    network.nodes = [{ url: INDEXER_NODE, getTransactionsPage: pageSpy }]
+
+    const context = createContext({
+      crypto: 'USDT',
+      decimals: 6,
+      contractAddress: '0xdAC17F958D2ee523a2206206994597C13D831ec7',
+      minHeight: 1_700_000_060
+    })
+
+    await actions.getOldTransactions(context)
+    expect(context.state.bottomReached).toBe(false)
+    expect(Object.keys(context.state.transactions)).toHaveLength(24)
+
+    await actions.getOldTransactions(context)
+    expect(context.state.bottomReached).toBe(true)
+    expect(Object.keys(context.state.transactions)).toHaveLength(25)
+    expect(context.state.transactions[page2Items[0].hash]).toBeDefined()
+  })
+
+  it('advances timestamp-group offset by rawCount when rows in the group are dropped', async () => {
+    const groupTime = 1_700_000_100
+    const firstChunk = Array.from({ length: 24 }, (_, i) => makeTx(groupTime, i))
+    const secondChunk = [makeTx(groupTime, 200)]
+    const groupSpy = vi
+      .fn()
+      .mockResolvedValueOnce({
+        items: firstChunk,
+        rawCount: CHUNK_SIZE,
+        rawMinTime: groupTime,
+        rawMaxTime: groupTime
+      })
+      .mockResolvedValueOnce({
+        items: secondChunk,
+        rawCount: 1,
+        rawMinTime: groupTime,
+        rawMaxTime: groupTime
+      })
+    const txPageSpy = vi.fn().mockResolvedValueOnce({
+      items: firstChunk,
+      rawCount: CHUNK_SIZE,
+      rawMinTime: groupTime,
+      rawMaxTime: groupTime
+    })
+    network.nodes = [
+      { url: INDEXER_NODE, getTransactionsPage: txPageSpy, getTimestampGroupPage: groupSpy }
+    ]
+
+    const context = createContext({ minHeight: groupTime + 5 })
+    await actions.getOldTransactions(context)
+
+    expect(groupSpy.mock.calls.map(([params]) => params.offset)).toEqual([0, CHUNK_SIZE])
+    expect(context.state.transactions[secondChunk[0].hash]).toBeDefined()
+  })
+
+  it('omits `to` when scrolling older history right after an indexer session switch resets minHeight to Infinity', async () => {
+    const olderTx = makeTx(1_700_000_010, 1)
+    const replacementNode = {
+      url: 'https://replacement-indexer.example.com',
+      getTransactionsPage: vi.fn().mockResolvedValue({
+        items: [olderTx],
+        rawCount: 1,
+        rawMinTime: 1_700_000_010,
+        rawMaxTime: 1_700_000_010
+      })
+    }
+    network.nodes = [{ url: INDEXER_NODE }, replacementNode]
+    network.pick = () => replacementNode
+    network.pinnedUrl = replacementNode.url
+    network.generation = 1
+
+    const context = createContext({
+      minHeight: 1_700_000_050,
+      historySession: { node: INDEXER_NODE, generation: 0 }
+    })
+
+    await actions.getOldTransactions(context)
+
+    expect(replacementNode.getTransactionsPage).toHaveBeenCalledTimes(1)
+    const [params] = replacementNode.getTransactionsPage.mock.calls[0]
+    expect(params.to).toBeUndefined()
+    expect(context.state.transactions[olderTx.hash]).toBeDefined()
   })
 })

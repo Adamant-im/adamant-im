@@ -1,4 +1,4 @@
-import { app, BrowserWindow, Menu, protocol, shell } from 'electron'
+import { app, BrowserWindow, dialog, Menu, protocol, session, shell } from 'electron'
 import { fileURLToPath, URL } from 'node:url'
 import path from 'node:path'
 import { readFile } from 'node:fs/promises'
@@ -10,28 +10,50 @@ import { ALLOWED_URI_PROTOCOLS } from '@/lib/uriSchemes'
 import { resolveProtocolFilePath } from './protocolPath.js'
 
 const SCHEME = 'app'
+const isDirectExternalProtocol = (value) => value === 'http:' || value === 'https:'
+// Camera for QR codes, and new message notifications
+const ALLOWED_PERMISSIONS = new Set(['media', 'notifications'])
 const __filename = fileURLToPath(import.meta.url)
 const __dirname = path.dirname(__filename)
 // Electron main process runs in Node.js context, so browser logger dependencies are not used here.
 const logInfo = (...args) => console.info('[electron-main]', ...args)
 const useLegacyChromeDevtoolsExtension =
-  process.env.ELECTRON_USE_CHROME_DEVTOOLS_EXTENSION === 'true'
+  import.meta.env.DEV && process.env.ELECTRON_USE_CHROME_DEVTOOLS_EXTENSION === 'true'
 const suppressChromiumLogs = process.env.ELECTRON_SUPPRESS_CHROMIUM_LOGS !== 'false'
 const mimeTypes = {
   '.js': 'text/javascript',
+  '.mjs': 'text/javascript',
+  '.cjs': 'text/javascript',
   '.html': 'text/html',
   '.css': 'text/css',
   '.svg': 'image/svg+xml',
   '.svgz': 'image/svg+xml',
   '.json': 'application/json',
-  '.wasm': 'application/wasm'
+  '.webmanifest': 'application/manifest+json',
+  '.wasm': 'application/wasm',
+  '.png': 'image/png',
+  '.jpg': 'image/jpeg',
+  '.jpeg': 'image/jpeg',
+  '.gif': 'image/gif',
+  '.webp': 'image/webp',
+  '.ico': 'image/x-icon',
+  '.woff': 'font/woff',
+  '.woff2': 'font/woff2',
+  '.ttf': 'font/ttf',
+  '.otf': 'font/otf',
+  '.mp3': 'audio/mpeg',
+  '.wav': 'audio/wav',
+  '.ogg': 'audio/ogg',
+  '.txt': 'text/plain'
 }
 const electronRendererCsp = [
   `default-src 'self'`,
   `base-uri 'self'`,
   `object-src 'none'`,
+  `frame-src 'none'`,
   `frame-ancestors 'none'`,
   `form-action 'self'`,
+  `manifest-src 'self'`,
   `script-src 'self' 'wasm-unsafe-eval'`,
   `style-src 'self' 'unsafe-inline'`,
   `img-src 'self' data: blob: http: https:`,
@@ -40,6 +62,22 @@ const electronRendererCsp = [
   `worker-src 'self' blob:`,
   `media-src 'self' data: blob: http: https:`
 ].join('; ')
+const svgAssetCsp = `default-src 'none'; style-src 'unsafe-inline'; sandbox`
+const baseSecurityHeaders = {
+  'x-content-type-options': 'nosniff',
+  'referrer-policy': 'no-referrer'
+}
+
+function getDevServerOrigin() {
+  if (!import.meta.env.DEV) return null
+  const devUrl = process.env.VITE_DEV_SERVER_URL
+  if (!devUrl) return null
+  try {
+    return new URL(devUrl).origin
+  } catch {
+    return null
+  }
+}
 
 // Keep a global reference of the window object, if you don't, the window will
 // be closed automatically when the JavaScript object is garbage collected
@@ -78,7 +116,23 @@ function createProtocol(scheme, customProtocol) {
 
   targetProtocol.handle(scheme, async (request) => {
     const staticRoot = path.resolve(__dirname)
-    const pathName = decodeURI(new URL(request.url).pathname) // Needed in case URL contains spaces
+    let pathName
+
+    try {
+      const parsedRequestUrl = new URL(request.url)
+      if (parsedRequestUrl.hostname !== '.') {
+        return new Response('Forbidden', {
+          status: 403,
+          headers: { ...baseSecurityHeaders, 'content-type': 'text/plain' }
+        })
+      }
+      pathName = decodeURI(parsedRequestUrl.pathname) // Needed in case URL contains spaces
+    } catch {
+      return new Response('Bad Request', {
+        status: 400,
+        headers: { ...baseSecurityHeaders, 'content-type': 'text/plain' }
+      })
+    }
 
     // `path.join(__dirname, pathName)` let a compromised renderer walk out of the bundle
     // directory: `new URL('app://./../../etc/passwd').pathname` normalizes to an absolute
@@ -90,7 +144,7 @@ function createProtocol(scheme, customProtocol) {
     if (!filePath) {
       return new Response('Forbidden', {
         status: 403,
-        headers: { 'content-type': 'text/plain' }
+        headers: { ...baseSecurityHeaders, 'content-type': 'text/plain' }
       })
     }
 
@@ -99,13 +153,16 @@ function createProtocol(scheme, customProtocol) {
       // eslint-disable-next-line security/detect-non-literal-fs-filename
       const data = await readFile(filePath)
       const extension = path.extname(filePath).toLowerCase()
-      const mimeType = mimeTypes[extension] || 'text/plain'
+      const mimeType = mimeTypes[extension] || 'application/octet-stream'
       const headers = {
+        ...baseSecurityHeaders,
         'content-type': mimeType
       }
 
       if (extension === '.html') {
         headers['content-security-policy'] = electronRendererCsp
+      } else if (extension === '.svg' || extension === '.svgz') {
+        headers['content-security-policy'] = svgAssetCsp
       }
 
       return new Response(data, {
@@ -116,6 +173,7 @@ function createProtocol(scheme, customProtocol) {
       return new Response('Not Found', {
         status: 404,
         headers: {
+          ...baseSecurityHeaders,
           'content-type': 'text/plain'
         }
       })
@@ -124,9 +182,52 @@ function createProtocol(scheme, customProtocol) {
 }
 
 function isInternalUrl(url) {
-  if (url.startsWith(`${SCHEME}://`)) return true
+  try {
+    const parsed = new URL(url)
+    if (parsed.protocol === `${SCHEME}:` && parsed.hostname === '.') {
+      return true
+    }
 
-  return Boolean(process.env.VITE_DEV_SERVER_URL && url.startsWith(process.env.VITE_DEV_SERVER_URL))
+    const devOrigin = getDevServerOrigin()
+    return Boolean(devOrigin && parsed.origin === devOrigin)
+  } catch {
+    return false
+  }
+}
+
+async function openSafeExternalUrl(url) {
+  let parsed
+  try {
+    parsed = new URL(url)
+  } catch (error) {
+    logInfo('Blocked external URL (unparsable):', url, error)
+    return
+  }
+
+  if (!ALLOWED_URI_PROTOCOLS.has(parsed.protocol)) {
+    logInfo('Blocked external URL for an unsupported protocol:', url)
+    return
+  }
+
+  if (isDirectExternalProtocol(parsed.protocol)) {
+    await shell.openExternal(parsed.href)
+    return
+  }
+
+  // Prompt before handing non-HTTP(S) schemes (mailto:, bitcoin:, tg:, magnet:, etc.) to the OS.
+  const { response } = await dialog.showMessageBox(appWindow ?? undefined, {
+    type: 'question',
+    buttons: ['Cancel', 'Open'],
+    defaultId: 0,
+    cancelId: 0,
+    title: 'Open External Application',
+    message: `Allow ADAMANT Messenger to open an external "${parsed.protocol}" link?`,
+    detail: parsed.href
+  })
+
+  if (response === 1) {
+    await shell.openExternal(parsed.href)
+  }
 }
 
 /**
@@ -140,34 +241,32 @@ function isInternalUrl(url) {
  */
 function restrictNavigation(webContents) {
   webContents.setWindowOpenHandler(({ url }) => {
-    try {
-      if (ALLOWED_URI_PROTOCOLS.has(new URL(url).protocol)) {
-        void shell.openExternal(url)
-      } else {
-        logInfo('Blocked window.open for an unsupported protocol:', url)
-      }
-    } catch (error) {
-      logInfo('Blocked window.open for an unparsable URL:', url, error)
-    }
-
+    void openSafeExternalUrl(url)
     return { action: 'deny' }
   })
 
-  webContents.on('will-navigate', (event, url) => {
+  const handleNavigation = (event, url) => {
     if (isInternalUrl(url)) return
 
     event.preventDefault()
+    void openSafeExternalUrl(url)
+  }
 
-    try {
-      if (ALLOWED_URI_PROTOCOLS.has(new URL(url).protocol)) {
-        void shell.openExternal(url)
-        return
-      }
-    } catch {
-      // fall through to the log below
+  webContents.on('will-navigate', handleNavigation)
+  webContents.on('will-redirect', handleNavigation)
+  webContents.on('will-frame-navigate', (details) => {
+    // Also fires for the main frame, and before `will-navigate`. Blocking it here would keep
+    // external links from opening in the browser, which the handler above takes care of.
+    if (details?.isMainFrame) return
+
+    const targetUrl = typeof details === 'string' ? details : details?.url
+    if (targetUrl && isInternalUrl(targetUrl)) return
+    if (details && typeof details.preventDefault === 'function') {
+      details.preventDefault()
     }
-
-    logInfo('Blocked in-app navigation to:', url)
+    if (targetUrl) {
+      logInfo('Blocked subframe navigation to:', targetUrl)
+    }
   })
 
   webContents.on('will-attach-webview', (event) => {
@@ -175,6 +274,52 @@ function restrictNavigation(webContents) {
     event.preventDefault()
   })
 }
+
+/**
+ * Lets only the app's own pages use the permissions they need. Origins are parsed rather than
+ * compared as text: Electron reports the app as `app://./`, with a trailing slash.
+ */
+function isAllowedMediaPermissionCheck(details) {
+  return details?.mediaType === 'video'
+}
+
+function isAllowedMediaPermissionRequest(details) {
+  return (
+    Array.isArray(details?.mediaTypes) &&
+    details.mediaTypes.length > 0 &&
+    details.mediaTypes.every((type) => type === 'video')
+  )
+}
+
+function configureSessionPermissions() {
+  session.defaultSession.setPermissionCheckHandler(
+    (_webContents, permission, requestingOrigin, details) => {
+      if (!ALLOWED_PERMISSIONS.has(permission) || !isInternalUrl(requestingOrigin)) {
+        return false
+      }
+      if (permission === 'media') {
+        return isAllowedMediaPermissionCheck(details)
+      }
+      return true
+    }
+  )
+
+  session.defaultSession.setPermissionRequestHandler(
+    (webContents, permission, callback, details) => {
+      const requestingUrl = details?.requestingUrl || webContents.getURL()
+      const allowed =
+        ALLOWED_PERMISSIONS.has(permission) &&
+        isInternalUrl(requestingUrl) &&
+        (permission !== 'media' || isAllowedMediaPermissionRequest(details))
+
+      callback(allowed)
+    }
+  )
+}
+
+app.on('web-contents-created', (_event, contents) => {
+  restrictNavigation(contents)
+})
 
 function createWindow() {
   // Create the browser window
@@ -196,11 +341,8 @@ function createWindow() {
     }
   })
 
-  restrictNavigation(appWindow.webContents)
-
-  // You can use `process.env.VITE_DEV_SERVER_URL` when the vite command is called `serve`
-  if (process.env.VITE_DEV_SERVER_URL) {
-    // Load the url of the dev server if in development mode
+  if (import.meta.env.DEV && process.env.VITE_DEV_SERVER_URL) {
+    // Load the url of the dev server only in development builds
     appWindow.loadURL(process.env.VITE_DEV_SERVER_URL)
     appWindow.webContents.openDevTools()
   } else {
@@ -269,6 +411,8 @@ app.on('activate', () => {
 // This method will be called when Electron has finished initialization and is ready to create browser windows.
 // Some APIs can only be used after this event occurs.
 app.on('ready', async () => {
+  configureSessionPermissions()
+
   if (import.meta.env.DEV && useLegacyChromeDevtoolsExtension) {
     // Install Vue Devtools
     const { installExtension, VUEJS_DEVTOOLS } = await import('electron-devtools-installer')

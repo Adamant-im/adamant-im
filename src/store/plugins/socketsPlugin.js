@@ -1,41 +1,41 @@
 import socketClient from '@/lib/sockets'
-import { cacheVerifiedPublicKey, decodeChat, getPublicKey } from '@/lib/adamant-api'
+import {
+  cacheVerifiedPublicKey,
+  decodeChat,
+  getPublicKey,
+  isTransactionSignatureValid,
+  omitLocalTransactionFields,
+  verifyTransactionSignature
+} from '@/lib/adamant-api'
 import { Transactions, TransactionStatus } from '@/lib/constants'
 import { isStringEqualCI } from '@/lib/textHelpers'
 import { logger } from '@/utils/devTools/logger'
 import { isChatTransactionVisible } from '@/lib/chat/helpers/isChatTransactionVisible'
+import { createSessionGuard } from '@/lib/accountSession'
 
 function subscribe(store) {
-  socketClient.subscribe('newMessage', (transaction) => {
-    if (
-      !transaction?.id ||
-      ![Transactions.SEND, Transactions.CHAT_MESSAGE].includes(transaction.type)
-    )
-      return
-    if (!isChatTransactionVisible(transaction)) return
+  const processVerifiedSocketTransaction = (receivedTransaction, accountAddress, session) => {
+    if (!session.isActive() || store.state.address !== accountAddress) return
+
+    const transaction = omitLocalTransactionFields(receivedTransaction)
     if (transaction.type === Transactions.SEND && !(Number(transaction.amount) > 0)) return
 
-    const accountAddress = store.state.address
     const isIncoming = isStringEqualCI(transaction.recipientId, accountAddress)
     if (!isIncoming && !isStringEqualCI(transaction.senderId, accountAddress)) return
-    const isValueBearingTransaction = Number(transaction.amount) > 0
-    const asProvisionalTransaction = (decodedTransaction) =>
-      isValueBearingTransaction
-        ? {
-            ...decodedTransaction,
-            confirmations: 0,
-            height: 0,
-            status: TransactionStatus.REGISTERED
-          }
-        : decodedTransaction
+
+    const asProvisionalTransaction = (decodedTransaction) => ({
+      ...decodedTransaction,
+      confirmations: 0,
+      height: 0,
+      status: TransactionStatus.REGISTERED
+    })
 
     const pushSocketTransaction = (decodedTransaction) => {
-      if (store.state.address !== accountAddress) return
+      if (!session.isActive() || store.state.address !== accountAddress) return
 
-      // A delayed socket echo must not replace a REST result or the first-seen transfer fields.
-      // REST polling and the transaction query own reconciliation after initial delivery.
+      // A delayed or replayed socket echo must not overwrite an existing REST-reconciled message
+      // or transfer record. REST polling and transaction queries own reconciliation after delivery.
       if (
-        Number(transaction.amount) > 0 &&
         Object.values(store.state.chat.chats || {}).some((chat) =>
           chat.messages?.some((message) => message.id === transaction.id)
         )
@@ -82,6 +82,8 @@ function subscribe(store) {
 
     resolveKey
       .then((publicKey) => {
+        if (!session.isActive() || store.state.address !== accountAddress) return
+
         const decoded = decodeChat(transaction, publicKey)
 
         // Socket transactions are provisional; polling reconciles their confirmed state.
@@ -91,9 +93,50 @@ function subscribe(store) {
       .catch((error) => {
         logger.warn(
           'socketsPlugin',
-          `Dropped a socket message from ${transaction.senderId}: ${error.message}`
+          `Dropped a socket message from ${transaction.senderId}: ${error?.name || 'Error'}`
         )
       })
+  }
+
+  socketClient.subscribe('newMessage', (receivedTransaction) => {
+    if (
+      !receivedTransaction?.id ||
+      ![Transactions.SEND, Transactions.CHAT_MESSAGE].includes(receivedTransaction.type)
+    )
+      return
+    if (!isChatTransactionVisible(receivedTransaction)) return
+
+    const accountAddress = store.state.address
+    const session = createSessionGuard()
+
+    if (
+      typeof receivedTransaction.signSignature === 'string' &&
+      receivedTransaction.signSignature.length > 0
+    ) {
+      void verifyTransactionSignature(receivedTransaction).then((isValid) => {
+        if (!session.isActive() || store.state.address !== accountAddress) return
+        if (!isValid) {
+          logger.warn(
+            'socketsPlugin',
+            `Dropped a socket transaction with invalid signature or ID: ${receivedTransaction.id}`
+          )
+          return
+        }
+
+        processVerifiedSocketTransaction(receivedTransaction, accountAddress, session)
+      })
+      return
+    }
+
+    if (!isTransactionSignatureValid(receivedTransaction)) {
+      logger.warn(
+        'socketsPlugin',
+        `Dropped a socket transaction with invalid signature or ID: ${receivedTransaction.id}`
+      )
+      return
+    }
+
+    processVerifiedSocketTransaction(receivedTransaction, accountAddress, session)
   })
 }
 

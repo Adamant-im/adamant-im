@@ -469,11 +469,14 @@ $scroll-bar-width: 4px;
     }
 
     .v-field__input {
+      // Vuetify reads these variables to calculate the height of the rows
+      --v-field-padding-top: 0px;
+      --v-input-padding-top: 7px;
+      --v-field-padding-bottom: 7px;
+
       mask-image: none;
       padding-top: 7px;
       padding-bottom: 7px;
-      min-height: var(--v-input-control-height);
-      overflow: visible; // show scrollbar even with VTextarea `auto-grow` prop enabled
 
       /* Scrollbar styles (Firefox) */
       scrollbar-color: map.get(colors.$adm-colors, 'secondary2-transparent' transparent);
@@ -495,6 +498,20 @@ $scroll-bar-width: 4px;
       &::-webkit-scrollbar-thumb:hover {
         background: map.get(colors.$adm-colors, 'secondary2-transparent');
       }
+    }
+
+    /**
+     * The sizer is a hidden copy of the field. Vuetify measures the text with it in browsers without
+     * `field-sizing`, so it must not get a minimum height or a scrollbar.
+     */
+    .v-field__input:not(.v-textarea__sizer) {
+      min-height: var(--v-input-control-height);
+      overflow: visible; // show scrollbar even with VTextarea `auto-grow` prop enabled
+    }
+
+    // Here the control height is the last measured height, so the field could never shrink
+    .v-textarea--field-sizing .v-field__input:not(.v-textarea__sizer) {
+      min-height: var(--v-textarea-min-height);
     }
 
     .v-text-field {

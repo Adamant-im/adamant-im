@@ -1,6 +1,7 @@
 import { MaybeRef, unref } from 'vue'
 import { useStore } from 'vuex'
 import { useQuery } from '@tanstack/vue-query'
+import { getSessionId } from '@/lib/accountSession'
 import { eth } from '@/lib/nodes'
 import { Cryptos } from '@/lib/constants'
 import { EthTransaction } from '@/lib/nodes/types/transaction'
@@ -15,16 +16,16 @@ export function useEthTransactionQuery(
   const store = useStore()
 
   return useQuery<EthTransaction, PendingTransaction>({
-    queryKey: ['transaction', Cryptos.ETH, transactionId],
+    queryKey: ['transaction', Cryptos.ETH, getSessionId(), transactionId],
     queryFn: () => eth.getEthTransaction(unref(transactionId), store.state.eth.address),
     initialData: () => {
-      const pendingTransaction = PendingTxStore.get(Cryptos.ETH)
+      const pendingTransaction = PendingTxStore.get(Cryptos.ETH, store.state.eth.address)
       if (pendingTransaction?.id === unref(transactionId)) {
         return pendingTransaction
       }
     },
-    retry: retryFactory(Cryptos.ETH, unref(transactionId)),
-    retryDelay: retryDelayFactory(Cryptos.ETH, unref(transactionId)),
+    retry: retryFactory(Cryptos.ETH, transactionId, () => store.state.eth.address),
+    retryDelay: retryDelayFactory(Cryptos.ETH, transactionId, () => store.state.eth.address),
     refetchInterval: ({ state }) =>
       refetchIntervalFactory(Cryptos.ETH, state.status, state.data, state.error),
     refetchOnWindowFocus: false,

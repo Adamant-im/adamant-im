@@ -506,6 +506,7 @@ const showNewChatPlaceholder = ref(false)
 const chatFormRef = ref<any>(null) // @todo type
 const chatRef = ref<any>(null) // @todo type
 const fetchMessagesTimeoutId = ref<ReturnType<typeof setTimeout> | null>(null)
+let isUnmounted = false
 
 // Scroll to the bottom every time window focused by desktop notification
 watch(
@@ -610,9 +611,8 @@ onMounted(async () => {
 onBeforeUnmount(() => {
   window.removeEventListener('keydown', onKeyPress)
   Visibility.unbind(Number(visibilityId.value))
-  if (fetchMessagesTimeoutId.value) {
-    clearTimeout(fetchMessagesTimeoutId.value)
-  }
+  isUnmounted = true
+  cancelFetchRetry()
 })
 
 const handleEmptyChat = async () => {
@@ -932,10 +932,18 @@ const isTransaction = (type: string) => {
   return type in Cryptos || type === 'UNKNOWN_CRYPTO'
 }
 
+const cancelFetchRetry = () => {
+  if (fetchMessagesTimeoutId.value) {
+    clearTimeout(fetchMessagesTimeoutId.value)
+    fetchMessagesTimeoutId.value = null
+  }
+}
+
 const fetchChatMessages = async () => {
   if (noMoreMessages.value) return
   if (loading.value && !allowFetchingMessages.value) return
 
+  cancelFetchRetry()
   loading.value = true
 
   try {
@@ -948,12 +956,15 @@ const fetchChatMessages = async () => {
       noMoreMessages.value = true
     }
   } catch {
+    if (isUnmounted) return
     if (store.getters['chat/chatOffset'](props.partnerId) !== -1) {
       if (areAdmNodesOnline.value) {
         // give health check time to be finished and then retry in case of miscoordination of nodes statuses
         // (when areAdmNodesOnline says there are some nodes online, but the request fails with allNodesOffline error)
-        fetchMessagesTimeoutId.value = setTimeout(async () => {
-          await fetchChatMessages()
+        fetchMessagesTimeoutId.value = setTimeout(() => {
+          // The spinner is shown while waiting, but no request is in progress
+          loading.value = false
+          fetchChatMessages()
         }, 5000)
         return
       }
@@ -990,7 +1001,8 @@ const fetchUntilFindTransaction = (transactionId: string) => {
 
   return fetchMessages()
     .catch(() => {
-      noMoreMessages.value = true
+      // A failed request does not mean that the whole history is loaded
+      noMoreMessages.value = store.getters['chat/chatOffset'](props.partnerId) === -1
     })
     .finally(() => {
       replyLoadingChatHistory.value = false

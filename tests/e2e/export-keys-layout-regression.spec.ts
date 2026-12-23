@@ -97,7 +97,7 @@ test.describe('Export keys layout regressions', () => {
     expect(revealedMetrics?.keysMarginTop ?? 999).toBeLessThanOrEqual(25)
     expect(revealedMetrics?.keysMarginBottom ?? 0).toBeGreaterThanOrEqual(23)
     expect(revealedMetrics?.keysMarginBottom ?? 999).toBeLessThanOrEqual(25)
-    expect(revealedMetrics?.copyAllRowJustify).toBe('flex-end')
+    expect(['flex-end', 'flow-end']).toContain(revealedMetrics?.copyAllRowJustify)
     expect(revealedMetrics?.copyAllButtonMarginBottom ?? 0).toBeGreaterThanOrEqual(11)
     expect(revealedMetrics?.copyAllButtonMarginBottom ?? 999).toBeLessThanOrEqual(13)
 

@@ -101,9 +101,16 @@ export default defineComponent({
 
         store.commit('chat/updateCryptoTransferMessage', {
           partnerId: partnerId.value,
+          id: props.transaction.id,
           hash: props.transaction.hash,
           status: status.value,
           confirmations: resolvedLiveTransaction.confirmations,
+          isInclusionCorroborated:
+            crypto.value === Cryptos.ADM &&
+            status.value === TransactionStatus.CONFIRMED &&
+            resolvedLiveTransaction.isInclusionCorroborated === true
+              ? true
+              : undefined,
           instantlock:
             'instantlock' in resolvedLiveTransaction
               ? resolvedLiveTransaction.instantlock
@@ -141,6 +148,7 @@ export default defineComponent({
 
         store.commit('chat/updateCryptoTransferMessage', {
           partnerId: partnerId.value,
+          id: props.transaction.id,
           hash: props.transaction.hash,
           status: resolvedStatus
         })
@@ -154,6 +162,7 @@ export default defineComponent({
       if (partnerId.value && props.transaction.hash) {
         store.commit('chat/updateCryptoTransferMessage', {
           partnerId: partnerId.value,
+          id: props.transaction.id,
           hash: props.transaction.hash,
           status: TransactionStatus.PENDING
         })

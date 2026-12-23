@@ -12,6 +12,8 @@ export type PendingTransaction = Pick<
   | 'direction'
   | 'confirmations'
 > & {
+  /** Coin of the transaction, when it is stored under a key other than the coin itself */
+  crypto?: string
   nonce?: number
   timestamp: number
   recipients?: string[]

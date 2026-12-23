@@ -33,7 +33,9 @@ describe('major dependency batch 2 usage', () => {
     )
 
     expect(typeof FileOpener.open).toBe('function')
-    expect(modalSource).toContain('FileOpener.open({ filePath: fileResult.uri })')
+    expect(modalSource).toContain('FileOpener.open({')
+    expect(modalSource).toContain('filePath: fileResult.uri')
+    expect(modalSource).toContain('openWithDefault: false')
   })
 
   it('electron-devtools-installer keeps the installer function and Vue DevTools id', () => {

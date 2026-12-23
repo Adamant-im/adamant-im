@@ -28,12 +28,16 @@ export const DEPLOYMENT_TARGETS: readonly DeploymentTarget[] = [
   { url: 'https://dev.adamant.im/', sendsHeaders: true, reportsViolations: true },
   { url: 'https://adamant-im.github.io/adamant-im/', sendsHeaders: false },
   // Massa DeWeb (`adm.massa`) through a public DeWeb provider. The provider injects its DeWeb
-  // label, a Google Fonts import and an inline script; the strict policy blocks both by design,
-  // which also keeps the font host from seeing visitors.
+  // label, a Google Fonts import, an inline onclick handler and an inline script; the strict
+  // policy blocks all three by design, which also keeps the font host from seeing visitors.
   {
-    url: 'https://adm.deweb.half-red.net/',
+    url: 'https://adm.deweb.node-master.fr/',
     sendsHeaders: false,
-    expectedViolations: ['style-src-elem https://fonts.googleapis.com/', 'script-src-elem inline']
+    expectedViolations: [
+      'style-src-elem https://fonts.googleapis.com/',
+      'script-src-elem inline',
+      'script-src-attr inline'
+    ]
   },
   // Testnet
   { url: 'https://msg-adamant-testnet.surge.sh/', sendsHeaders: false },

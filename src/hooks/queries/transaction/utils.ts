@@ -1,3 +1,4 @@
+import { MaybeRef, unref } from 'vue'
 import { QueryStatus } from '@tanstack/vue-query'
 import {
   CryptoSymbol,
@@ -96,20 +97,54 @@ export function isTransactionQueryNotFoundError(error: unknown) {
   }
 
   const networkError = error as {
-    response?: { status?: number }
+    status?: number
+    response?: {
+      status?: number
+      data?: { error?: { code?: number; message?: string }; message?: string }
+    }
+    details?: { code?: number; message?: string }
     message?: string
   }
 
-  if (networkError.response?.status === 404) {
+  if (networkError.response?.status === 404 || networkError.status === 404) {
     return true
   }
 
-  const message = (networkError.message || '').toLowerCase()
+  // DASH JSON-RPC returns error code -5 ("No such mempool or blockchain transaction")
+  if (networkError.details?.code === -5 || networkError.response?.data?.error?.code === -5) {
+    return true
+  }
 
-  return message.includes('transaction not found')
+  const messageCandidates = [
+    networkError.message,
+    networkError.details?.message,
+    networkError.response?.data?.error?.message,
+    networkError.response?.data?.message
+  ]
+    .filter((value): value is string => typeof value === 'string')
+    .map((value) => value.toLowerCase())
+
+  return messageCandidates.some(
+    (message) =>
+      message.includes('transaction not found') ||
+      message.includes('no such mempool or blockchain transaction')
+  )
 }
 
-export function retryFactory(crypto: CryptoSymbol, transactionId: string) {
+type SenderAddressSource = MaybeRef<string | undefined> | (() => string | undefined)
+
+function resolveSenderAddress(source?: SenderAddressSource): string | undefined {
+  if (typeof source === 'function') {
+    return source()
+  }
+  return unref(source)
+}
+
+export function retryFactory(
+  crypto: CryptoSymbol,
+  transactionId: MaybeRef<string>,
+  senderAddress?: SenderAddressSource
+) {
   const txFetchInfo = getTxFetchInfo(crypto)
 
   return (failureCount: number, error: unknown): boolean => {
@@ -117,8 +152,13 @@ export function retryFactory(crypto: CryptoSymbol, transactionId: string) {
       return true
     }
 
-    const pendingTransaction = PendingTxStore.get(crypto)
-    const isPendingTransaction = pendingTransaction?.id === transactionId
+    const txId = unref(transactionId)
+    const pendingTransaction = PendingTxStore.getByHash(
+      crypto,
+      txId,
+      resolveSenderAddress(senderAddress)
+    )
+    const isPendingTransaction = Boolean(pendingTransaction)
 
     const attempts = isPendingTransaction
       ? txFetchInfo.newPendingAttempts
@@ -128,12 +168,21 @@ export function retryFactory(crypto: CryptoSymbol, transactionId: string) {
   }
 }
 
-export function retryDelayFactory(crypto: CryptoSymbol, transactionId: string) {
+export function retryDelayFactory(
+  crypto: CryptoSymbol,
+  transactionId: MaybeRef<string>,
+  senderAddress?: SenderAddressSource
+) {
   const txFetchInfo = getTxFetchInfo(crypto)
 
   return (): number => {
-    const pendingTransaction = PendingTxStore.get(crypto)
-    const isPendingTransaction = pendingTransaction?.id === transactionId
+    const txId = unref(transactionId)
+    const pendingTransaction = PendingTxStore.getByHash(
+      crypto,
+      txId,
+      resolveSenderAddress(senderAddress)
+    )
+    const isPendingTransaction = Boolean(pendingTransaction)
 
     const delay = isPendingTransaction
       ? txFetchInfo.newPendingInterval

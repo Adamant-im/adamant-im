@@ -5,8 +5,10 @@
         <v-text-field
           v-model="key.key"
           :readonly="true"
+          autocomplete="off"
+          spellcheck="false"
           class="a-input"
-          type="text"
+          :type="revealedKeys[key.crypto] ? 'text' : 'password'"
           variant="underlined"
           color="primary"
         >
@@ -16,6 +18,20 @@
             </span>
           </template>
           <template #append-inner>
+            <v-btn
+              :class="`${className}__field-action`"
+              @click="toggleKeyVisibility(key.crypto)"
+              icon
+              type="button"
+              :ripple="false"
+              :size="AUTH_FORM_TOGGLE_BUTTON_SIZE"
+              variant="plain"
+            >
+              <v-icon
+                :icon="revealedKeys[key.crypto] ? mdiEye : mdiEyeOff"
+                :size="AUTH_FORM_TOGGLE_ICON_SIZE"
+              />
+            </v-btn>
             <v-btn
               icon
               type="button"
@@ -32,6 +48,10 @@
             </v-btn>
           </template>
         </v-text-field>
+      </div>
+
+      <div :class="`${className}__shared-key-warning`">
+        {{ t('options.export_keys.shared_key_warning') }}
       </div>
 
       <div :class="`${className}__copy-all-row`">
@@ -53,6 +73,8 @@
 
     <v-text-field
       v-model.trim="passphrase"
+      autocomplete="off"
+      spellcheck="false"
       class="a-input"
       variant="underlined"
       color="primary"
@@ -123,7 +145,7 @@ import { getAccountFromPassphrase as getEthAccount } from '@/lib/eth-utils'
 import { getAccount as getBtcAccount } from '@/lib/bitcoin/btc-base-api'
 import { Cryptos, CryptosInfo } from '@/lib/constants'
 import QrcodeCapture from '@/components/QrcodeCapture.vue'
-import { ref, defineComponent } from 'vue'
+import { onBeforeUnmount, ref, defineComponent } from 'vue'
 import { useStore } from 'vuex'
 import { useI18n } from 'vue-i18n'
 import { mdiContentCopy, mdiDotsVertical, mdiEye, mdiEyeOff } from '@mdi/js'
@@ -138,12 +160,22 @@ import {
 
 function getBtcKey(crypto, passphrase, asWif) {
   const keyPair = getBtcAccount(crypto, passphrase).keyPair
-  const key = asWif ? keyPair.toWIF() : keyPair.privateKey.toString('hex')
+  try {
+    const key = asWif ? keyPair.toWIF() : keyPair.privateKey.toString('hex')
 
-  return {
-    crypto: crypto,
-    cryptoName: CryptosInfo[crypto].name,
-    key
+    return {
+      crypto: crypto,
+      cryptoName: CryptosInfo[crypto].name,
+      key
+    }
+  } finally {
+    if (keyPair?.privateKey instanceof Uint8Array) {
+      try {
+        keyPair.privateKey.fill(0)
+      } catch {
+        // ignore non-writable buffers
+      }
+    }
   }
 }
 
@@ -158,13 +190,15 @@ export default defineComponent({
     const store = useStore()
     const { t } = useI18n()
     const keys = ref([])
+    const revealedKeys = ref({})
     const className = 'export-keys-form'
+    let revealTimer = null
 
     const onDetectQrcode = (passphrase) => {
       onScanQrcode(passphrase)
     }
     const onDetectQrcodeError = (error) => {
-      this.cryptoAddress = ''
+      passphrase.value = ''
       store.dispatch('snackbar/show', {
         message: t('transfer.invalid_qr_code')
       })
@@ -181,6 +215,7 @@ export default defineComponent({
     }
     const revealKeys = () => {
       keys.value = []
+      revealedKeys.value = {}
 
       if (!validateMnemonic(passphrase.value, wordlist)) {
         store.dispatch('snackbar/show', {
@@ -191,16 +226,23 @@ export default defineComponent({
 
       // Keys generation will block the UI thread for a couple of seconds, so we'll use setTimeout
       // to let the UI changes happen first
-      setTimeout(() => {
+      clearTimeout(revealTimer)
+      const currentPassphrase = passphrase.value
+      revealTimer = setTimeout(() => {
+        revealTimer = null
+        if (!currentPassphrase || passphrase.value !== currentPassphrase) return
+
         const eth = {
           crypto: Cryptos.ETH,
           cryptoName: t('options.export_keys.eth'),
-          key: (getEthAccount(passphrase.value).privateKey || '').substr(2)
+          key: (
+            getEthAccount(currentPassphrase, undefined, { cacheSeed: false }).privateKey || ''
+          ).substr(2)
         }
 
-        const bitcoin = getBtcKey(Cryptos.BTC, passphrase.value, true)
-        const dash = getBtcKey(Cryptos.DASH, passphrase.value, true)
-        const doge = getBtcKey(Cryptos.DOGE, passphrase.value, true)
+        const bitcoin = getBtcKey(Cryptos.BTC, currentPassphrase, true)
+        const dash = getBtcKey(Cryptos.DASH, currentPassphrase, true)
+        const doge = getBtcKey(Cryptos.DOGE, currentPassphrase, true)
 
         keys.value = [bitcoin, eth, doge, dash]
       }, 0)
@@ -221,11 +263,27 @@ export default defineComponent({
     const togglePassphraseVisibility = () => {
       showPassphrase.value = !showPassphrase.value
     }
+    const toggleKeyVisibility = (crypto) => {
+      revealedKeys.value = {
+        ...revealedKeys.value,
+        [crypto]: !revealedKeys.value[crypto]
+      }
+    }
+
+    onBeforeUnmount(() => {
+      clearTimeout(revealTimer)
+      revealTimer = null
+      passphrase.value = ''
+      keys.value = []
+      revealedKeys.value = {}
+      showPassphrase.value = false
+    })
 
     return {
       passphrase,
       openQrcodeScanner,
       keys,
+      revealedKeys,
       className,
       t,
       mdiContentCopy,
@@ -243,7 +301,8 @@ export default defineComponent({
       copyKey,
       copyAll,
       showPassphrase,
-      togglePassphraseVisibility
+      togglePassphraseVisibility,
+      toggleKeyVisibility
     }
   }
 })
@@ -282,6 +341,9 @@ export default defineComponent({
     @include textContent.a-content-explanatory-copy();
     margin-top: var(--a-export-keys-section-spacing);
     margin-bottom: var(--a-export-keys-section-spacing);
+  }
+  &__shared-key-warning {
+    @include textContent.a-content-explanatory-copy();
   }
   &__btn-copy {
     margin: 0;

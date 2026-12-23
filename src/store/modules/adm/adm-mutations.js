@@ -20,16 +20,20 @@ export default {
 
   /**
    * Sets transactions list appending or replacing existing ones.
+   *
+   * `minHeight` and `maxHeight` of a history page are the boundaries the node returned. They also
+   * cover transactions that failed verification and are therefore missing from the list.
    * @param {{transactions: object, minHeight: number, maxHeight: number}} state current state
-   * @param {Array<{id: string, height: number}>} transactions transactions list
+   * @param {Array<{id: string, height: number}> | {transactions: Array, updateTimestamps: boolean, minHeight?: number, maxHeight?: number}} payload
+   *   transactions list
    */
-  transactions(state, transactions) {
-    const updateTimestamps = transactions.updateTimestamps
-    if (updateTimestamps) {
-      transactions = transactions.transactions
-    }
-    let minHeight = Infinity
-    let maxHeight = -1
+  transactions(state, payload) {
+    const updateTimestamps = payload.updateTimestamps
+    const transactions = updateTimestamps ? payload.transactions : payload
+    const hasExplicitMinHeight = updateTimestamps && payload.minHeight !== undefined
+    const hasExplicitMaxHeight = updateTimestamps && payload.maxHeight !== undefined
+    let minHeight = hasExplicitMinHeight ? payload.minHeight : Infinity
+    let maxHeight = hasExplicitMaxHeight ? payload.maxHeight : -1
 
     const address = state.address
     transactions.forEach((tx) => {
@@ -40,16 +44,22 @@ export default {
         direction: isStringEqualCI(tx.recipientId, address) ? 'to' : 'from',
         partner: isStringEqualCI(tx.recipientId, address) ? tx.senderId : tx.recipientId,
         status:
-          tx.confirmations >= 1
+          tx.isInclusionCorroborated === true && tx.confirmations >= 1
             ? 'CONFIRMED'
             : tx.status && tx.status !== 'CONFIRMED'
               ? tx.status
               : 'REGISTERED'
       }
 
+      // Only derive height cursors from individual tx records when the API did not supply
+      // explicit bounded page cursors (`minHeight` / `maxHeight`).
       if (tx.height && updateTimestamps) {
-        minHeight = Math.min(minHeight, tx.height)
-        maxHeight = Math.max(maxHeight, tx.height)
+        if (!hasExplicitMinHeight) {
+          minHeight = Math.min(minHeight, tx.height)
+        }
+        if (!hasExplicitMaxHeight) {
+          maxHeight = Math.max(maxHeight, tx.height)
+        }
       }
     })
 
@@ -60,12 +70,54 @@ export default {
       state.transactionsCount = txCount
     }
 
-    if (minHeight < state.minHeight) {
+    if (Number.isSafeInteger(minHeight) && minHeight > 0 && minHeight < state.minHeight) {
       state.minHeight = minHeight
     }
-    if (maxHeight > state.maxHeight) {
+    if (Number.isSafeInteger(maxHeight) && maxHeight > state.maxHeight) {
       state.maxHeight = maxHeight
     }
+  },
+
+  setOldOffset(state, offset) {
+    state.oldOffset = offset
+  },
+
+  markSyncedIds(state, ids) {
+    if (!state.syncedIds || typeof state.syncedIds !== 'object') {
+      state.syncedIds = {}
+    }
+
+    if (Array.isArray(ids)) {
+      ids.forEach((id) => {
+        if (id !== undefined && id !== null && id !== '') {
+          state.syncedIds[String(id)] = true
+        }
+      })
+    }
+  },
+
+  clearSyncedIds(state) {
+    state.syncedIds = {}
+  },
+
+  setNewTxCatchUp(state, value) {
+    state.newTxCatchUp = value
+  },
+
+  /**
+   * Remembers payments whose second signature could not be checked, because the public key could
+   * not be fetched.
+   * @param {object} state current state
+   * @param {{checked?: object[], postponed: object[]}} payload `checked` are the previously
+   *   postponed payments that have been checked again
+   */
+  postponeTransactions(state, { checked = [], postponed }) {
+    const transactions = new Map(
+      (state.postponedTransactions || []).map((transaction) => [transaction.id, transaction])
+    )
+    checked.forEach(({ id }) => transactions.delete(id))
+    postponed.forEach((transaction) => transactions.set(transaction.id, transaction))
+    state.postponedTransactions = [...transactions.values()]
   },
 
   /**

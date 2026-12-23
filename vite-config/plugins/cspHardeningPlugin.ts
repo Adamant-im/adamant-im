@@ -20,6 +20,24 @@ export const PWA_CONTENT_SECURITY_POLICY = [
   `form-action 'self'`
 ].join('; ')
 
+// Strict Tor build policy: block clearnet network/media/image origins so Tor builds only
+// communicate with `'self'` and `.onion` services.
+export const TOR_CONTENT_SECURITY_POLICY = [
+  `default-src 'self'`,
+  `base-uri 'self'`,
+  `object-src 'none'`,
+  `frame-src 'none'`,
+  `script-src 'self' 'wasm-unsafe-eval'`,
+  `style-src 'self' data: 'unsafe-inline'`,
+  `img-src 'self' data: blob:`,
+  `media-src 'self' data: blob:`,
+  `font-src 'self' data:`,
+  `connect-src 'self' http://*.onion ws://*.onion blob:`,
+  `worker-src 'self' blob:`,
+  `manifest-src 'self'`,
+  `form-action 'self'`
+].join('; ')
+
 // Response-header copy of the meta policy. Header-capable hosts must send exactly this policy:
 // browsers enforce every delivered policy, so a stale header narrows the build's meta policy.
 export const PWA_HEADER_CONTENT_SECURITY_POLICY = `${PWA_CONTENT_SECURITY_POLICY}; frame-ancestors 'none'`
@@ -43,6 +61,11 @@ const ZOD_EVAL_PROBE = /export const allowsEval = [^\n]*cached\(\(\) => \{[\s\S]
 const ZOD_DOC_COMPILE = /^ {4}compile\(\) \{[\s\S]*?^ {4}\}/m
 const ZOD_COMPILE_FN = /^export function compileFn\(schema, options\) \{[\s\S]*?^\}/m
 const FUNCTION_ALIAS = /(?<![\w$.])[A-Za-z_$][\w$]*\s*=\s*Function\s*(?:[;,})]|$)/
+const GLOBAL_QUALIFIED_FUNCTION =
+  /\b(?:window|self|globalThis|global)\s*(?:\.\s*Function\b|\[\s*['"`]Function['"`]\s*\])/
+const GLOBAL_QUALIFIED_EVAL =
+  /\b(?:window|self|globalThis|global)\s*(?:\.\s*eval\b|\[\s*['"`]eval['"`]\s*\])/
+const INDIRECT_EVAL = /\(\s*0\s*,\s*eval\s*\)/
 
 function isIdentifierOrPropertyCharacter(value: string | undefined): boolean {
   if (!value) return false
@@ -107,11 +130,19 @@ export function findUnsafeRuntimeSources(fileName: string, code: string): string
   // Runtime CSP also enforces forms that lexical checks cannot identify.
   const violations = []
 
-  if (hasUnqualifiedCall(code, 'Function') || FUNCTION_ALIAS.test(code)) {
+  if (
+    hasUnqualifiedCall(code, 'Function') ||
+    FUNCTION_ALIAS.test(code) ||
+    GLOBAL_QUALIFIED_FUNCTION.test(code)
+  ) {
     violations.push(`${fileName}: Function constructor`)
   }
 
-  if (hasUnqualifiedCall(code, 'eval')) {
+  if (
+    hasUnqualifiedCall(code, 'eval') ||
+    GLOBAL_QUALIFIED_EVAL.test(code) ||
+    INDIRECT_EVAL.test(code)
+  ) {
     violations.push(`${fileName}: direct eval`)
   }
 
@@ -120,6 +151,7 @@ export function findUnsafeRuntimeSources(fileName: string, code: string): string
 
 export function cspHardeningPlugin(): Plugin {
   let isBuild = false
+  let isTorMode = false
 
   return {
     name: 'adamant-csp-hardening',
@@ -127,6 +159,7 @@ export function cspHardeningPlugin(): Plugin {
 
     configResolved(config) {
       isBuild = config.command === 'build'
+      isTorMode = config.mode === 'tor'
     },
 
     transform(code, id) {
@@ -144,7 +177,7 @@ export function cspHardeningPlugin(): Plugin {
           tag: 'meta',
           attrs: {
             'http-equiv': 'Content-Security-Policy',
-            content: PWA_CONTENT_SECURITY_POLICY
+            content: isTorMode ? TOR_CONTENT_SECURITY_POLICY : PWA_CONTENT_SECURITY_POLICY
           },
           injectTo: 'head-prepend'
         }

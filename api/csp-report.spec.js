@@ -116,4 +116,56 @@ describe('CSP report endpoint', () => {
     expect(response.statusCode).toBe(413)
     expect(response.body).toEqual({ error: 'Payload Too Large' })
   })
+
+  it('redacts private chat and transaction routes in document-uri, source-file, blocked-uri, and relative paths', async () => {
+    const stdoutWrite = vi.spyOn(process.stdout, 'write').mockImplementation(() => true)
+    const response = createResponse()
+
+    await handler(
+      createRequest({
+        body: {
+          'csp-report': {
+            'document-uri': 'https://dev.adamant.im/chats/U1234567890123456789?foo=bar',
+            'source-file': 'https://dev.adamant.im/chats/U1234567890123456789',
+            'blocked-uri': 'https://dev.adamant.im/transactions/ADM/987654321',
+            'violated-directive': 'script-src'
+          }
+        }
+      }),
+      response
+    )
+
+    expect(response.statusCode).toBe(204)
+    const logged = stdoutWrite.mock.calls[0][0]
+    expect(logged).not.toContain('U1234567890123456789')
+    expect(logged).not.toContain('987654321')
+    expect(JSON.parse(logged).violations[0]).toMatchObject({
+      documentUri: 'https://dev.adamant.im',
+      sourceFile: 'https://dev.adamant.im',
+      blockedUri: 'https://dev.adamant.im'
+    })
+
+    // Relative chat paths are dropped while allowlisted static bundle asset paths are preserved
+    stdoutWrite.mockClear()
+    const response2 = createResponse()
+    await handler(
+      createRequest({
+        body: {
+          'csp-report': {
+            'document-uri': 'https://dev.adamant.im/chats/U1234567890123456789',
+            'source-file': 'https://dev.adamant.im/assets/index-AbC123.js',
+            'blocked-uri': '/chats/U9999999999999999999',
+            'violated-directive': 'script-src'
+          }
+        }
+      }),
+      response2
+    )
+    const logged2 = stdoutWrite.mock.calls[0][0]
+    expect(logged2).not.toContain('U9999999999999999999')
+    expect(JSON.parse(logged2).violations[0]).toMatchObject({
+      sourceFile: 'https://dev.adamant.im/assets/index-AbC123.js',
+      blockedUri: null
+    })
+  })
 })

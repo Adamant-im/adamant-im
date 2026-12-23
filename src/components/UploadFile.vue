@@ -11,31 +11,39 @@
 
 <script lang="ts">
 import { defineComponent, PropType } from 'vue'
+import { useI18n } from 'vue-i18n'
 import { useStore } from 'vuex'
 import { logger } from '@/utils/devTools/logger'
 import {
   computeCID,
   cropImage,
+  detectImageMimeType,
   readFileAsBuffer,
   readFileAsDataURL,
+  stripImageMetadata,
   type FileData
 } from '@/lib/files'
+import { UPLOAD_MAX_FILE_COUNT, UPLOAD_MAX_FILE_SIZE } from '@/lib/constants'
+import { useAttachments } from '@/stores/attachments'
 
-import { encodeFile } from '@/lib/adamant-api'
+import { createSessionGuard } from '@/lib/accountSession'
+import { encodeFile, getPublicKey } from '@/lib/adamant-api'
 
 function getImageResolution(file: File): Promise<{ width?: number; height?: number }> {
   return new Promise((resolve) => {
     const img = new Image()
+    const objectUrl = URL.createObjectURL(file)
     img.onload = () => {
       resolve({ width: img.width, height: img.height })
+      URL.revokeObjectURL(objectUrl)
     }
     img.onerror = (err) => {
       logger.log('UploadFile', 'warn', 'Error loading image:', err)
       resolve({})
-      URL.revokeObjectURL(img.src)
+      URL.revokeObjectURL(objectUrl)
     }
 
-    img.src = URL.createObjectURL(file)
+    img.src = objectUrl
   })
 }
 
@@ -57,6 +65,24 @@ export default defineComponent({
       input: `${className}__input`
     }
     const store = useStore()
+    const { t } = useI18n()
+    const attachments = useAttachments(props.partnerId)()
+
+    /**
+     * Removes metadata from an image. If it cannot be removed, lets the user decide.
+     * @returns `null` if the user chose not to send the file
+     */
+    const removeMetadata = async (file: File): Promise<File | null> => {
+      if (!(await detectImageMimeType(file))) return file
+
+      try {
+        return await stripImageMetadata(file)
+      } catch (error) {
+        logger.log('UploadFile', 'warn', 'Failed to remove image metadata:', error)
+
+        return window.confirm(t('chats.image_metadata_warning', { name: file.name })) ? file : null
+      }
+    }
 
     const uploadFile = async (event: Event) => {
       const input = event.target as HTMLInputElement
@@ -67,19 +93,58 @@ export default defineComponent({
         return
       }
 
-      for (const file of Array.from(selectedFiles)) {
+      const session = createSessionGuard()
+      const rawSelection = Array.from(selectedFiles)
+      const remainingSlots = Math.max(0, UPLOAD_MAX_FILE_COUNT - attachments.list.length)
+      const maxFileCountExceeded = rawSelection.length > remainingSlots
+      const filesWithinCount = rawSelection.slice(0, remainingSlots)
+      const maxFileSizeExceeded = filesWithinCount.some((file) => file.size >= UPLOAD_MAX_FILE_SIZE)
+      const allowedFiles = filesWithinCount.filter((file) => file.size < UPLOAD_MAX_FILE_SIZE)
+
+      if (maxFileCountExceeded) {
+        void store.dispatch('snackbar/show', {
+          message: t('chats.max_files', { count: UPLOAD_MAX_FILE_COUNT })
+        })
+      } else if (maxFileSizeExceeded) {
+        void store.dispatch('snackbar/show', {
+          message: t('chats.max_file_size', { count: UPLOAD_MAX_FILE_SIZE })
+        })
+      }
+
+      for (const rawFile of allowedFiles) {
+        const file = await removeMetadata(rawFile)
+        if (!file) continue
+
+        if (file.size >= UPLOAD_MAX_FILE_SIZE) {
+          void store.dispatch('snackbar/show', {
+            message: t('chats.max_file_size', { count: UPLOAD_MAX_FILE_SIZE })
+          })
+          continue
+        }
+
         const dataURL = await readFileAsDataURL(file)
         const arrayBuffer = await readFileAsBuffer(file)
-        const { width, height } = await getImageResolution(file)
+        const { width, height } = file.type.startsWith('image/')
+          ? await getImageResolution(file)
+          : {}
+        // An image the browser cannot show, such as HEIC in Chrome, is sent as a regular file
+        const isImage = Boolean(width && height)
         const encodedFile = await encodeFile(arrayBuffer, { to: props.partnerId })
         const cid = await computeCID(encodedFile.binary)
+        const publicKey = await getPublicKey(props.partnerId)
+        if (!session.isActive()) return
 
         // Cache the attachment
         const blob = new Blob([arrayBuffer], { type: file.type })
         const url = URL.createObjectURL(blob)
 
         // Cache image URL
-        store.commit('attachment/setAttachment', { cid, url })
+        store.commit('attachment/setAttachment', {
+          cid,
+          publicKey,
+          nonce: encodedFile.nonce,
+          url
+        })
 
         const fileData: FileData = {
           cid,
@@ -87,36 +152,46 @@ export default defineComponent({
           type: file.type,
           content: dataURL,
           encoded: encodedFile,
-          isImage: file.type.includes('image/'),
+          isImage,
           file: file,
           width,
           height
         }
 
-        if (file.type.startsWith('image/')) {
-          // Preview
-          const previewFile = await cropImage(file)
-          const previewDataURL = await readFileAsDataURL(previewFile)
-          const previewArrayBuffer = await readFileAsBuffer(previewFile)
-          const { width: previewWidth, height: previewHeight } =
-            await getImageResolution(previewFile)
-          const previewEncodedFile = await encodeFile(arrayBuffer, { to: props.partnerId })
-          const previewCid = await computeCID(previewEncodedFile.binary)
+        if (isImage) {
+          // Preview: skip cleanly when canvas pixel export is unavailable or randomized (e.g. Tor Browser / RFP)
+          try {
+            const previewFile = await cropImage(file)
+            const previewDataURL = await readFileAsDataURL(previewFile)
+            const previewArrayBuffer = await readFileAsBuffer(previewFile)
+            const { width: previewWidth, height: previewHeight } =
+              await getImageResolution(previewFile)
+            const previewEncodedFile = await encodeFile(previewArrayBuffer, { to: props.partnerId })
+            const previewCid = await computeCID(previewEncodedFile.binary)
+            if (!session.isActive()) return
 
-          // Cache the attachment
-          const previewBlob = new Blob([previewArrayBuffer], { type: previewFile.type })
-          const previewUrl = URL.createObjectURL(previewBlob)
+            // Cache the attachment
+            const previewBlob = new Blob([previewArrayBuffer], { type: previewFile.type })
+            const previewUrl = URL.createObjectURL(previewBlob)
 
-          fileData.preview = {
-            cid: previewCid,
-            file: previewFile,
-            encoded: previewEncodedFile,
-            content: previewDataURL,
-            width: previewWidth!,
-            height: previewHeight!
+            fileData.preview = {
+              cid: previewCid,
+              file: previewFile,
+              encoded: previewEncodedFile,
+              content: previewDataURL,
+              width: previewWidth!,
+              height: previewHeight!
+            }
+
+            store.commit('attachment/setAttachment', {
+              cid: previewCid,
+              publicKey,
+              nonce: previewEncodedFile.nonce,
+              url: previewUrl
+            })
+          } catch {
+            // Fall back to sending the stripped image without a canvas-generated preview
           }
-
-          store.commit('attachment/setAttachment', { cid: previewCid, url: previewUrl })
         }
 
         emit('file', fileData)

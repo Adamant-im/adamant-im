@@ -6,8 +6,8 @@ on:
       - master
       - dev
 
-env:
-  GH_TOKEN: ${{ secrets.github_token }}
+permissions:
+  contents: read
 
 jobs:
   release:
@@ -15,27 +15,45 @@ jobs:
 
     steps:
       - name: Checkout repository 🛎️
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           submodules: true
+          persist-credentials: false
 
       - name: Setup Node version 🍀
         uses: ./.github/actions/setup-node
 
       - name: Install dependencies ⚙️
-        run: npm ci
+        run: npm ci --ignore-scripts
 
       - name: Verify generated wallet data 🔍
         run: npm run wallets:data:check
 
-      - name: Build and Sign Electron App 🛠️
+      - name: Generate API schema
+        run: npm run schema:generate
+
+      - name: Prepare Electron build
+        run: npm run electron:build:prepare
+
+      # Without the flag, electron-builder tries to publish a release in CI and fails without a token
+      - name: Package Electron App (Windows) 🛠️
+        env:
+          WIN_CSC_LINK: ${{ secrets.WIN_CSC_LINK }}
+          WIN_CSC_KEY_PASSWORD: ${{ secrets.WIN_CSC_KEY_PASSWORD }}
+        run: .\node_modules\.bin\electron-builder.cmd --publish never
+
+      - name: Generate SHA-256 checksums 🔐
+        shell: pwsh
         run: |
-          npm run schema:generate
-          npm run electron:build
+          Get-ChildItem -Path release-electron -Filter *.exe | ForEach-Object {
+            $hash = (Get-FileHash -Path $_.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
+            "$hash  $($_.Name)"
+          } | Set-Content -Path release-electron/SHA256SUMS.txt -Encoding ascii
 
       - name: Save artifacts
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: windows-release-app
           path: |
             release-electron/*.exe
+            release-electron/SHA256SUMS.txt

@@ -515,6 +515,50 @@ test.describe('Chat composer regressions', () => {
     )
   })
 
+  for (const hasFieldSizing of [true, false]) {
+    test(`follows the text when it grows and shrinks, ${hasFieldSizing ? 'with' : 'without'} CSS field-sizing`, async ({
+      page
+    }) => {
+      if (!hasFieldSizing) {
+        // Vuetify then measures the text the way it does in browsers without this property
+        await page.addInitScript(() => {
+          const supports = CSS.supports.bind(CSS) as (...args: string[]) => boolean
+          CSS.supports = (...args: string[]) =>
+            !args.join(' ').includes('field-sizing') && supports(...args)
+        })
+      }
+
+      const textarea = await openChatWithEditableComposer(page)
+      const height = () => textarea.evaluate((el) => el.clientHeight)
+      const settledHeight = async () => {
+        await page.waitForTimeout(300)
+        return height()
+      }
+
+      await textarea.fill('line1')
+      const oneRow = await settledHeight()
+      await textarea.fill('line1\nline2')
+      const twoRows = await settledHeight()
+      await textarea.fill('line1\nline2\n3')
+      const threeRows = await settledHeight()
+      expect(twoRows).toBeGreaterThan(oneRow)
+      expect(threeRows).toBeGreaterThan(twoRows)
+
+      // Delete the third line, then add it again
+      await textarea.press('Backspace')
+      await textarea.press('Backspace')
+      await expect.poll(height, { timeout: 5_000 }).toBe(twoRows)
+      await textarea.press('Shift+Enter')
+      await expect.poll(height, { timeout: 5_000 }).toBe(threeRows)
+
+      // Wrapped text has no line breaks
+      await textarea.fill('word '.repeat(120))
+      expect(await settledHeight()).toBeGreaterThan(threeRows)
+      await textarea.fill('word')
+      await expect.poll(height, { timeout: 5_000 }).toBe(oneRow)
+    })
+  }
+
   test('keeps composer emoji picker inside the viewport above the input', async ({ page }) => {
     const textarea = await openChatWithEditableComposer(page)
 

@@ -222,6 +222,12 @@ instead.
 | Server-side Tor build of `dev` (`tor-dev`)        | `dev`           | `tor`        | `tor.json`            |
 | Electron and Capacitor Android workflow artifacts | `master`, `dev` | `production` | `mainnet.json`        |
 
+Pull request previews are built and deployed by different workflows, because the build runs the code
+of the pull request. `preview.yml` builds it without any secrets. `preview-deploy.yml` and
+`preview-teardown.yml` use the Surge token, always run from the default branch, and never execute
+anything from the pull request. So changes to these two take effect only after they are merged.
+Pull requests from forks are built but not deployed.
+
 The Quality workflow runs `npm run wallets:data:check` for pull requests and pushes to `dev` and
 `master`. GitHub Actions workflows that deploy or package the app run it again before building, so
 they cannot publish a commit whose generated files drift from the pinned metadata.
@@ -378,15 +384,18 @@ npm run electron:serve
 
 ### macOS signing and notarization (local/CI)
 
-The macOS CI workflow builds and signs the Electron app with a `Developer ID Application`
-certificate and packages DMGs. CI currently skips notarization.
+The macOS CI workflow builds, signs with a `Developer ID Application` certificate, notarizes,
+and staples the Electron app and DMGs using Strategy 1 (re-enabled in 4.12.2; verify the first
+post-merge `Build Electron [Mac]` run before removing the fallback below).
 
-If you trust the source and have verified the download, try opening the app once. Then go to
+For earlier releases without a notarization ticket (such as 4.12.1), if you trust the source and
+have verified the download, try opening the app once. Then go to
 **System Settings → Privacy & Security → Open Anyway** and confirm the exception for that app.
 See [Apple's Gatekeeper instructions](https://support.apple.com/en-us/102445).
 
 Local notarization is available through the opt-in npm scripts. The notarization hook
-(`scripts/electron/notarize.cjs`) supports three authentication strategies:
+(`scripts/electron/notarize.cjs`) and stapling hook (`scripts/electron/staple.cjs`) support
+three authentication strategies:
 
 1. Apple ID + app-specific password
 2. Keychain profile (`xcrun notarytool store-credentials`)

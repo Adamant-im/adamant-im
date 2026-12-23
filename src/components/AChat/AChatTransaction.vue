@@ -53,6 +53,11 @@
         <div v-if="transaction.isReply" class="a-chat__quoted-message">
           <quoted-message
             :message-id="transaction.asset.replyto_id"
+            :partner-id="
+              isStringEqualCI(transaction.senderId, userId)
+                ? transaction.recipientId
+                : transaction.senderId
+            "
             @click="$emit('click:quotedMessage', transaction.asset.replyto_id)"
           />
         </div>

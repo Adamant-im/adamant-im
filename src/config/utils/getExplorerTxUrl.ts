@@ -8,12 +8,13 @@ import config from '../index'
  * @returns {string} URL to the transaction details page
  */
 export function getExplorerTxUrl(crypto: string, transactionId: string): string {
-  const explorerUrl = config[crypto.toLowerCase()].explorerTx
+  const entry = config[crypto.toLowerCase()]
+  const explorerUrl = entry?.explorerTx
 
-  if (!explorerUrl) {
+  if (!explorerUrl || typeof transactionId !== 'string' || !transactionId.trim()) {
     return ''
   }
 
-  const data = { ID: transactionId }
+  const data = { ID: encodeURIComponent(transactionId.trim()) }
   return explorerUrl.replace(/\${([a-zA-Z_]+?)}/g, (_: string, key: keyof typeof data) => data[key])
 }

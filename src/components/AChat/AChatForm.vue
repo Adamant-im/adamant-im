@@ -15,7 +15,7 @@
         hide-details
         single-line
         auto-grow
-        :rows="textareaRows"
+        rows="1"
         max-rows="10"
         variant="plain"
         density="compact"
@@ -59,7 +59,6 @@ import { useStore } from 'vuex'
 import { useI18n } from 'vue-i18n'
 import { VALIDATION_ERRORS } from '@/lib/constants'
 import { getMessageSubmitAction } from '@/components/AChat/helpers/messageInputKeypress'
-import { resetTextareaAutogrow } from '@/components/AChat/helpers/resetTextareaAutogrow'
 import { CHAT_FORM_SEND_ICON_SIZE } from '@/components/AChat/helpers/uiMetrics'
 
 const store = useStore()
@@ -99,13 +98,11 @@ const message = ref('')
 const botCommandIndex = ref<number | null>(null)
 const botCommandSelectionMode = ref(false)
 const isInputFocused = ref(false)
-const isTextareaHeightSyncScheduled = ref(false)
 const latestInputType = ref('')
 const messageInputRoot = useTemplateRef<HTMLElement | null>('messageInputRoot')
 
 const className = 'a-chat'
 const sendIconSize = CHAT_FORM_SEND_ICON_SIZE
-const maxTextareaRows = 10
 const getMessageLineCount = (value: string) => value.split('\n').length
 const classList = computed(() => [
   `${className}__form`,
@@ -113,11 +110,6 @@ const classList = computed(() => [
     [`${className}__form--is-active`]: !!message.value
   }
 ])
-const textareaRows = computed(() => {
-  const lineBreakRows = message.value.split('\n').length
-
-  return Math.min(maxTextareaRows, Math.max(1, lineBreakRows))
-})
 
 const isEmojiPickerOpen = computed({
   get: () => chatStateStore.isEmojiPickerOpen,
@@ -225,10 +217,6 @@ watch(
       return
     }
 
-    if (getMessageLineCount(nextValue) < getMessageLineCount(previousValue)) {
-      scheduleTextareaHeightSync()
-    }
-
     latestInputType.value = ''
   }
 )
@@ -263,38 +251,6 @@ const closeElement = () => {
 
 const getTextareaElement = () => {
   return messageInputRoot.value?.querySelector('textarea') ?? null
-}
-
-const resetTextareaControlHeight = () => {
-  const textareaField = messageInputRoot.value?.querySelector('.v-field')
-
-  if (textareaField instanceof HTMLElement) {
-    textareaField.style.removeProperty('--v-textarea-control-height')
-  }
-}
-
-const scheduleTextareaHeightSync = () => {
-  if (isTextareaHeightSyncScheduled.value) {
-    return
-  }
-
-  isTextareaHeightSyncScheduled.value = true
-
-  const syncTextareaHeight = () => {
-    resetTextareaControlHeight()
-    resetTextareaAutogrow(messageInputRoot.value)
-  }
-
-  nextTick(() => {
-    syncTextareaHeight()
-
-    // Vuetify auto-grow may re-apply control height after Vue updates.
-    // Second pass on the next frame stabilizes the final height.
-    requestAnimationFrame(() => {
-      syncTextareaHeight()
-      isTextareaHeightSyncScheduled.value = false
-    })
-  })
 }
 
 const onInput = (event?: Event) => {
@@ -356,7 +312,6 @@ const submitMessage = () => {
     }
     emit('message', message.value)
     message.value = ''
-    scheduleTextareaHeightSync()
     store.commit('draftMessage/deleteMessage', {
       message: message.value,
       partnerId: props.partnerId

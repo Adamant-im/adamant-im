@@ -1,11 +1,11 @@
-import BtcBaseApi from './btc-base-api'
+import BtcBaseApi, { resolveVerifiedUtxoValue } from './btc-base-api'
 import { Buffer } from 'buffer'
 import { Cryptos } from '../constants'
 import { BigNumber } from '../bignumber'
 import * as bitcoin from 'bitcoinjs-lib'
 import { ECPairFactory } from 'ecpair'
 import * as tinysecp from 'tiny-secp256k1'
-import { convertToBigIntSmallestUnit, convertToSmallestUnit } from './bitcoin-utils'
+import { convertToBigIntSmallestUnit } from './bitcoin-utils'
 import { dogeIndexer } from '../../lib/nodes'
 
 const ECPairAPI = ECPairFactory(tinysecp)
@@ -41,15 +41,21 @@ export default class DogeApi extends BtcBaseApi {
   /** @override */
   async buildTransaction(address, amount, unspents, fee) {
     const localAmount = convertToBigIntSmallestUnit(amount, this.multiplier)
-    const heldFee = convertToSmallestUnit(fee, this.multiplier)
+    const heldFee = convertToBigIntSmallestUnit(fee, this.multiplier)
+
+    if (localAmount <= 0n) {
+      throw new RangeError('Transaction amount must be positive')
+    }
+    if (heldFee <= 0n) {
+      throw new RangeError('Transaction fee must be positive')
+    }
 
     const psbt = new bitcoin.Psbt({
       network: this._network
     })
     psbt.setVersion(1)
-    psbt.setMaximumFeeRate(heldFee)
 
-    const target = localAmount + BigInt(heldFee)
+    const target = localAmount + heldFee
     let transferAmount = 0n
     let inputsCount = 0
 
@@ -57,14 +63,20 @@ export default class DogeApi extends BtcBaseApi {
       if (transferAmount >= target) {
         break
       }
+
+      const verifiedAmount = resolveVerifiedUtxoValue(tx)
       const buffer = Buffer.from(tx.txHex, 'hex')
       psbt.addInput({
         hash: tx.txid,
         index: tx.vout,
         nonWitnessUtxo: buffer
       })
-      transferAmount += BigInt(tx.amount)
+      transferAmount += verifiedAmount
       inputsCount++
+    }
+
+    if (transferAmount < target) {
+      throw new Error('Insufficient verified UTXO balance for amount and fee')
     }
 
     psbt.addOutput({
@@ -72,15 +84,33 @@ export default class DogeApi extends BtcBaseApi {
       value: localAmount
     })
 
+    let totalOutputs = localAmount
+    let outputsCount = 1
+
     // This is a necessary step
     // If we'll not add a difference to output, it will burn in hell
-    const difference = transferAmount - localAmount - BigInt(heldFee)
+    const difference = transferAmount - localAmount - heldFee
     if (difference > 0n) {
       psbt.addOutput({
         address: this._address,
         value: difference
       })
+      totalOutputs += difference
+      outputsCount++
     }
+
+    if (transferAmount - totalOutputs !== heldFee) {
+      throw new Error('Transaction fee invariant violated before signing')
+    }
+
+    // `setMaximumFeeRate` takes satoshis per vByte, NOT total satoshis.
+    // Compute a tight sat/vB ceiling from the exact verified fee and conservative min tx size.
+    const estimatedMinBytes = Math.max(180, inputsCount * 140 + outputsCount * 31 + 10)
+    const maxFeeRateSatPerByte = Math.max(
+      5000,
+      Math.ceil((Number(heldFee) / estimatedMinBytes) * 1.25)
+    )
+    psbt.setMaximumFeeRate(maxFeeRateSatPerByte)
 
     for (let i = 0; i < inputsCount; ++i) {
       psbt.signInput(i, this._keyPair)
@@ -141,7 +171,10 @@ export default class DogeApi extends BtcBaseApi {
     return this._get(`/api/addr/${this.address}/utxo?noCache=1`).then((unspents) => {
       return unspents.map((tx) => ({
         ...tx,
-        amount: new BigNumber(tx.amount).times(this.multiplier).toNumber()
+        amount: new BigNumber(tx.amount)
+          .times(this.multiplier)
+          .integerValue(BigNumber.ROUND_DOWN)
+          .toFixed(0)
       }))
     })
   }

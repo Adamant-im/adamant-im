@@ -1,13 +1,18 @@
 import { createStore } from 'vuex'
 import { Base64 } from 'js-base64'
+import { Capacitor } from '@capacitor/core'
+import { Directory, Filesystem } from '@capacitor/filesystem'
+import { NATIVE_ATTACHMENT_DIRECTORY } from '@/lib/files/nativeAttachmentPath'
 
 import {
+  lock,
   unlock,
   loginOrRegister,
   loginViaPassword,
   sendSpecialMessage,
   getCurrentAccount
 } from '@/lib/adamant-api'
+import utils from '@/lib/adamant'
 import { CryptosInfo, Fees, FetchStatus } from '@/lib/constants'
 import { encryptPassword } from '@/lib/idb/crypto'
 import {
@@ -15,7 +20,12 @@ import {
   createPasswordKdfDescriptor,
   savePasswordKdfDescriptor
 } from '@/lib/idb/passwordKdf'
-import { flushCryptoAddresses, validateStoredCryptoAddresses } from '@/lib/store-crypto-address'
+import {
+  flushCryptoAddresses,
+  resetKVSAddresses,
+  validateStoredCryptoAddresses
+} from '@/lib/store-crypto-address'
+import { isStringEqualCI } from '@/lib/textHelpers'
 import { registerCryptoModules } from './utils/registerCryptoModules'
 import { registerVuexPlugins } from './utils/registerVuexPlugins'
 import sessionStoragePlugin from './plugins/sessionStorage'
@@ -47,11 +57,22 @@ import cache from '@/store/cache'
 import rate from './modules/rate'
 import { cryptoTransferAsset, replyWithCryptoTransferAsset } from '@/lib/adamant-api/asset'
 import { PendingTxStore } from '@/lib/pending-transactions'
+import { createSessionGuard, SessionChangedError, startNewSession } from '@/lib/accountSession'
+import { clearQueryClient } from '@/plugins/vueQuery'
 import servicesModule from './modules/services'
 import servicesPlugin from './modules/services/services-plugin'
 import { logger } from '@/utils/devTools/logger'
 
 export let interval
+let loginAttemptId = 0
+
+function completePasswordLogin(commit, dispatch, account) {
+  commit('setAddress', account.address)
+  commit('setIDBReady', true)
+
+  // retrieve wallet data
+  dispatch('afterLogin', account.passphrase)
+}
 
 const {
   balanceCheckInterval: UPDATE_BALANCE_INTERVAL,
@@ -123,8 +144,14 @@ const store = {
       state.IDBReady = value
     },
     reset(state) {
+      loginAttemptId += 1
+      startNewSession()
+      clearQueryClient()
+      lock()
+      resetKVSAddresses()
       state.address = ''
       state.balance = 0
+      state.unconfirmedBalance = 0
       state.passphrase = ''
       state.password = ''
       state.IDBReady = false
@@ -146,37 +173,120 @@ const store = {
       // First, clear previous account data, if it exists. Calls resetState(state, getInitialState()) also
       dispatch('reset')
 
-      return loginOrRegister(passphrase).then((account) => {
-        commit('setAddress', account.address)
-        commit('setBalance', account.balance)
-        commit('setUnconfirmedBalance', account.unconfirmedBalance)
-        commit('setPassphrase', passphrase)
+      const attemptId = ++loginAttemptId
+      const isAttemptActive = () => attemptId === loginAttemptId
 
-        // retrieve wallet data
-        dispatch('afterLogin', passphrase)
-      })
+      let expectedAddress = null
+      try {
+        expectedAddress = utils.getAddressFromPublicKey(
+          utils.makeKeypair(utils.createPassphraseHash(passphrase)).publicKey
+        )
+      } catch {
+        // Invalid mnemonics are rejected by loginOrRegister() as a rejected promise.
+      }
+
+      return loginOrRegister(passphrase, { isAttemptActive })
+        .then((account) => {
+          if (!isAttemptActive()) {
+            throw new SessionChangedError()
+          }
+
+          if (
+            expectedAddress &&
+            account?.address &&
+            !isStringEqualCI(account.address, expectedAddress)
+          ) {
+            throw new Error(
+              `Account address mismatch: expected ${expectedAddress}, received ${account.address}`
+            )
+          }
+
+          commit('setAddress', expectedAddress || account.address)
+          commit('setBalance', account.balance)
+          commit('setUnconfirmedBalance', account.unconfirmedBalance)
+          commit('setPassphrase', passphrase)
+
+          // retrieve wallet data
+          dispatch('afterLogin', passphrase)
+        })
+        .catch((error) => {
+          // Only lock/reset if this attempt still owns the active login flow
+          if (isAttemptActive()) {
+            dispatch('reset')
+          }
+          throw error
+        })
     },
     loginViaPassword({ commit, dispatch }, password) {
-      return loginViaPassword(password, this).then((account) => {
-        commit('setIDBReady', true)
+      const attemptId = ++loginAttemptId
+      const isAttemptActive = () => attemptId === loginAttemptId
 
-        // retrieve wallet data
-        dispatch('afterLogin', account.passphrase)
+      return loginViaPassword(password, this, {
+        isAttemptActive,
+        onOfflineUnlock: (account) => {
+          if (isAttemptActive()) {
+            // Finish local initialization (IDB sync + wallet key setup) inside trusted flow
+            // without ever attaching the passphrase to the rethrown error object.
+            completePasswordLogin(commit, dispatch, account)
+          }
+        }
       })
+        .then((account) => {
+          if (!isAttemptActive()) {
+            throw new SessionChangedError()
+          }
+
+          // Derived locally from the decrypted passphrase, never taken from the node
+          completePasswordLogin(commit, dispatch, account)
+        })
+        .catch((error) => {
+          if (!isAttemptActive()) {
+            throw error
+          }
+
+          if (!error?.idbUnlocked) {
+            // Any non-offline failure must leave nothing behind
+            dispatch('reset')
+          }
+          throw error
+        })
     },
     logout({ dispatch, commit }) {
+      dispatch('stopInterval')
       dispatch('reset')
       commit('options/resetAccountViewState', null, { root: true })
       commit('options/resetSettingsViewState', null, { root: true })
       dispatch('wallets/initWalletsSymbols')
       dispatch('draftMessage/resetState', null, { root: true })
       PendingTxStore.clear()
-    },
-    unlock({ state, dispatch }) {
-      // user updated an app, F5 or something
-      const passphrase = Base64.decode(state.passphrase)
 
-      unlock(passphrase)
+      if (Capacitor.isNativePlatform()) {
+        void Filesystem.rmdir({
+          path: NATIVE_ATTACHMENT_DIRECTORY,
+          directory: Directory.Cache,
+          recursive: true
+        }).catch(() => {})
+        void Filesystem.rmdir({
+          path: NATIVE_ATTACHMENT_DIRECTORY,
+          directory: Directory.Data,
+          recursive: true
+        }).catch(() => {})
+      }
+    },
+    unlock({ state, commit, dispatch }) {
+      // user updated an app, F5 or something
+      const passphrase = Base64.decode(state.passphrase || '')
+      if (!passphrase) {
+        throw new Error('Restored session is missing passphrase')
+      }
+
+      const derivedAddress = unlock(passphrase)
+      if (state.address && !isStringEqualCI(state.address, derivedAddress)) {
+        throw new Error(
+          `Restored account address ${state.address} does not match derived ${derivedAddress}`
+        )
+      }
+      commit('setAddress', derivedAddress)
 
       // retrieve wallet data only if loginViaPassword, otherwise coin modules will be loaded twice
       if (state.password) {
@@ -215,7 +325,15 @@ const store = {
         return encryptedPassword
       })
     },
-    removePassword({ commit }) {
+    removePassword({ commit, getters }) {
+      // When invoked from the login screen (no active logged-in session), cancel any in-flight
+      // password unlock and clear provisional signing keys so a late response cannot restore access.
+      if (!getters?.isLogged) {
+        loginAttemptId += 1
+        lock()
+        cache.resetCachedSeed()
+      }
+
       commit('resetPassword')
       commit('setIDBReady', false)
       commit('options/updateOption', { key: 'stayLoggedIn', value: false })
@@ -227,12 +345,16 @@ const store = {
       }
     },
     updateBalance({ commit }, payload = {}) {
+      const session = createSessionGuard()
+
       if (payload.requestedByUser) {
         commit('setBalanceStatus', FetchStatus.Loading)
       }
 
       return getCurrentAccount()
         .then((account) => {
+          if (!session.isActive()) return
+
           commit('setBalance', account.balance)
           commit('setUnconfirmedBalance', account.unconfirmedBalance)
           commit('setBalanceStatus', FetchStatus.Success)
@@ -242,7 +364,9 @@ const store = {
           commit('setBalanceActualUntil', Date.now() + BALANCE_INVALID_TIMEOUT)
         })
         .catch((err) => {
-          commit('setBalanceStatus', FetchStatus.Error)
+          if (session.isActive()) {
+            commit('setBalanceStatus', FetchStatus.Error)
+          }
           throw err
         })
     },
@@ -250,19 +374,24 @@ const store = {
     startInterval: {
       root: true,
       handler({ dispatch, getters }) {
+        const session = createSessionGuard()
+        clearTimeout(interval)
+
         function repeat() {
+          if (!session.isActive()) return
+
           validateStoredCryptoAddresses()
           dispatch('updateBalance')
             .catch((err) => logger.log('store', 'warn', err))
-            .then(
-              () =>
-                (interval = setTimeout(
-                  repeat,
-                  getters.isAccountNew()
-                    ? UPDATE_BALANCE_INTERVAL_FOR_NEW_ACCOUNT
-                    : UPDATE_BALANCE_INTERVAL
-                ))
-            )
+            .then(() => {
+              if (!session.isActive()) return
+              interval = setTimeout(
+                repeat,
+                getters.isAccountNew()
+                  ? UPDATE_BALANCE_INTERVAL_FOR_NEW_ACCOUNT
+                  : UPDATE_BALANCE_INTERVAL
+              )
+            })
         }
         dispatch('initBalanceUpdate').catch((err) => logger.log('store', 'warn', err))
         repeat()
@@ -273,6 +402,7 @@ const store = {
       root: true,
       handler() {
         clearTimeout(interval)
+        interval = null
       }
     }
   },

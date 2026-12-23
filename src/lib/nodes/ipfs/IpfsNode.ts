@@ -114,6 +114,15 @@ export class IpfsNode extends Node<AxiosInstance> {
         return body
       },
       (error) => {
+        if (
+          axios.isCancel(error) ||
+          signal?.aborted ||
+          error?.code === 'ERR_CANCELED' ||
+          error?.name === 'CanceledError'
+        ) {
+          throw error
+        }
+
         // According to https://github.com/axios/axios#handling-errors this means, that request was sent,
         // but server could not respond.
         if (!error.response && error.request) {
@@ -141,7 +150,12 @@ export class IpfsNode extends Node<AxiosInstance> {
    * @throws {ResponseStatusError} when the node answers with a 4xx
    * @throws {NodeOfflineError} when the node cannot be reached, times out, or fails with a 5xx
    */
-  async downloadBounded(url: string, maxBytes: number, signal?: AbortSignal) {
+  async downloadBounded(
+    url: string,
+    maxBytes: number,
+    signal?: AbortSignal,
+    onProgress?: (receivedBytes: number) => void
+  ) {
     const controller = new AbortController()
     const abort = () => controller.abort()
 
@@ -161,12 +175,15 @@ export class IpfsNode extends Node<AxiosInstance> {
 
     try {
       const response = await fetch(combineURLs(this.getBaseURL(this), url), {
-        signal: controller.signal
+        signal: controller.signal,
+        redirect: 'error'
       })
 
       if (!response.ok) {
         throw new ResponseStatusError(url, response.status)
       }
+
+      onProgress?.(0)
 
       // A declared length over the bound is refused before a single byte is read
       const declared = Number(response.headers.get('content-length'))
@@ -198,6 +215,7 @@ export class IpfsNode extends Node<AxiosInstance> {
         if (!value) continue
 
         received += value.byteLength
+        onProgress?.(received)
 
         if (received > maxBytes) {
           exceeded = true

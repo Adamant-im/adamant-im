@@ -6,9 +6,13 @@ import { GetTimestampGroupParams } from './types/client/get-timestamp-group-para
 import { GetTransactionsRequest } from './types/api/get-transactions/get-transactions.request'
 import { Endpoints } from './types/api/endpoints'
 import { EthIndexer } from './EthIndexer'
-import { isStatementTimeoutError, normalizeTransaction } from './utils'
+import {
+  isMatchingIndexedTransaction,
+  isStatementTimeoutError,
+  normalizeTransaction
+} from './utils'
 import { Transaction } from './types/api/get-transactions/transaction'
-import { Client } from '../abstract.client'
+import { Client, RequestCancelledError } from '../abstract.client'
 import { NodeOfflineError } from '../utils/errors'
 import type { EthTransaction } from '@/lib/nodes/types/transaction'
 
@@ -24,6 +28,18 @@ type TimeOrder = 'time.asc' | 'time.desc'
 type EthtxsSender = (params: GetTransactionsRequest) => Promise<Transaction[]>
 
 /**
+ * One page of indexer history with raw pagination occupancy and timestamp bounds
+ * kept separate from the verified/normalized rows so dropped rows cannot truncate
+ * history or stall timestamp cursors.
+ */
+export type EthIndexerHistoryPage = {
+  items: EthTransaction[]
+  rawCount: number
+  rawMinTime: number | null
+  rawMaxTime: number | null
+}
+
+/**
  * History reader bound to a single indexer for the whole walk it is passed to
  */
 export type EthIndexerHistorySession = {
@@ -31,8 +47,28 @@ export type EthIndexerHistorySession = {
   node: string
   /** Generation counter of the history session */
   generation: number
+  /** Per-walk cancellation signal aborted when the overall deadline expires or failover occurs */
+  signal?: AbortSignal
   getTransactions(params: GetTransactionsParams): Promise<EthTransaction[]>
+  getTransactionsPage(params: GetTransactionsParams): Promise<EthIndexerHistoryPage>
   getTimestampGroup(params: GetTimestampGroupParams): Promise<EthTransaction[]>
+  getTimestampGroupPage(params: GetTimestampGroupParams): Promise<EthIndexerHistoryPage>
+}
+
+const HEX_ADDRESS_PATTERN = /^0x[0-9a-fA-F]{40}$/
+
+function assertValidEthHexAddress(value: string, label: string): string {
+  if (typeof value !== 'string' || !HEX_ADDRESS_PATTERN.test(value)) {
+    throw new Error(`Invalid Ethereum ${label} for indexer query`)
+  }
+  return value
+}
+
+function assertFiniteTimestamp(value: number, label: string): number {
+  if (!Number.isFinite(value)) {
+    throw new Error(`Invalid ${label} timestamp for indexer query`)
+  }
+  return Math.trunc(value)
 }
 
 /**
@@ -82,8 +118,13 @@ export class EthIndexerClient extends Client<EthIndexer> {
     params?: Endpoints[E]['params'],
     axiosRequestConfig?: AxiosRequestConfig<Endpoints[E]['params'], Endpoints[E]['params']>
   ): Promise<Endpoints[E]['result']> {
-    return this.requestWithRetry((node) =>
-      this.requestFrom(node, endpoint, params, axiosRequestConfig)
+    return this.requestWithRetry(
+      (node, context) =>
+        this.requestFrom(node, endpoint, params, {
+          ...axiosRequestConfig,
+          ...(context?.signal ? { signal: context.signal } : {})
+        }),
+      { signal: axiosRequestConfig?.signal as AbortSignal | undefined }
     )
   }
 
@@ -104,19 +145,34 @@ export class EthIndexerClient extends Client<EthIndexer> {
    * @param walk Callback receiving the scoped session bound to the selected node
    */
   async walkHistory<T>(walk: (session: EthIndexerHistorySession) => Promise<T>): Promise<T> {
-    return this.requestHistoryWithRetry((node, generation) =>
-      walk(this.createSession(node, generation))
+    return this.requestHistoryWithRetry((node, generation, signal) =>
+      walk(this.createSession(node, generation, signal))
     )
   }
 
-  private createSession(node: EthIndexer, generation: number): EthIndexerHistorySession {
-    const send: EthtxsSender = (params) => this.requestFrom(node, 'GET /ethtxs', params)
+  private createSession(
+    node: EthIndexer,
+    generation: number,
+    signal?: AbortSignal
+  ): EthIndexerHistorySession {
+    const send: EthtxsSender = (params) => {
+      if (signal?.aborted) {
+        return Promise.reject(new RequestCancelledError('ETH history walk cancelled'))
+      }
+
+      return this.requestFrom(node, 'GET /ethtxs', params, signal ? { signal } : undefined)
+    }
 
     return {
       node: node.url,
       generation,
-      getTransactions: (params) => this.queryTransactions(send, params),
-      getTimestampGroup: (params) => this.queryTimestampGroup(send, params)
+      signal,
+      getTransactions: (params) =>
+        this.queryTransactionsPage(send, params).then((page) => page.items),
+      getTransactionsPage: (params) => this.queryTransactionsPage(send, params),
+      getTimestampGroup: (params) =>
+        this.queryTimestampGroupPage(send, params).then((page) => page.items),
+      getTimestampGroupPage: (params) => this.queryTimestampGroupPage(send, params)
     }
   }
 
@@ -125,17 +181,20 @@ export class EthIndexerClient extends Client<EthIndexer> {
    * or native transfers where the address is the sender or the recipient
    */
   private buildAddressFilters(address: string, contract?: string): string[] {
+    const safeAddress = assertValidEthHexAddress(address, 'address')
+
     if (contract) {
+      const safeContract = assertValidEthHexAddress(contract, 'contract')
       return [
-        `txto.eq.${contract}`,
-        `or(txfrom.eq.${address},contract_to.eq.000000000000000000000000${address.replace(
+        `txto.eq.${safeContract}`,
+        `or(txfrom.eq.${safeAddress},contract_to.eq.000000000000000000000000${safeAddress.replace(
           '0x',
           ''
         )})`
       ]
     }
 
-    return ['contract_to.eq.', `or(txfrom.eq.${address},txto.eq.${address})`]
+    return ['contract_to.eq.', `or(txfrom.eq.${safeAddress},txto.eq.${safeAddress})`]
   }
 
   /**
@@ -149,13 +208,14 @@ export class EthIndexerClient extends Client<EthIndexer> {
     from?: number,
     to?: number
   ): GetTransactionsRequest {
-    const filters = [`${direction}.eq.${address}`, 'contract_to.eq.']
+    const safeAddress = assertValidEthHexAddress(address, 'address')
+    const filters = [`${direction}.eq.${safeAddress}`, 'contract_to.eq.']
 
     if (from) {
-      filters.push(`time.gte.${from}`)
+      filters.push(`time.gte.${assertFiniteTimestamp(from, 'from')}`)
     }
     if (to) {
-      filters.push(`time.lte.${to}`)
+      filters.push(`time.lte.${assertFiniteTimestamp(to, 'to')}`)
     }
 
     return {
@@ -190,10 +250,21 @@ export class EthIndexerClient extends Client<EthIndexer> {
    * `walkHistory` when several requests have to agree on one dataset
    */
   async getTransactions(params: GetTransactionsParams) {
-    return this.queryTransactions((request) => this.request('GET /ethtxs', request), params)
+    const page = await this.queryTransactionsPage(
+      (request) => this.request('GET /ethtxs', request),
+      params
+    )
+    return page.items
   }
 
-  private async queryTransactions(send: EthtxsSender, params: GetTransactionsParams) {
+  async getTransactionsPage(params: GetTransactionsParams): Promise<EthIndexerHistoryPage> {
+    return this.queryTransactionsPage((request) => this.request('GET /ethtxs', request), params)
+  }
+
+  private async queryTransactionsPage(
+    send: EthtxsSender,
+    params: GetTransactionsParams
+  ): Promise<EthIndexerHistoryPage> {
     const { address, contract, from, to, limit, decimals, order = 'time.desc' } = params
 
     // Every query must carry an explicit limit so PostgREST never scans
@@ -208,10 +279,10 @@ export class EthIndexerClient extends Client<EthIndexer> {
       const filters = this.buildAddressFilters(address, contract)
 
       if (from) {
-        filters.push(`time.gte.${from}`)
+        filters.push(`time.gte.${assertFiniteTimestamp(from, 'from')}`)
       }
       if (to) {
-        filters.push(`time.lte.${to}`)
+        filters.push(`time.lte.${assertFiniteTimestamp(to, 'to')}`)
       }
 
       transactions = await send({
@@ -243,14 +314,24 @@ export class EthIndexerClient extends Client<EthIndexer> {
     // `time` is a block timestamp, so records can tie: `txhash` breaks the tie to
     // keep the merge — and therefore which records survive the slice —
     // independent of the order the two queries happened to return in
-    return transactions
+    const rawSlice = transactions
       .sort((a, b) =>
         ascending
           ? a.time - b.time || compareHashes(a.txhash, b.txhash)
           : b.time - a.time || compareHashes(b.txhash, a.txhash)
       )
       .slice(0, effectiveLimit)
-      .map((transaction) => normalizeTransaction(transaction, address, decimals))
+    const rawTimes = rawSlice.map((tx) => tx.time).filter((time) => Number.isFinite(time))
+    const items = rawSlice
+      .filter((transaction) => isMatchingIndexedTransaction(transaction, address, contract))
+      .map((transaction) => normalizeTransaction(transaction, address, decimals, contract))
+
+    return {
+      items,
+      rawCount: rawSlice.length,
+      rawMinTime: rawTimes.length > 0 ? Math.min(...rawTimes) : null,
+      rawMaxTime: rawTimes.length > 0 ? Math.max(...rawTimes) : null
+    }
   }
 
   /**
@@ -267,16 +348,28 @@ export class EthIndexerClient extends Client<EthIndexer> {
    * the scan to one block instead of the whole `time` index.
    */
   async getTimestampGroup(params: GetTimestampGroupParams) {
-    return this.queryTimestampGroup((request) => this.request('GET /ethtxs', request), params)
+    const page = await this.queryTimestampGroupPage(
+      (request) => this.request('GET /ethtxs', request),
+      params
+    )
+    return page.items
   }
 
-  private async queryTimestampGroup(send: EthtxsSender, params: GetTimestampGroupParams) {
+  async getTimestampGroupPage(params: GetTimestampGroupParams): Promise<EthIndexerHistoryPage> {
+    return this.queryTimestampGroupPage((request) => this.request('GET /ethtxs', request), params)
+  }
+
+  private async queryTimestampGroupPage(
+    send: EthtxsSender,
+    params: GetTimestampGroupParams
+  ): Promise<EthIndexerHistoryPage> {
     const { address, contract, time, limit = DEFAULT_LIMIT, offset = 0, decimals } = params
 
+    const safeTime = assertFiniteTimestamp(time, 'time')
     const filters = [
       ...this.buildAddressFilters(address, contract),
-      `time.gte.${time}`,
-      `time.lte.${time}`
+      `time.gte.${safeTime}`,
+      `time.lte.${safeTime}`
     ]
 
     const transactions = await send({
@@ -286,6 +379,16 @@ export class EthIndexerClient extends Client<EthIndexer> {
       offset
     })
 
-    return transactions.map((transaction) => normalizeTransaction(transaction, address, decimals))
+    const rawTimes = transactions.map((tx) => tx.time).filter((t) => Number.isFinite(t))
+    const items = transactions
+      .filter((transaction) => isMatchingIndexedTransaction(transaction, address, contract))
+      .map((transaction) => normalizeTransaction(transaction, address, decimals, contract))
+
+    return {
+      items,
+      rawCount: transactions.length,
+      rawMinTime: rawTimes.length > 0 ? Math.min(...rawTimes) : null,
+      rawMaxTime: rawTimes.length > 0 ? Math.max(...rawTimes) : null
+    }
   }
 }

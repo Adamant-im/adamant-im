@@ -10,17 +10,27 @@ import { Balance } from './types/api/balance'
 import { Transaction } from './types/api/transaction'
 import { TransactionNotFound } from '../utils/errors'
 
+export const MAX_DASH_RPC_BATCH_SIZE = 50
+export const MAX_DASH_HISTORY_TX_IDS = 500
+
 function isDashTransactionNotFoundError(error: unknown) {
   if (!error || typeof error !== 'object') {
     return false
   }
 
+  const structured = error as {
+    details?: { code?: number; message?: string }
+    response?: { data?: { error?: { code?: number; message?: string }; message?: string } }
+  }
+  if (structured.details?.code === -5 || structured.response?.data?.error?.code === -5) {
+    return true
+  }
+
   const messageCandidates = [
     error instanceof Error ? error.message : '',
-    (error as { response?: { data?: { error?: { message?: string }; message?: string } } }).response
-      ?.data?.error?.message,
-    (error as { response?: { data?: { error?: { message?: string }; message?: string } } }).response
-      ?.data?.message
+    structured.details?.message,
+    structured.response?.data?.error?.message,
+    structured.response?.data?.message
   ]
     .filter((value): value is string => typeof value === 'string')
     .map((value) => value.toLowerCase())
@@ -58,7 +68,26 @@ export class DashClient extends Client<DashNode> {
     params: Request[],
     requestConfig?: AxiosRequestConfig
   ) {
-    return this.requestWithRetry((node) => node.invokeMany<Result, Request>(params, requestConfig))
+    if (!Array.isArray(params) || params.length === 0) {
+      return []
+    }
+
+    if (params.length <= MAX_DASH_RPC_BATCH_SIZE) {
+      return this.requestWithRetry((node) =>
+        node.invokeMany<Result, Request>(params, requestConfig)
+      )
+    }
+
+    const combined: Awaited<ReturnType<DashNode['invokeMany']>> = []
+    for (let i = 0; i < params.length; i += MAX_DASH_RPC_BATCH_SIZE) {
+      const chunk = params.slice(i, i + MAX_DASH_RPC_BATCH_SIZE)
+      const chunkResults = await this.requestWithRetry((node) =>
+        node.invokeMany<Result, Request>(chunk, requestConfig)
+      )
+      combined.push(...chunkResults)
+    }
+
+    return combined
   }
 
   async getTransaction(transactionId: string, address: string) {
@@ -107,7 +136,8 @@ export class DashClient extends Client<DashNode> {
   }
 
   async getTransactions(address: string) {
-    const txIds = await this.getTransactionsIds(address)
+    const rawTxIds = await this.getTransactionsIds(address)
+    const txIds = Array.isArray(rawTxIds) ? rawTxIds.slice(-MAX_DASH_HISTORY_TX_IDS) : []
 
     const rpcCalls = txIds.map((txId) => ({
       method: 'getrawtransaction',

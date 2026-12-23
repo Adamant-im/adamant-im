@@ -1,0 +1,112 @@
+name: Preview Deploy Workflow
+
+# Has access to the deployment token. `workflow_run` always takes this file from the default branch,
+# so a pull request cannot change what runs here. Its build is only uploaded, never executed.
+on:
+  workflow_run:
+    workflows:
+      - Preview Workflow
+    types:
+      - completed
+
+permissions: {}
+
+jobs:
+  find-pull-request:
+    name: Find the pull request
+    if: >-
+      github.event.workflow_run.event == 'pull_request' &&
+      github.event.workflow_run.conclusion == 'success' &&
+      github.event.workflow_run.head_repository.full_name == github.repository
+    runs-on: ubuntu-latest
+    permissions:
+      pull-requests: read
+    outputs:
+      number: ${{ steps.find.outputs.number }}
+    steps:
+      - name: Find the open pull request with this commit 🔍
+        id: find
+        env:
+          GH_TOKEN: ${{ github.token }}
+          HEAD_SHA: ${{ github.event.workflow_run.head_sha }}
+          PR_NUMBER: ${{ github.event.workflow_run.pull_requests[0].number }}
+        run: |
+          if [[ ! "$PR_NUMBER" =~ ^[0-9]+$ ]]; then
+            echo "::notice::The build does not belong to an open pull request"
+            exit 0
+          fi
+
+          # A newer commit has a build of its own, and a closed pull request needs no preview
+          current="$(gh api "repos/$GITHUB_REPOSITORY/pulls/$PR_NUMBER" --jq '.state + " " + .head.sha')"
+          if [ "$current" = "open $HEAD_SHA" ]; then
+            echo "number=$PR_NUMBER" >> "$GITHUB_OUTPUT"
+          else
+            echo "::notice::The build of pull request $PR_NUMBER is outdated"
+          fi
+
+  deploy-to-surge:
+    name: Deploy to surge
+    needs: find-pull-request
+    if: needs.find-pull-request.outputs.number != ''
+    runs-on: ubuntu-latest
+    environment: testing
+    concurrency:
+      group: preview-${{ github.event.workflow_run.head_repository.full_name }}-${{ needs.find-pull-request.outputs.number }}
+      cancel-in-progress: false
+    permissions:
+      actions: read
+      contents: read
+      pull-requests: write
+    env:
+      PREVIEW_DOMAIN: https://msg-adamant-pr-${{ needs.find-pull-request.outputs.number }}.surge.sh
+    steps:
+      - name: Checkout the default branch 🛎️
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+          persist-credentials: false
+
+      - name: Setup Node version 🍀
+        uses: ./.github/actions/setup-node
+
+      - name: Install pinned Surge CLI
+        run: npm install --global --ignore-scripts surge@0.59.0
+
+      # Outside the workspace, so that the build cannot replace the files used by this job
+      - name: Download the build 📁
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          name: preview-dist
+          path: ${{ runner.temp }}/preview-dist
+          run-id: ${{ github.event.workflow_run.id }}
+          github-token: ${{ github.token }}
+
+      - name: Verify pull request is still open at this commit 🔍
+        id: verify
+        env:
+          GH_TOKEN: ${{ github.token }}
+          HEAD_SHA: ${{ github.event.workflow_run.head_sha }}
+          PR_NUMBER: ${{ needs.find-pull-request.outputs.number }}
+        run: |
+          current="$(gh api "repos/$GITHUB_REPOSITORY/pulls/$PR_NUMBER" --jq '.state + " " + .head.sha')"
+          if [ "$current" = "open $HEAD_SHA" ]; then
+            echo "should_deploy=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "should_deploy=false" >> "$GITHUB_OUTPUT"
+            echo "::notice::Skipping deploy: pull request $PR_NUMBER is no longer open at $HEAD_SHA"
+          fi
+
+      - name: Deploy to surge 🚀
+        if: steps.verify.outputs.should_deploy == 'true'
+        env:
+          SURGE_TOKEN: ${{ secrets.SURGE_TOKEN }}
+        run: surge "$RUNNER_TEMP/preview-dist" "$PREVIEW_DOMAIN"
+
+      - name: Comment PR 💬
+        if: steps.verify.outputs.should_deploy == 'true'
+        uses: thollander/actions-comment-pull-request@24bffb9b452ba05a4f3f77933840a6a841d1b32b # v3
+        with:
+          message: |
+            Deployed to ${{ env.PREVIEW_DOMAIN }} 🚀
+          comment-tag: deploy-message
+          pr-number: ${{ needs.find-pull-request.outputs.number }}

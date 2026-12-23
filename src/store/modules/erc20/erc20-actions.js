@@ -5,19 +5,41 @@ import Erc20 from './erc20.abi.json'
 import createActions from '../eth-base/eth-base-actions'
 import shouldUpdate from '../../utils/coinUpdatesGuard'
 import { validateStoredCryptoAddresses } from '@/lib/store-crypto-address.js'
+import { createSessionGuard } from '@/lib/accountSession'
 import { logger } from '@/utils/devTools/logger'
 
 /** Timestamp of the most recent status update */
 let lastStatusUpdate = 0
 /** Status update interval is 25 sec: ERC20 balance */
 const STATUS_INTERVAL = 25000
-/** Interval for updating balances */
-let interval
+/** Per-token balance update timers */
+const balanceTimers = new Map()
+/** Timer for status polling cleanup */
+const statusTimers = new Map()
 
-const initTransaction = async (api, context, ethAddress, amount, nonce, increaseFee) => {
+const MAX_ERC20_GAS_PRICE_WEI = 5_000_000_000_000n // 5,000 Gwei
+const MAX_ERC20_GAS_LIMIT = 1_000_000n
+
+const initTransaction = async (
+  api,
+  context,
+  ethAddress,
+  amount,
+  nonce,
+  increaseFee,
+  { lockedGasPrice, lockedGasLimit } = {}
+) => {
   const contract = new EthContract(Erc20, context.state.contractAddress)
 
-  const gasPrice = BigInt(context.getters.finalGasPrice(increaseFee))
+  const gasPrice =
+    lockedGasPrice !== undefined && lockedGasPrice !== null
+      ? BigInt(lockedGasPrice)
+      : BigInt(context.getters.finalGasPrice(increaseFee))
+
+  if (gasPrice <= 0n || gasPrice > MAX_ERC20_GAS_PRICE_WEI) {
+    throw new RangeError(`ERC-20 gasPrice out of safe bounds: ${gasPrice.toString()}`)
+  }
+
   const amountWei = ethUtils.toWhole(amount, context.state.decimals)
 
   const transaction = {
@@ -27,6 +49,15 @@ const initTransaction = async (api, context, ethAddress, amount, nonce, increase
     gasPrice,
     nonce,
     data: contract.methods.transfer(ethAddress, amountWei).encodeABI()
+  }
+
+  if (lockedGasLimit !== undefined && lockedGasLimit !== null) {
+    const parsedGasLimit = BigInt(lockedGasLimit)
+    if (parsedGasLimit <= 0n || parsedGasLimit > MAX_ERC20_GAS_LIMIT) {
+      throw new RangeError(`ERC-20 gasLimit out of safe bounds: ${parsedGasLimit.toString()}`)
+    }
+    transaction.gasLimit = parsedGasLimit
+    return transaction
   }
 
   const tokenInfo = CryptosInfo[context.state.crypto]
@@ -42,8 +73,13 @@ const initTransaction = async (api, context, ethAddress, amount, nonce, increase
       estimatedGasLimit,
       reliabilityGasLimitPercent
     )
-    transaction.gasLimit = BigInt(reliableGasLimit.integerValue().toString())
-  } catch {
+    const computedGasLimit = BigInt(reliableGasLimit.integerValue().toFixed(0))
+    if (computedGasLimit <= 0n || computedGasLimit > MAX_ERC20_GAS_LIMIT) {
+      throw new RangeError(`Estimated ERC-20 gasLimit out of safe bounds: ${computedGasLimit}`)
+    }
+    transaction.gasLimit = computedGasLimit
+  } catch (err) {
+    if (err instanceof RangeError) throw err
     transaction.gasLimit = BigInt(tokenInfo.defaultGasLimit ?? ethInfo.defaultGasLimit)
   }
 
@@ -59,6 +95,8 @@ const createSpecificActions = (api) => ({
         return
       }
 
+      const session = createSessionGuard()
+
       if (payload.requestedByUser) {
         commit('setBalanceStatus', FetchStatus.Loading)
       }
@@ -68,12 +106,14 @@ const createSpecificActions = (api) => ({
         contract.setProvider(api.getClient().provider)
 
         const rawBalance = await contract.methods.balanceOf(state.address).call()
+        if (!session.isActive()) return
         const balance = Number(ethUtils.toFraction(rawBalance, state.decimals))
 
         commit('balance', balance)
         commit('setBalanceStatus', FetchStatus.Success)
         commit('setBalanceActualUntil', Date.now() + CryptosInfo.ETH.balanceValidInterval)
       } catch (err) {
+        if (!session.isActive()) return
         commit('setBalanceStatus', FetchStatus.Error)
         logger.log('erc20-actions', 'warn', err)
       }
@@ -90,15 +130,24 @@ const createSpecificActions = (api) => ({
 
   initBalanceUpdate: {
     root: true,
-    handler({ dispatch }) {
+    handler({ dispatch, state }) {
+      const coin = state.crypto
+      const session = createSessionGuard()
+
       function repeat() {
+        if (!session.isActive()) return
         validateStoredCryptoAddresses()
         dispatch('updateBalance')
           .catch((err) => logger.log('erc20-actions', 'warn', err))
           .then(() => {
-            interval = setTimeout(() => {
-              repeat()
-            }, CryptosInfo.ETH.balanceCheckInterval)
+            if (!session.isActive()) return
+            clearTimeout(balanceTimers.get(coin))
+            balanceTimers.set(
+              coin,
+              setTimeout(() => {
+                repeat()
+              }, CryptosInfo.ETH.balanceCheckInterval)
+            )
           })
       }
       repeat()
@@ -108,7 +157,14 @@ const createSpecificActions = (api) => ({
   stopInterval: {
     root: true,
     handler() {
-      clearTimeout(interval)
+      for (const timer of balanceTimers.values()) {
+        clearTimeout(timer)
+      }
+      balanceTimers.clear()
+      for (const timer of statusTimers.values()) {
+        clearTimeout(timer)
+      }
+      statusTimers.clear()
     }
   },
 
@@ -122,6 +178,8 @@ const createSpecificActions = (api) => ({
       return
     }
 
+    const session = createSessionGuard()
+
     try {
       const contract = new EthContract(Erc20, context.state.contractAddress)
       contract.setProvider(api.getClient().provider)
@@ -131,6 +189,7 @@ const createSpecificActions = (api) => ({
         .call()
         .then(
           (balance) => {
+            if (!session.isActive()) return
             context.commit(
               'balance',
               Number(ethUtils.toFraction(balance.toString(10), context.state.decimals))
@@ -138,17 +197,23 @@ const createSpecificActions = (api) => ({
             context.commit('setBalanceStatus', FetchStatus.Success)
           },
           () => {
+            if (!session.isActive()) return
             context.commit('setBalanceStatus', FetchStatus.Error)
           }
         )
         .then(() => {
+          if (!session.isActive()) return
           const delay = Math.max(0, STATUS_INTERVAL - Date.now() + lastStatusUpdate)
-          setTimeout(() => {
-            if (context.state.address) {
-              lastStatusUpdate = Date.now()
-              context.dispatch('updateStatus')
-            }
-          }, delay)
+          clearTimeout(statusTimers.get(coin))
+          statusTimers.set(
+            coin,
+            setTimeout(() => {
+              if (session.isActive() && context.state.address) {
+                lastStatusUpdate = Date.now()
+                context.dispatch('updateStatus')
+              }
+            }, delay)
+          )
         })
     } catch (err) {
       logger.log('erc20-actions', 'warn', err)

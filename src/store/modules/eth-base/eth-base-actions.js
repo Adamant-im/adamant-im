@@ -5,16 +5,128 @@ import adm from '../../../lib/nodes/adm'
 import ethIndexer from '../../../lib/nodes/eth-indexer'
 import {
   assertNoPendingTransaction,
+  ETH_SHARED_NONCE_LOCK_KEY,
   invalidatePendingTransaction,
   createPendingTransaction,
-  PendingTxStore
+  PendingTxStore,
+  runInSendQueue
 } from '../../../lib/pending-transactions'
 import { signTransaction, TransactionFactory } from 'web3-eth-accounts'
 import api from '@/lib/nodes/eth'
+import {
+  isAllNodesDisabledError,
+  isAllNodesOfflineError,
+  isNodeOfflineError
+} from '@/lib/nodes/utils/errors'
 import EthContract from 'web3-eth-contract'
 import { isErc20 } from '@/lib/constants'
+import { isStringEqualCI } from '@/lib/textHelpers'
 import Erc20 from '../erc20/erc20.abi.json'
+import { Base64 } from 'js-base64'
 import { logger } from '@/utils/devTools/logger'
+import { createSessionGuard, SessionChangedError } from '@/lib/accountSession'
+import { RequestCancelledError } from '@/lib/nodes/abstract.client'
+import { clearEthAccountSecrets, getEthPrivateKey, setEthAccountSecrets } from './eth-key-vault'
+
+const MIN_ESTIMATED_GAS_LIMIT = 21_000
+const MAX_ESTIMATED_GAS_LIMIT = 1_000_000
+
+const UNCERTAIN_BROADCAST_MESSAGE_RE =
+  /timeout|timed out|network error|failed to fetch|fetch failed|load failed|abort|econnreset|etimedout|econnrefused|epipe|socket hang up|unexpected token|invalid json|not valid json|unexpected end of json|\bstatus\s+code\s+50[234]\b/i
+
+function isUncertainBroadcastError(error) {
+  if (!error) return false
+  if (
+    isNodeOfflineError(error) ||
+    isAllNodesOfflineError(error) ||
+    isAllNodesDisabledError(error)
+  ) {
+    return true
+  }
+  if (
+    error instanceof SyntaxError ||
+    error instanceof TypeError ||
+    error.name === 'AbortError' ||
+    error.name === 'TimeoutError' ||
+    error.name === 'FetchError' ||
+    error.name === 'ConnectionError' ||
+    error.name === 'ConnectionTimeoutError'
+  ) {
+    return true
+  }
+  const status = Number(error.response?.status ?? error.statusCode ?? error.status)
+  if (status === 502 || status === 503 || status === 504) {
+    return true
+  }
+  // A web3 ResponseError without a numeric JSON-RPC innerError.code came from a non-JSON-RPC
+  // response (for example an HTTP gateway error or malformed proxy body): treat it as uncertain
+  // so the shared nonce reservation is not released without an explicit node rejection.
+  if (
+    (error.name === 'ResponseError' || error.name === 'InvalidResponseError') &&
+    !Number.isInteger(error.innerError?.code)
+  ) {
+    return true
+  }
+
+  const message = typeof error.message === 'string' ? error.message : String(error)
+  return UNCERTAIN_BROADCAST_MESSAGE_RE.test(message)
+}
+
+const normalizeHistoryPage = (result) => {
+  if (!result) return null
+  if (Array.isArray(result)) {
+    const times = result.map((tx) => tx.time).filter((time) => Number.isFinite(time))
+    return {
+      items: result,
+      rawCount: result.length,
+      rawMinTime: times.length > 0 ? Math.min(...times) : null,
+      rawMaxTime: times.length > 0 ? Math.max(...times) : null
+    }
+  }
+  return result
+}
+
+const assertWalkActive = (accountSession, session) => {
+  accountSession.assertActive()
+  if (session?.signal?.aborted) {
+    throw new RequestCancelledError('ETH history walk cancelled')
+  }
+}
+
+const runHistoryFetch = async (accountSession, session, fetchFn) => {
+  assertWalkActive(accountSession, session)
+  try {
+    const result = await fetchFn()
+    assertWalkActive(accountSession, session)
+    return result
+  } catch (error) {
+    if (!accountSession.isActive()) {
+      throw new SessionChangedError()
+    }
+    if (session?.signal?.aborted) {
+      throw new RequestCancelledError('ETH history walk cancelled')
+    }
+    throw error
+  }
+}
+
+const fetchHistoryPage = async (session, options, accountSession) =>
+  normalizeHistoryPage(
+    await runHistoryFetch(accountSession, session, () =>
+      session.getTransactionsPage
+        ? session.getTransactionsPage(options)
+        : session.getTransactions(options)
+    )
+  )
+
+const fetchTimestampGroupPage = async (session, options, accountSession) =>
+  normalizeHistoryPage(
+    await runHistoryFetch(accountSession, session, () =>
+      session.getTimestampGroupPage
+        ? session.getTimestampGroupPage(options)
+        : session.getTimestampGroup(options)
+    )
+  )
 
 /** Interval between attempts to fetch the registered tx details */
 const CHUNK_SIZE = 25
@@ -61,7 +173,13 @@ const syncHistorySession = (context, session) => {
  *
  * @returns `true` when the whole group has been read
  */
-const readTimestampGroup = async (context, session, { address, contract, decimals, time }) => {
+const readTimestampGroup = async (
+  context,
+  session,
+  { address, contract, decimals, time },
+  accountSession
+) => {
+  assertWalkActive(accountSession, session)
   const cursor = context.state.timestampGroupCursor
   // Resume where a previous update ran out of pages. The group order is total and
   // stable, so the records already read are exactly the prefix before `offset` —
@@ -70,32 +188,38 @@ const readTimestampGroup = async (context, session, { address, contract, decimal
   let offset = cursor && cursor.time === time && cursor.node === session.node ? cursor.offset : 0
 
   for (let page = 0; page < MAX_TIMESTAMP_GROUP_PAGES; page++) {
-    const transactions = await session.getTimestampGroup({
-      address,
-      contract,
-      time,
-      limit: CHUNK_SIZE,
-      offset,
-      decimals
-    })
+    const groupPage = await fetchTimestampGroupPage(
+      session,
+      {
+        address,
+        contract,
+        time,
+        limit: CHUNK_SIZE,
+        offset,
+        decimals
+      },
+      accountSession
+    )
 
-    if (!transactions) break
+    if (!groupPage) break
+    assertWalkActive(accountSession, session)
 
-    if (transactions.length > 0) {
+    if (groupPage.items.length > 0) {
       // Every record shares `time`, so the boundaries are not affected here:
       // the caller moves them once the group is known to be complete
-      context.commit('transactions', transactions)
+      context.commit('transactions', groupPage.items)
     }
 
-    offset += transactions.length
+    offset += groupPage.rawCount
 
-    if (transactions.length < CHUNK_SIZE) {
+    if (groupPage.rawCount < CHUNK_SIZE) {
       context.commit('setTimestampGroupCursor', null)
 
       return true
     }
   }
 
+  assertWalkActive(accountSession, session)
   // Out of page budget: remember the progress so the next update continues
   // instead of rereading the same records forever
   context.commit('setTimestampGroupCursor', { time, offset, node: session.node })
@@ -111,7 +235,8 @@ const readTimestampGroup = async (context, session, { address, contract, decimal
  *   That is a statement about this node's dataset only: a pruned indexer reaches
  *   its end early and the session remains pinned to that node
  */
-const readOlderPage = async (context, session) => {
+const readOlderPage = async (context, session, accountSession) => {
+  assertWalkActive(accountSession, session)
   const { address, contractAddress: contract, minHeight, decimals } = context.state
 
   const options = {
@@ -121,21 +246,23 @@ const readOlderPage = async (context, session) => {
     order: 'time.desc',
     decimals
   }
-  if (minHeight > 1) {
+  if (Number.isFinite(minHeight) && minHeight > 1) {
     options.to = minHeight - 1
   }
 
-  const transactions = await session.getTransactions(options)
+  const page = await fetchHistoryPage(session, options, accountSession)
 
-  if (!transactions || transactions.length === 0) return { end: true }
+  if (!page || page.rawCount === 0) return { end: true }
+  assertWalkActive(accountSession, session)
 
-  context.commit('transactions', transactions)
+  if (page.items.length > 0) {
+    context.commit('transactions', page.items)
+  }
 
-  const times = transactions.map((tx) => tx.time ?? 0)
-  const newestTime = Math.max(...times)
-  const oldestTime = Math.min(...times)
+  const newestTime = page.rawMaxTime ?? 0
+  const oldestTime = page.rawMinTime ?? 0
 
-  if (transactions.length < CHUNK_SIZE) {
+  if (page.rawCount < CHUNK_SIZE) {
     // Everything this node holds below the boundary has been returned
     context.commit('setMinHeight', oldestTime)
 
@@ -145,14 +272,20 @@ const readOlderPage = async (context, session) => {
   if (oldestTime === newestTime) {
     // The chunk is confined to one block timestamp: `time` cannot separate read
     // from unread, so the group is resolved before stepping below it
-    const complete = await readTimestampGroup(context, session, {
-      address,
-      contract,
-      decimals,
-      time: oldestTime
-    })
+    const complete = await readTimestampGroup(
+      context,
+      session,
+      {
+        address,
+        contract,
+        decimals,
+        time: oldestTime
+      },
+      accountSession
+    )
 
     if (complete) {
+      assertWalkActive(accountSession, session)
       context.commit('setMinHeight', oldestTime)
     }
 
@@ -170,26 +303,37 @@ const readOlderPage = async (context, session) => {
 /**
  * First update for an address: there is no boundary yet, so take the newest chunk.
  */
-const fetchNewestTransactions = async (context, session, { address, contract, decimals }) => {
-  const transactions = await session.getTransactions({
-    address,
-    contract,
-    from: 0,
-    // Every history request must be bounded (see issue #975)
-    limit: CHUNK_SIZE,
-    order: 'time.desc',
-    decimals
-  })
+const fetchNewestTransactions = async (
+  context,
+  session,
+  { address, contract, decimals },
+  accountSession
+) => {
+  const page = await fetchHistoryPage(
+    session,
+    {
+      address,
+      contract,
+      from: 0,
+      // Every history request must be bounded (see issue #975)
+      limit: CHUNK_SIZE,
+      order: 'time.desc',
+      decimals
+    },
+    accountSession
+  )
 
-  if (!transactions || transactions.length === 0) return
+  if (!page || page.rawCount === 0) return
+  assertWalkActive(accountSession, session)
 
-  context.commit('transactions', transactions)
+  if (page.items.length > 0) {
+    context.commit('transactions', page.items)
+  }
 
-  const times = transactions.map((tx) => tx.time ?? 0)
-  const newestTime = Math.max(...times)
-  const oldestTime = Math.min(...times)
+  const newestTime = page.rawMaxTime ?? 0
+  const oldestTime = page.rawMinTime ?? 0
 
-  if (transactions.length < CHUNK_SIZE) {
+  if (page.rawCount < CHUNK_SIZE) {
     // The whole history fits into one chunk: both ends are proven
     context.commit('setMaxHeight', newestTime)
     context.commit('setMinHeight', oldestTime)
@@ -201,14 +345,20 @@ const fetchNewestTransactions = async (context, session, { address, contract, de
     // The chunk is confined to one block timestamp, so neither boundary can be
     // placed until that group is complete. Leaving them untouched makes the next
     // update repeat this step and continue the group from where it stopped
-    const complete = await readTimestampGroup(context, session, {
-      address,
-      contract,
-      decimals,
-      time: newestTime
-    })
+    const complete = await readTimestampGroup(
+      context,
+      session,
+      {
+        address,
+        contract,
+        decimals,
+        time: newestTime
+      },
+      accountSession
+    )
 
     if (complete) {
+      assertWalkActive(accountSession, session)
       context.commit('setMaxHeight', newestTime)
       context.commit('setMinHeight', newestTime)
     }
@@ -234,36 +384,43 @@ const fetchNewestTransactions = async (context, session, { address, contract, de
 const catchUpNewTransactions = async (
   context,
   session,
-  { address, contract, decimals, maxHeight }
+  { address, contract, decimals, maxHeight },
+  accountSession
 ) => {
   let from = maxHeight + 1
   let readUpTo = maxHeight
 
   for (let page = 0; page < MAX_NEW_TX_PAGES; page++) {
-    const transactions = await session.getTransactions({
-      address,
-      contract,
-      from,
-      // Every history request must be bounded (see issue #975)
-      limit: CHUNK_SIZE,
-      order: 'time.asc',
-      decimals
-    })
+    const historyPage = await fetchHistoryPage(
+      session,
+      {
+        address,
+        contract,
+        from,
+        // Every history request must be bounded (see issue #975)
+        limit: CHUNK_SIZE,
+        order: 'time.asc',
+        decimals
+      },
+      accountSession
+    )
 
-    if (!transactions || transactions.length === 0) break
+    if (!historyPage || historyPage.rawCount === 0) break
+    assertWalkActive(accountSession, session)
 
-    context.commit('transactions', transactions)
+    if (historyPage.items.length > 0) {
+      context.commit('transactions', historyPage.items)
+    }
 
-    const times = transactions.map((tx) => tx.time ?? 0)
-    const newestTime = Math.max(...times)
-    const oldestTime = Math.min(...times)
+    const newestTime = historyPage.rawMaxTime ?? 0
+    const oldestTime = historyPage.rawMinTime ?? 0
 
     // The response does not respect the requested boundary: a stale or
     // incompatible node, nothing to page through here
     if (newestTime < from) break
 
     // A short page means everything at or above `from` has been returned
-    if (transactions.length < CHUNK_SIZE) {
+    if (historyPage.rawCount < CHUNK_SIZE) {
       readUpTo = newestTime
       break
     }
@@ -272,12 +429,17 @@ const catchUpNewTransactions = async (
       // The chunk is confined to one block timestamp: `time` cannot separate read
       // from unread, so the group is resolved explicitly. While it is unresolved
       // the boundary has to stay below it
-      const complete = await readTimestampGroup(context, session, {
-        address,
-        contract,
-        decimals,
-        time: newestTime
-      })
+      const complete = await readTimestampGroup(
+        context,
+        session,
+        {
+          address,
+          contract,
+          decimals,
+          time: newestTime
+        },
+        accountSession
+      )
 
       if (!complete) break
 
@@ -295,9 +457,72 @@ const catchUpNewTransactions = async (
     from = newestTime
   }
 
+  assertWalkActive(accountSession, session)
   if (readUpTo > maxHeight) {
     context.commit('setMaxHeight', readUpTo)
   }
+}
+
+/**
+ * Broadcasts a signed transaction.
+ *
+ * An error does not always mean a failure: the answer of a node that accepted the transaction may
+ * be lost on the way. Releasing the nonce then would show a sent payment as rejected and invite
+ * the user to pay twice, so the nodes are asked about the transaction first.
+ *
+ * @param {{ rawTransaction: string, transactionHash: string }} signedTransaction
+ * @returns {Promise<string>} transaction hash
+ */
+const broadcast = async ({ rawTransaction, transactionHash }) => {
+  let sentTransactionHash
+
+  try {
+    sentTransactionHash = await api.sendSignedTransaction(rawTransaction)
+  } catch (err) {
+    let known = false
+    let lookupInconclusive = false
+
+    try {
+      known = await api.isTransactionKnown(transactionHash)
+    } catch {
+      lookupInconclusive = true
+    }
+
+    if (known) return transactionHash
+
+    if (lookupInconclusive || isUncertainBroadcastError(err)) {
+      err.keepPending = true
+    }
+
+    throw err
+  }
+
+  if (
+    typeof sentTransactionHash !== 'string' ||
+    !isStringEqualCI(sentTransactionHash, transactionHash)
+  ) {
+    logger.log(
+      'eth-base-actions',
+      'warn',
+      `Sent ETH tx hash mismatch: expected ${transactionHash}, got ${sentTransactionHash}`
+    )
+
+    try {
+      if (await api.isTransactionKnown(transactionHash)) {
+        return transactionHash
+      }
+    } catch {
+      // Fall through and keep the local reservation pending until reconciled.
+    }
+
+    const mismatchError = new Error(
+      `Broadcast returned unexpected ETH transaction hash: expected ${transactionHash}`
+    )
+    mismatchError.keepPending = true
+    throw mismatchError
+  }
+
+  return transactionHash
 }
 
 export default function createActions(config) {
@@ -313,11 +538,15 @@ export default function createActions(config) {
       root: true,
       handler(context, passphrase) {
         const account = utils.getAccountFromPassphrase(passphrase, api)
-        context.commit('account', account)
+        setEthAccountSecrets(account.address, {
+          privateKey: account.privateKey,
+          web3Account: account.web3Account
+        })
+        context.commit('account', { address: account.address, publicKey: account.publicKey })
         context.dispatch('updateStatus')
 
-        // restore pending transaction
-        const pendingTransaction = PendingTxStore.get(context.state.crypto)
+        // Restore pending transaction only when owned by the active wallet address
+        const pendingTransaction = PendingTxStore.get(context.state.crypto, account.address)
         if (pendingTransaction) {
           context.commit('transactions', [pendingTransaction])
         }
@@ -330,6 +559,7 @@ export default function createActions(config) {
     reset: {
       root: true,
       handler(context) {
+        clearEthAccountSecrets(context.state.address)
         // Unpin the history session node so subsequent logins or wallet resets
         // start with a clean session rather than remaining pinned to an old node
         ethIndexer.resetHistorySession()
@@ -341,12 +571,17 @@ export default function createActions(config) {
     rehydrate: {
       root: true,
       handler(context) {
-        const passphrase = context.rootGetters.getPassPhrase
+        const encodedPassphrase = context.rootGetters.getPassPhrase
         const address = context.state.address
 
-        if (!address && passphrase) {
+        if (!address && encodedPassphrase) {
+          const passphrase = Base64.decode(encodedPassphrase)
           const account = utils.getAccountFromPassphrase(passphrase, api)
-          context.commit('account', account)
+          setEthAccountSecrets(account.address, {
+            privateKey: account.privateKey,
+            web3Account: account.web3Account
+          })
+          context.commit('account', { address: account.address, publicKey: account.publicKey })
           onInit(context)
         }
 
@@ -354,9 +589,26 @@ export default function createActions(config) {
       }
     },
 
-    async sendTokens(context, { amount, admAddress, address, comments, increaseFee, replyToId }) {
+    /**
+     * Signs and broadcasts a transfer on behalf of the account that was active when it was called.
+     * The transfer is abandoned if the user logs out before it is broadcast.
+     */
+    async sendTokens(
+      context,
+      {
+        amount,
+        admAddress,
+        address,
+        comments,
+        increaseFee,
+        replyToId,
+        lockedGasPrice,
+        lockedGasLimit
+      }
+    ) {
       address = address.trim()
-      const crypto = context.state.crypto
+      const { crypto, address: sender } = context.state
+      const session = createSessionGuard()
 
       // 1. Check nodes availability
       if (admAddress) {
@@ -364,97 +616,119 @@ export default function createActions(config) {
       }
       await api.assertAnyNodeOnline()
 
-      // 2. Invalidate previous pending transaction if finalized
-      await invalidatePendingTransaction(context.state.crypto, (hashLocal) =>
-        api.isTransactionFinalized(hashLocal)
-      )
+      // ETH and all tokens share the queue, as they share the nonce
+      return runInSendQueue(`ETH:${sender}`, async () => {
+        session.assertActive()
 
-      // 3. Ensure there is no pending transaction
-      const nonce = await api.getNonce(context.state.address)
-      await assertNoPendingTransaction(context.state.crypto, nonce)
-
-      // 4. Sign transaction offline
-      const unsignedTransaction = await initTransaction(
-        api,
-        context,
-        address,
-        amount,
-        nonce,
-        increaseFee
-      )
-      const signedTransaction = await signTransaction(
-        TransactionFactory.fromTxData(unsignedTransaction),
-        context.state.privateKey
-      )
-
-      // 5. Send crypto transfer message to ADM blockchain (if ADM address provided)
-      if (admAddress) {
-        const msgPayload = {
-          address: admAddress,
-          amount,
-          comments,
-          crypto,
-          hash: signedTransaction.transactionHash,
-          replyToId
-        }
-        // Send a rich ADM message to indicate that we're performing an ETH transfer
-        const success = await context.dispatch('sendCryptoTransferMessage', msgPayload, {
-          root: true
-        })
-        if (!success) {
-          throw new Error('adm_message')
-        }
-      }
-
-      // 6. Save pending transaction
-      const pendingTransaction = createPendingTransaction({
-        hash: signedTransaction.transactionHash,
-        senderId: context.state.address,
-        recipientId: address,
-        amount,
-        fee: utils.calculateFee(unsignedTransaction.gasLimit, unsignedTransaction.gasPrice),
-        nonce: Number(unsignedTransaction.nonce) // convert BigInt to Number
-      })
-      await PendingTxStore.save(context.state.crypto, pendingTransaction)
-      context.commit('transactions', [pendingTransaction])
-
-      // 7. Send signed transaction to ETH blockchain
-      try {
-        /**
-         * @type {import('web3-types').TransactionReceipt}
-         */
-        const sentTransactionHash = await api.sendSignedTransaction(
-          signedTransaction.rawTransaction
-        )
-
-        if (sentTransactionHash !== signedTransaction.transactionHash) {
-          logger.log(
-            'eth-base-actions',
-            'warn',
-            `Something wrong with sent ETH tx, computed hash and sent tx differs: ${signedTransaction.transactionHash} and ${sentTransactionHash}`
+        // 2. Invalidate previous pending transactions (shared ETH nonce lock + per-coin key)
+        for (const key of [ETH_SHARED_NONCE_LOCK_KEY, crypto]) {
+          await invalidatePendingTransaction(
+            key,
+            (hashLocal) => api.isTransactionFinalized(hashLocal),
+            sender
           )
+          session.assertActive()
         }
 
-        context.commit('transactions', [
-          {
-            hash: sentTransactionHash,
-            senderId: unsignedTransaction.from,
-            recipientId: address,
-            amount,
-            fee: undefined,
-            status: 'PENDING',
-            gasPrice: undefined
-          }
-        ])
+        // 3. Ensure there is no pending transaction on the shared ETH account nonce sequence
+        const nonce = await api.getNonce(sender)
+        assertNoPendingTransaction(ETH_SHARED_NONCE_LOCK_KEY, nonce, sender)
+        assertNoPendingTransaction(crypto, nonce, sender)
 
-        return sentTransactionHash
-      } catch (err) {
-        context.commit('transactions', [
-          { hash: signedTransaction.transactionHash, status: 'REJECTED' }
-        ])
-        PendingTxStore.remove(context.state.crypto)
-        throw err
-      }
+        // 4. Sign transaction offline using confirmed/locked fee parameters when supplied
+        session.assertActive()
+        const unsignedTransaction = await initTransaction(
+          api,
+          context,
+          address,
+          amount,
+          nonce,
+          increaseFee,
+          { lockedGasPrice, lockedGasLimit }
+        )
+        session.assertActive()
+        const privateKey = getEthPrivateKey(sender)
+        if (!privateKey) {
+          throw new Error('Ethereum signing key is unavailable')
+        }
+        const signedTransaction = await signTransaction(
+          TransactionFactory.fromTxData(unsignedTransaction),
+          privateKey
+        )
+        session.assertActive()
+
+        // 5. Send crypto transfer message to ADM blockchain (if ADM address provided)
+        if (admAddress) {
+          const msgPayload = {
+            address: admAddress,
+            amount,
+            comments,
+            crypto,
+            hash: signedTransaction.transactionHash,
+            replyToId
+          }
+          // Send a rich ADM message to indicate that we're performing an ETH transfer
+          const success = await context.dispatch('sendCryptoTransferMessage', msgPayload, {
+            root: true
+          })
+          if (!success) {
+            throw new Error('adm_message')
+          }
+          session.assertActive()
+        }
+
+        // 6. Save pending transaction under the coin key and take the shared ETH nonce lock
+        const pendingTransaction = createPendingTransaction({
+          hash: signedTransaction.transactionHash,
+          senderId: sender,
+          recipientId: address,
+          amount,
+          fee: utils.calculateFee(unsignedTransaction.gasLimit, unsignedTransaction.gasPrice),
+          nonce: Number(unsignedTransaction.nonce) // convert BigInt to Number
+        })
+        PendingTxStore.save(crypto, pendingTransaction, sender)
+        PendingTxStore.save(ETH_SHARED_NONCE_LOCK_KEY, { ...pendingTransaction, crypto }, sender)
+        context.commit('transactions', [pendingTransaction])
+
+        // 7. Send signed transaction to ETH blockchain
+        try {
+          const confirmedHash = await broadcast(signedTransaction)
+
+          // The payment is on its way, but the list may already belong to another account
+          if (session.isActive()) {
+            context.commit('transactions', [
+              {
+                hash: confirmedHash,
+                senderId: unsignedTransaction.from,
+                recipientId: address,
+                amount,
+                fee: undefined,
+                status: 'PENDING',
+                gasPrice: undefined
+              }
+            ])
+          }
+
+          return confirmedHash
+        } catch (err) {
+          // Only clear the nonce reservation and mark REJECTED on a definitive rejection.
+          // Uncertain transport/timeout failures keep the local reservation pending until reconciled.
+          if (!err?.keepPending) {
+            if (session.isActive()) {
+              context.commit('transactions', [
+                { hash: signedTransaction.transactionHash, status: 'REJECTED' }
+              ])
+            }
+            PendingTxStore.removeIfHash(crypto, signedTransaction.transactionHash, sender)
+            PendingTxStore.removeIfHash(
+              ETH_SHARED_NONCE_LOCK_KEY,
+              signedTransaction.transactionHash,
+              sender
+            )
+          }
+          throw err
+        }
+      })
     },
 
     /**
@@ -466,9 +740,12 @@ export default function createActions(config) {
       const transaction = context.state.transactions[payload.hash]
       if (!transaction) return
 
+      const session = createSessionGuard()
+
       void api
         .useClient((client) => client().getBlock(payload.blockNumber))
         .then((block) => {
+          if (!session.isActive()) return
           // Converting from BigInt into Number must be safe
           const timestamp = BigNumber(block.timestamp.toString()).multipliedBy(1000).toNumber()
 
@@ -492,6 +769,7 @@ export default function createActions(config) {
      * @returns {Promise<void>}
      */
     async getNewTransactions(context) {
+      const accountSession = createSessionGuard()
       // Magic here helps to refresh Tx list when browser deletes it
       if (Object.keys(context.state.transactions).length < context.state.transactionsCount) {
         context.state.transactionsCount = 0
@@ -508,6 +786,7 @@ export default function createActions(config) {
         // One indexer for the whole walk. The state is read inside it so that a
         // restart on another node starts from whatever has been proven by then
         await ethIndexer.walkHistory(async (session) => {
+          assertWalkActive(accountSession, session)
           syncHistorySession(context, session)
 
           const { address, maxHeight, contractAddress, decimals } = context.state
@@ -517,13 +796,24 @@ export default function createActions(config) {
           // records and advance the boundary past everything in between, dropping
           // those transactions for good, so the catch-up runs in ascending order
           if (maxHeight > 0) {
-            await catchUpNewTransactions(context, session, { ...options, maxHeight })
+            await catchUpNewTransactions(
+              context,
+              session,
+              { ...options, maxHeight },
+              accountSession
+            )
           } else {
-            await fetchNewestTransactions(context, session, options)
+            await fetchNewestTransactions(context, session, options, accountSession)
           }
         })
+      } catch (error) {
+        if (!(error instanceof SessionChangedError)) {
+          throw error
+        }
       } finally {
-        context.commit('areRecentLoading', false)
+        if (accountSession.isActive()) {
+          context.commit('areRecentLoading', false)
+        }
       }
     },
 
@@ -538,6 +828,7 @@ export default function createActions(config) {
      * @returns {Promise<void>}
      */
     async getOldTransactions(context) {
+      const accountSession = createSessionGuard()
       const storedSession = context.state.historySession
       const currentNode = ethIndexer.getHistoryNodeUrl()
       const currentGeneration = ethIndexer.getHistorySessionGeneration()
@@ -557,16 +848,23 @@ export default function createActions(config) {
         // The page and the group resolution it may need must agree on one dataset,
         // so they share a single indexer and do not fan out address queries across operators
         const { end } = await ethIndexer.walkHistory(async (session) => {
+          assertWalkActive(accountSession, session)
           syncHistorySession(context, session)
 
-          return readOlderPage(context, session)
+          return readOlderPage(context, session, accountSession)
         })
 
-        if (end) {
+        if (accountSession.isActive() && end) {
           context.commit('bottom', true)
         }
+      } catch (error) {
+        if (!(error instanceof SessionChangedError)) {
+          throw error
+        }
       } finally {
-        context.commit('areOlderLoading', false)
+        if (accountSession.isActive()) {
+          context.commit('areOlderLoading', false)
+        }
       }
     },
 
@@ -598,7 +896,15 @@ export default function createActions(config) {
           }
 
           const gasLimit = await api.useClient((client) => client().estimateGas(transaction))
-          return Number(gasLimit)
+          const numericGasLimit = Number(gasLimit)
+          if (
+            !Number.isSafeInteger(numericGasLimit) ||
+            numericGasLimit < MIN_ESTIMATED_GAS_LIMIT ||
+            numericGasLimit > MAX_ESTIMATED_GAS_LIMIT
+          ) {
+            return null
+          }
+          return numericGasLimit
         } catch (error) {
           logger.log('eth-base-actions', 'warn', `${state.crypto} EstimateGas failed:`, error)
           return null

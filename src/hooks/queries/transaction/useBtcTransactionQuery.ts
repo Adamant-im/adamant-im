@@ -1,6 +1,7 @@
 import { MaybeRef, unref } from 'vue'
 import { useStore } from 'vuex'
 import { useQuery } from '@tanstack/vue-query'
+import { getSessionId } from '@/lib/accountSession'
 import { Cryptos } from '@/lib/constants'
 import { btcIndexer } from '@/lib/nodes'
 import { BtcTransaction } from '@/lib/nodes/types/transaction'
@@ -19,16 +20,16 @@ export function useBtcTransactionQuery(
   const store = useStore()
 
   return useQuery<BtcTransaction | PendingTransaction>({
-    queryKey: ['transaction', Cryptos.BTC, transactionId],
+    queryKey: ['transaction', Cryptos.BTC, getSessionId(), transactionId],
     queryFn: () => btcIndexer.getTransaction(unref(transactionId), store.state.btc.address),
     initialData: () => {
-      const pendingTransaction = PendingTxStore.get(Cryptos.BTC)
+      const pendingTransaction = PendingTxStore.get(Cryptos.BTC, store.state.btc.address)
       if (pendingTransaction?.id === unref(transactionId)) {
         return pendingTransaction
       }
     },
-    retry: retryFactory(Cryptos.BTC, unref(transactionId)),
-    retryDelay: retryDelayFactory(Cryptos.BTC, unref(transactionId)),
+    retry: retryFactory(Cryptos.BTC, transactionId, () => store.state.btc.address),
+    retryDelay: retryDelayFactory(Cryptos.BTC, transactionId, () => store.state.btc.address),
     refetchInterval: ({ state }) =>
       refetchIntervalFactory(Cryptos.BTC, state.status, state.data, state.error),
     refetchOnWindowFocus: false,

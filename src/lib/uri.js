@@ -1,6 +1,17 @@
 import { isAddress as isEthAddress, isHexStrict } from 'web3-validator'
 import process from 'process'
-import { Cryptos, CryptosInfo } from './constants'
+import { Cryptos, CryptosInfo, isErc20 } from './constants'
+
+const SCHEME_TO_CRYPTO = new Map(
+  Object.entries(CryptosInfo)
+    .filter(
+      ([symbol, info]) =>
+        typeof info?.qqPrefix === 'string' && info.qqPrefix.length > 0 && !isErc20(symbol)
+    )
+    .map(([symbol, info]) => [info.qqPrefix.toLowerCase(), symbol])
+)
+SCHEME_TO_CRYPTO.set('ethereum', Cryptos.ETH)
+SCHEME_TO_CRYPTO.set('dogecoin', Cryptos.DOGE)
 
 /**
  * Get an ADAMANT URI from the address bar or argv[]
@@ -18,16 +29,28 @@ export function getAddressBarURI() {
   return aip2 || document.URL
 }
 
+const FORBIDDEN_QUERY_KEYS = new Set(['__proto__', 'constructor', 'prototype'])
+
+const safeDecodeParam = (rawValue) => {
+  const normalized = rawValue.includes('+') ? rawValue.replace(/\+/g, ' ') : rawValue
+  try {
+    return window.decodeURIComponent(normalized)
+  } catch {
+    return normalized
+  }
+}
+
 const formQueryParamsObject = (query) => {
-  return query.split('&').reduce((accum, param) => {
-    const [key, value = ''] = param.split('=')
-    return key && value
-      ? {
-          ...accum,
-          [key]: window.decodeURIComponent(value.includes('+') ? value.replace(/\+/g, ' ') : value)
-        }
-      : accum
-  }, {})
+  const accum = Object.create(null)
+  for (const param of query.split('&')) {
+    const eqIndex = param.indexOf('=')
+    if (eqIndex <= 0) continue
+    const rawKey = param.slice(0, eqIndex)
+    const rawValue = param.slice(eqIndex + 1)
+    if (!rawKey || !rawValue || FORBIDDEN_QUERY_KEYS.has(rawKey)) continue
+    accum[rawKey] = safeDecodeParam(rawValue)
+  }
+  return accum
 }
 
 /**
@@ -70,15 +93,18 @@ export function parseURIasAIP(uri = getAddressBarURI()) {
   if (query) params = formQueryParamsObject(query)
 
   if (origin.includes(':')) {
-    ;[protocol, address] = origin.split(':')
-    if (protocol === 'ethereum') {
-      crypto = Cryptos.ETH
-    } else if (/^https?$/.test(protocol) || /^app$/.test(protocol)) {
+    const colonIndex = origin.indexOf(':')
+    const rawProtocol = origin.slice(0, colonIndex)
+    protocol = rawProtocol.trim().toLowerCase()
+    address = origin.slice(colonIndex + 1)
+    if (protocol === 'http' || protocol === 'https' || protocol === 'app') {
       crypto = Cryptos.ADM
       address = params.address
       delete params.address
     } else if (Object.prototype.hasOwnProperty.call(Cryptos, protocol.toUpperCase())) {
       crypto = protocol.toUpperCase()
+    } else if (SCHEME_TO_CRYPTO.has(protocol)) {
+      crypto = SCHEME_TO_CRYPTO.get(protocol)
     }
   } else {
     address = origin
@@ -127,14 +153,25 @@ export function generateURI(crypto = Cryptos.ADM, address, name = '') {
   }
 }
 
+export function isTorMode() {
+  if (import.meta.env?.MODE === 'tor') {
+    return true
+  }
+
+  try {
+    return typeof window !== 'undefined' && window.location?.hostname?.endsWith('.onion')
+  } catch {
+    return false
+  }
+}
+
 /**
- * Replaces https://adamant.im URI to tor-website if host is .onion
+ * Replaces https://adamant.im URI to tor-website when running in Tor build mode or on a .onion host
  * @param {string} str String, that may contain https://adamant.im URI
  * @returns {string}
  */
 export function websiteUriToOnion(str) {
-  const hostname = window.location.origin
-  if (hostname.includes('.onion')) {
+  if (isTorMode()) {
     str = str.replace(
       'https://adamant.im',
       'http://adamantim24okpwfr4wxjgsh6vtw4odoiabhsfaqaktnfqzrjrspjuid.onion'

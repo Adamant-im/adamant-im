@@ -1,8 +1,8 @@
 import { computed, MaybeRef, Ref, unref, watch } from 'vue'
 import { useStore } from 'vuex'
-import { CryptoSymbol, TransactionStatus, TransactionStatusType } from '@/lib/constants'
+import { CryptoSymbol, isEthBased, TransactionStatus, TransactionStatusType } from '@/lib/constants'
 import { CoinTransaction } from '@/lib/nodes/types/transaction'
-import { PendingTxStore } from '@/lib/pending-transactions'
+import { ETH_SHARED_NONCE_LOCK_KEY, PendingTxStore } from '@/lib/pending-transactions'
 
 export function useClearPendingTransaction(
   crypto: MaybeRef<CryptoSymbol>,
@@ -18,9 +18,11 @@ export function useClearPendingTransaction(
       const cryptoSymbol = unref(crypto)
       const cryptoModule = cryptoSymbol.toLowerCase()
       const currentTransaction = transaction.value
+      const senderId = store.state?.[cryptoModule]?.address
 
-      const pendingTransaction = PendingTxStore.get(cryptoSymbol)
-      const isPendingTransaction = pendingTransaction?.id === currentTransaction?.id
+      const pendingTransaction = PendingTxStore.get(cryptoSymbol, senderId)
+      const isPendingTransaction =
+        !!pendingTransaction && pendingTransaction.id === currentTransaction?.id
       const hasStatusChanged = status !== previousStatus
       const shouldRefreshStore =
         status === TransactionStatus.REGISTERED ||
@@ -34,7 +36,11 @@ export function useClearPendingTransaction(
       }
 
       if (isFinalized) {
-        PendingTxStore.remove(cryptoSymbol)
+        const pendingHash = pendingTransaction.hash || pendingTransaction.id
+        PendingTxStore.removeIfHash(cryptoSymbol, pendingHash, senderId)
+        if (isEthBased(cryptoSymbol)) {
+          PendingTxStore.removeIfHash(ETH_SHARED_NONCE_LOCK_KEY, pendingHash, senderId)
+        }
       }
 
       void store.dispatch(`${cryptoModule}/getNewTransactions`)

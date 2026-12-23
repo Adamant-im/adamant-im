@@ -621,12 +621,14 @@ describe('networkConfigPlugin', () => {
   it('fails the build when the final emitted chunk ships a different endpoint', () => {
     const plugin = createPlugin('pwa', 'tor')
     const chunk = emittedChunk(plugin)
+    const torAdmUrl = readCommittedConfig('tor').adm?.nodes?.list?.[0]?.url
+    if (typeof torAdmUrl !== 'string') {
+      throw new Error('Expected committed tor configuration to define adm.nodes.list[0].url')
+    }
+
     const tamperedChunk = {
       ...chunk,
-      code: chunk.code.replace(
-        'http://37g5to2z6bdoeegun4hms2hvkfbdxh4rcon4e3p267wtfkh4ji2ns6id.onion',
-        'https://clown.adamant.im'
-      )
+      code: chunk.code.replace(torAdmUrl, 'https://clown.adamant.im')
     }
 
     expect(() => generateBundle(plugin, [tamperedChunk])).toThrow(

@@ -5,7 +5,7 @@
 
     <v-main>
       <router-view v-slot="{ Component }">
-        <keep-alive :include="cachedRootComponentNames">
+        <keep-alive :key="sessionId" :include="cachedRootComponentNames">
           <component :is="Component" v-if="Component && shouldCacheRootComponent(Component)" />
         </keep-alive>
         <component :is="Component" v-if="Component && !shouldCacheRootComponent(Component)" />
@@ -28,12 +28,14 @@ import { applyLocale } from '@/i18n'
 import { useResendPendingMessages } from '@/hooks/useResendPendingMessages'
 import { useTrackConnection } from '@/hooks/useTrackConnection'
 import { useHealthcheckResume } from '@/hooks/useHealthcheckResume'
+import { useSessionId } from '@/lib/accountSession'
 
 useResendPendingMessages()
 useTrackConnection()
 useHealthcheckResume()
 
 const store = useStore()
+const sessionId = useSessionId()
 const isSnackbarShowing = computed(() => store.state.snackbar.show)
 const cachedRootComponentNames = ['AppSidebar']
 

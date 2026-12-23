@@ -23,6 +23,9 @@ const mutations = {
       userId,
       Base64
     })
+  },
+  reset(state) {
+    state.avatars = []
   }
 }
 
@@ -30,6 +33,12 @@ const actions = {
   saveAvatar({ commit, getters }, { userId, Base64 }) {
     if (!getters.isAvatarCached(userId)) {
       commit('setAvatar', { userId, Base64 })
+    }
+  },
+  reset: {
+    root: true,
+    handler({ commit }) {
+      commit('reset')
     }
   }
 }

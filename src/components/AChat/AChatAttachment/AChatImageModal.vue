@@ -70,7 +70,14 @@ import AChatImageModalItem from './AChatImageModalItem.vue'
 import AChatModalFile from './AChatModalFile.vue'
 import { NormalizedChatMessageTransaction } from '@/lib/chat/helpers'
 import { FileAsset } from '@/lib/adamant-api/asset'
-import { getNativeAttachmentPath } from '@/lib/files/nativeAttachmentPath'
+import {
+  buildSafeAttachmentFileName,
+  getNativeAttachmentPath,
+  getSafeNativeMimeType,
+  isAllowedNativeAttachmentExtension,
+  isBlockedNativeAttachmentExtension,
+  sanitizeAttachmentFileName
+} from '@/lib/files/nativeAttachmentPath'
 import { mdiArrowCollapseDown, mdiChevronLeft, mdiChevronRight, mdiClose } from '@mdi/js'
 import { logger } from '@/utils/devTools/logger'
 
@@ -92,7 +99,7 @@ async function downloadFileNatively(blobUrl: string, filename: string): Promise<
       Filesystem.writeFile({
         path: getNativeAttachmentPath(filename),
         data: base64Data!,
-        directory: Directory.Data,
+        directory: Directory.Cache,
         recursive: true
       })
         .then(resolve)
@@ -103,17 +110,37 @@ async function downloadFileNatively(blobUrl: string, filename: string): Promise<
   })
 }
 
+class UnsupportedNativeAttachmentError extends Error {
+  constructor(filename: string) {
+    super(`Opening attachment "${filename}" with an unallowlisted type is blocked`)
+    this.name = 'UnsupportedNativeAttachmentError'
+  }
+}
+
 async function downloadFileByUrl(url: string, filename = 'unnamed') {
+  const safeFilename = sanitizeAttachmentFileName(filename, 'unnamed')
+
   if (Capacitor.isNativePlatform()) {
-    const fileResult = await downloadFileNatively(url, filename)
-    await FileOpener.open({ filePath: fileResult.uri })
+    if (
+      isBlockedNativeAttachmentExtension(safeFilename) ||
+      !isAllowedNativeAttachmentExtension(safeFilename)
+    ) {
+      throw new UnsupportedNativeAttachmentError(safeFilename)
+    }
+
+    const fileResult = await downloadFileNatively(url, safeFilename)
+    await FileOpener.open({
+      filePath: fileResult.uri,
+      contentType: getSafeNativeMimeType(safeFilename),
+      openWithDefault: false
+    })
 
     return
   }
 
   const anchor = document.createElement('a')
   anchor.href = url
-  anchor.download = filename
+  anchor.download = safeFilename
 
   document.body.appendChild(anchor)
   anchor.click()
@@ -394,13 +421,14 @@ export default {
           size: file.size
         })
 
-        const fileName = file.name
-          ? `${file.name}${file.extension ? '.' + file.extension : ''}`
-          : undefined
+        const fileName = buildSafeAttachmentFileName(file.name, file.extension, 'unnamed')
         await downloadFileByUrl(imageUrl, fileName)
-      } catch {
+      } catch (err) {
         void store.dispatch('snackbar/show', {
-          message: t('chats.file_not_found')
+          message:
+            err instanceof UnsupportedNativeAttachmentError
+              ? t('chats.unsupported_file_type')
+              : t('chats.file_not_found')
         })
       } finally {
         await delay(200) // show loading spinner at least 200ms for smoother UI

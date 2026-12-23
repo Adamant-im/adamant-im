@@ -32,6 +32,29 @@ export function getAccount(crypto, passphrase) {
   }
 }
 
+/**
+ * Extracts and verifies a UTXO's actual output value directly from its raw transaction hex
+ * instead of trusting the indexer-reported `tx.amount` field.
+ */
+export function resolveVerifiedUtxoValue(tx) {
+  if (!tx || typeof tx.txHex !== 'string' || tx.txHex.length === 0) {
+    throw new Error(`Missing raw transaction hex for UTXO ${tx?.txid ?? 'unknown'}`)
+  }
+
+  const prevTx = bitcoin.Transaction.fromHex(tx.txHex)
+
+  if (typeof tx.txid === 'string' && tx.txid.length > 0 && prevTx.getId() !== tx.txid) {
+    throw new Error(`UTXO txHex hash mismatch: expected ${tx.txid}, got ${prevTx.getId()}`)
+  }
+
+  const voutIndex = Number(tx.vout)
+  if (!Number.isInteger(voutIndex) || voutIndex < 0 || voutIndex >= prevTx.outs.length) {
+    throw new Error(`UTXO vout ${tx.vout} out of bounds for transaction ${prevTx.getId()}`)
+  }
+
+  return BigInt(prevTx.outs[voutIndex].value)
+}
+
 export default class BtcBaseApi {
   constructor(crypto, passphrase) {
     const account = getAccount(crypto, passphrase)
@@ -133,7 +156,7 @@ export default class BtcBaseApi {
    * Creates a raw BTC-based transaction as a hex string.
    * @param {string} address target address
    * @param {number} amount amount to send
-   * @param {Array<{txid: string, amount: number, vout: number}>} unspents unspent transaction to use as inputs
+   * @param {Array<{txid: string, amount: number, vout: number, txHex?: string}>} unspents unspent transaction to use as inputs
    * @param {number} fee transaction fee in primary units (BTC, DOGE, DASH, etc)
    * @returns {string}
    */
@@ -141,32 +164,52 @@ export default class BtcBaseApi {
     const localAmount = convertToBigIntSmallestUnit(amount, this.multiplier)
     const heldFee = convertToBigIntSmallestUnit(fee, this.multiplier)
 
+    if (localAmount <= 0n) {
+      throw new RangeError('Transaction amount must be positive')
+    }
+    if (heldFee <= 0n) {
+      throw new RangeError('Transaction fee must be positive')
+    }
+
     const txb = new bitcoin.Psbt({
       network: this._network
     })
     txb.setVersion(1)
+    if (this._crypto === 'BTC') {
+      // Bound BTC fee rate explicitly below bitcoinjs-lib's default 5,000 sat/vB ceiling
+      // while leaving headroom for the conservative 181-byte/input estimate and +30% increaseFee.
+      txb.setMaximumFeeRate(2_000)
+    }
 
     const target = localAmount + heldFee
     let transferAmount = 0n
     let inputs = 0
 
-    unspents.forEach((tx) => {
-      const amt = BigInt(Math.floor(tx.amount))
-      if (transferAmount < target) {
-        txb.addInput({
-          hash: tx.txid,
-          index: tx.vout,
-          nonWitnessUtxo: Buffer.from(tx.txHex, 'hex')
-        })
-        transferAmount += amt
-        inputs++
+    for (const tx of unspents) {
+      if (transferAmount >= target) {
+        break
       }
-    })
+
+      const verifiedAmount = resolveVerifiedUtxoValue(tx)
+      txb.addInput({
+        hash: tx.txid,
+        index: tx.vout,
+        nonWitnessUtxo: Buffer.from(tx.txHex, 'hex')
+      })
+      transferAmount += verifiedAmount
+      inputs++
+    }
+
+    if (transferAmount < target) {
+      throw new Error('Insufficient verified UTXO balance for amount and fee')
+    }
 
     txb.addOutput({
       address,
       value: localAmount
     })
+
+    let totalOutputs = localAmount
     // This is a necessary step
     // If we'll not add a change to output, it will burn in hell
     const change = transferAmount - target
@@ -175,6 +218,11 @@ export default class BtcBaseApi {
         address: this._address,
         value: change
       })
+      totalOutputs += change
+    }
+
+    if (transferAmount - totalOutputs !== heldFee) {
+      throw new Error('Transaction fee invariant violated before signing')
     }
 
     for (let i = 0; i < inputs; ++i) {
@@ -191,16 +239,20 @@ export default class BtcBaseApi {
     // Remove invalid txs like "possibleDoubleSpend" and txs without info
     if (tx.possibleDoubleSpend || (!tx.txid && !tx.time && !tx.valueIn && !tx.vin)) return
 
-    const addressField = tx.vin[0].address ? 'address' : 'addr'
-    const senders = getUnique(tx.vin.map((input) => input[addressField])).filter(
+    const vin = Array.isArray(tx.vin) ? tx.vin : []
+    const vout = Array.isArray(tx.vout) ? tx.vout : []
+    const addressField = vin[0]?.address ? 'address' : 'addr'
+    const senders = getUnique(vin.map((input) => input?.[addressField])).filter(
       (sender) => sender !== undefined && sender !== 'undefined'
     )
 
     const direction = senders.includes(this._address) ? 'from' : 'to'
 
     const recipients = getUnique(
-      tx.vout.reduce((list, out) => {
-        list.push(...out.scriptPubKey.addresses)
+      vout.reduce((list, out) => {
+        if (Array.isArray(out?.scriptPubKey?.addresses)) {
+          list.push(...out.scriptPubKey.addresses)
+        }
         return list
       }, [])
     ).filter((recipient) => recipient !== undefined && recipient !== 'undefined')

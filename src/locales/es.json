@@ -21,11 +21,13 @@
     "unable_to_retrieve_no_public_key": "`No se puede descifrar el mensaje: falta la clave pública del interlocutor`",
     "max_files": "No suba más de {count} archivos",
     "max_file_size": "Tamaño máximo de archivo permitido: 250 MB",
+    "image_metadata_warning": "No se pudieron eliminar la ubicación y otros metadatos de {name}. ¿Enviar el archivo tal como está?",
     "file": "0 archivos | 1 archivo | {n} archivos | {n} archivos",
     "files": "archivo(s)",
     "file_loading_error": "Error al cargar el archivo",
     "image_loading_error": "Error al cargar el archivo multimedia",
     "file_not_found": "Archivo no encontrado",
+    "unsupported_file_type": "Este tipo de archivo no se puede abrir en este dispositivo",
     "me": "Yo",
     "message": "Mensaje",
     "message_rejected": "Mensaje rechazado",
@@ -110,9 +112,11 @@
       "text": "No se pueden solicitar mensajes nuevos: no hay nodos de blockchain de {coin} activos. Dado que ha desactivado algunos de ellos, considere revisar la lista de nodos.",
       "open_nodes_button": "Revisar lista de nodos de {coin}"
     },
+    "adm_transfer_preview": "Transferencia ADM",
     "unsupported_transaction_type": "Este tipo de transacción no es compatible. Actualice a la última versión de la aplicación."
   },
   "common": {
+    "clearnet_link_warning": "Está usando la versión Tor. Este enlace ({origin}) se abrirá fuera de Tor y puede revelar su dirección IP. ¿Continuar?",
     "cancel": "Cancelar",
     "confirm": "Confirmar",
     "no": "No",
@@ -225,7 +229,7 @@
     "incorrect_password": "Contraseña incorrecta",
     "login_via_password": "Iniciar sesión con contraseña",
     "popup_confirm_text": "Establecer",
-    "popup_hint": "Se recomiendan más de 8 caracteres…",
+    "popup_hint": "Se requieren al menos 8 caracteres",
     "popup_title": "Establecer contraseña",
     "remove_password": "Eliminar contraseña",
     "remove_password_hint": "O elimine la contraseña para iniciar sesión mediante frase de contraseña",
@@ -295,6 +299,7 @@
       "disclaimer": "Todas las billeteras integradas de ADAMANT están protegidas por su frase de contraseña. Aunque puede exportar las claves privadas para usarlas en otro lugar, recuerde: la seguridad es su exclusiva responsabilidad.",
       "eth": "Ethereum y tokens ERC-20",
       "passphrase": "Frase de contraseña",
+      "shared_key_warning": "Las billeteras de Bitcoin, Dogecoin y Dash comparten una misma clave privada. Quien obtenga cualquiera de estas claves controlará sus fondos en las tres redes.",
       "title": "Exportar claves privadas"
     },
     "format_messages": "Formato Markdown",
@@ -401,6 +406,7 @@
     "error_all_nodes_offline": "Todos los nodos de {crypto} están desconectados",
     "error_precision": "Demasiados decimales: reduzca la precisión",
     "error_field_is_required": "Este campo es obligatorio",
+    "error_gas_estimate": "No se pudo calcular la comisión de la red. Inténtelo de nuevo.",
     "error_incorrect_address": "Dirección de {crypto} incorrecta",
     "error_incorrect_amount": "Cantidad incorrecta",
     "error_no_address": "Introduzca la dirección de la billetera del destinatario",
@@ -426,6 +432,7 @@
     "send_button": "Enviar",
     "to_address_label": "Dirección del destinatario",
     "to_name_label": "Para {name}",
+    "warning_high_gas_price": "Atención: el precio del gas es alto en este momento ({gwei} Gwei).",
     "warning_on_partner_address": {
       "warning": "Advertencia",
       "headline": "La cuenta de su contacto puede estar comprometida",

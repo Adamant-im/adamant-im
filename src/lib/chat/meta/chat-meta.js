@@ -56,7 +56,7 @@ export const ADAMANT_CHATS_META = {
   [ADELINA_AI_CHAT_ID]: {
     displayName: 'chats.virtual.adelina_title',
     ableToSendMessage: true,
-    staticChat: true,
+    staticChat: false,
     welcomeMessage: 'chats.virtual.adelina'
   }
 }

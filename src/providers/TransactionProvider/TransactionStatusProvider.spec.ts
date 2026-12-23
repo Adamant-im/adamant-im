@@ -202,8 +202,7 @@ describe('TransactionStatusProvider', () => {
     })
 
     const params = useTransactionStatusQueryMock.mock.calls[0]?.[2] as
-      | { enabled: { value: boolean } }
-      | undefined
+      { enabled: { value: boolean } } | undefined
 
     expect(params?.enabled.value).toBe(true)
     expect(wrapper.find('[data-status]').attributes('data-status')).toBe(TransactionStatus.PENDING)
@@ -237,8 +236,7 @@ describe('TransactionStatusProvider', () => {
     })
 
     const params = useTransactionStatusQueryMock.mock.calls[0]?.[2] as
-      | { enabled: { value: boolean } }
-      | undefined
+      { enabled: { value: boolean } } | undefined
 
     expect(params?.enabled.value).toBe(false)
     expect(wrapper.find('[data-status]').attributes('data-status')).toBe(TransactionStatus.REJECTED)
@@ -261,8 +259,7 @@ describe('TransactionStatusProvider', () => {
     })
 
     const params = useTransactionStatusQueryMock.mock.calls[0]?.[2] as
-      | { knownStatus: { value: string }; enabled: { value: boolean } }
-      | undefined
+      { knownStatus: { value: string }; enabled: { value: boolean } } | undefined
 
     expect(params?.knownStatus.value).toBe(TransactionStatus.REJECTED)
     expect(params?.enabled.value).toBe(true)
@@ -285,8 +282,7 @@ describe('TransactionStatusProvider', () => {
     })
 
     const params = useTransactionStatusQueryMock.mock.calls[0]?.[2] as
-      | { knownStatus: { value: string }; enabled: { value: boolean } }
-      | undefined
+      { knownStatus: { value: string }; enabled: { value: boolean } } | undefined
 
     expect(params?.knownStatus.value).toBe(TransactionStatus.CONFIRMED)
     expect(params?.enabled.value).toBe(true)
@@ -320,6 +316,7 @@ describe('TransactionStatusProvider', () => {
 
     expect(commit).toHaveBeenCalledWith('chat/updateCryptoTransferMessage', {
       partnerId: 'U222222',
+      id: 'local-id',
       hash: 'dash-hash',
       status: TransactionStatus.PENDING
     })

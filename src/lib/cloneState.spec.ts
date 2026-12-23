@@ -22,6 +22,13 @@ describe('cloneState', () => {
     expect(original.chats[0].messages).toHaveLength(1)
   })
 
+  it('clones reactive items stored in a raw array', () => {
+    const messages = reactive([{ id: 1, asset: { chat: { type: 1 } } }, { id: 2 }])
+    const original = reactive({ messages: messages.filter(({ id }) => id === 1) })
+
+    expect(cloneState(original)).toEqual({ messages: [{ id: 1, asset: { chat: { type: 1 } } }] })
+  })
+
   it('rejects values that cannot be persisted as structured data', () => {
     expect(() => cloneState({ callback: () => undefined })).toThrow()
   })

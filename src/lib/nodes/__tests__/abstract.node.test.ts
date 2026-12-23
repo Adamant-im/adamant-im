@@ -55,9 +55,9 @@ describe('Node#hasMinNodeVersion', () => {
     expect(node.hasMinNodeVersion()).toBe(true)
   })
 
-  it('falls back to string comparison when version is not valid semver', () => {
+  it('fails closed when version is not valid semver', () => {
     const node = createNode('not-a-version', '0.8.0')
 
-    expect(node.hasMinNodeVersion()).toBe('not-a-version' >= '0.8.0')
+    expect(node.hasMinNodeVersion()).toBe(false)
   })
 })

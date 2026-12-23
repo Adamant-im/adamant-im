@@ -168,7 +168,7 @@
             />
 
             <v-list-item
-              v-if="isDevModeEnabled"
+              v-if="isDevScreensAvailable && isDevModeEnabled"
               :title="t('options.dev_screens')"
               :append-icon="mdiChevronRight"
               @click="navigateToSettingsChild('/options/dev-screens')"
@@ -186,7 +186,10 @@
         </v-col>
       </v-row>
       <v-row gap="0">
-        <BuildInfo :class="`${className}__version_info`" allow-dev-mode-unlock />
+        <BuildInfo
+          :class="`${className}__version_info`"
+          :allow-dev-mode-unlock="isDevScreensAvailable"
+        />
       </v-row>
     </template>
   </navigation-wrapper>
@@ -453,6 +456,8 @@ const darkTheme = computed({
 })
 
 const isLoginViaPassword = computed(() => store.getters['options/isLoginViaPassword'])
+
+const isDevScreensAvailable = import.meta.env.DEV
 
 const isDevModeEnabled = computed({
   get() {

@@ -23,6 +23,14 @@ export function useTrackConnection() {
       message: i18n.global.t(`connection.${type}`),
       timeout: 3000
     })
+
+    if (!isOffline && store.getters.isLogged) {
+      void store.dispatch('updateBalance').catch(() => {})
+      void store.dispatch('partners/fetchContactsList')
+      if (!store.state.chat.isFulfilled) {
+        void store.dispatch('chat/loadChats')
+      }
+    }
   })
 
   onBeforeUnmount(() => {
