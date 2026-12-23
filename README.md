@@ -23,7 +23,7 @@ Accounts do not require phone numbers or emails, private keys stay on the user s
 - Progressive Web App for the public web
 - Tor build for users who need stronger network anonymity
 - Electron desktop app for macOS, Windows, and Linux
-- Capacitor Android app
+- Capacitor Android app for Android 8.0 and later
 
 ## Highlights
 
