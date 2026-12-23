@@ -150,6 +150,7 @@ import copyToClipboard from 'copy-to-clipboard'
 import { getAccountFromPassphrase as getEthAccount } from '@/lib/eth-utils'
 import { getAccount as getBtcAccount } from '@/lib/bitcoin/btc-base-api'
 import { Cryptos, CryptosInfo } from '@/lib/constants'
+import { normalizePassphrase } from '@/lib/passphrase'
 import QrcodeCapture from '@/components/QrcodeCapture.vue'
 import QrcodeScannerDialog from '@/components/QrcodeScannerDialog.vue'
 import { onBeforeUnmount, ref, defineComponent } from 'vue'
@@ -218,6 +219,7 @@ export default defineComponent({
     const revealKeys = () => {
       keys.value = []
       revealedKeys.value = {}
+      passphrase.value = normalizePassphrase(passphrase.value)
 
       if (!validateMnemonic(passphrase.value, wordlist)) {
         store.dispatch('snackbar/show', {

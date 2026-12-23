@@ -142,14 +142,11 @@ const copyToClipboardHandler = () => {
 }
 
 const saveFile = () => {
-  const iOS = /iPad|iPhone|iPod/.test(navigator.userAgent) && !('MSStream' in window)
-  if (!iOS) {
-    downloadFile(
-      passphrase.value,
-      'adm-' + btoa(new Date().getTime().toString()).replace('==', '') + '.txt',
-      'text/plain'
-    )
-  }
+  downloadFile(
+    passphrase.value,
+    'adm-' + btoa(new Date().getTime().toString()).replace('==', '') + '.txt',
+    'text/plain'
+  )
 
   emit('save')
 }

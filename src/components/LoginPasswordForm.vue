@@ -125,6 +125,9 @@ const admNodes = computed<NodeStatusResult[]>(() => store.getters['nodes/adm'])
 const admNodesDisabled = computed(() => admNodes.value.some((node) => node.status === 'disabled'))
 
 const submit = () => {
+  // Enter may be pressed again while the first attempt is in progress
+  if (showSpinner.value) return
+
   showSpinner.value = true
 
   return store
