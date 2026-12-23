@@ -16,19 +16,29 @@ export function useBalanceCheck() {
   )
   const isOnline = computed(() => store.getters['isOnline'])
   const coinNodes = computed<NodeStatusResult[]>(() => store.getters['nodes/coins'])
-  const areCoinNodesOnline = computed(() =>
-    coinNodes.value.some((node) => node.status === 'online')
+  /** Coins that have at least one node online */
+  const onlineCoins = computed(() =>
+    [
+      ...new Set(
+        coinNodes.value.filter((node) => node.status === 'online').map((node) => node.label)
+      )
+    ].sort()
   )
   const currentTime = computed(() => now.value.getTime())
-  const coinsBalanceActual = computed(() =>
-    chosenCoins.value.map((coin) => {
+  const coinsBalanceActual = computed<boolean[]>((previous) => {
+    const next = chosenCoins.value.map((coin) => {
       const crypto = coin.symbol.toLowerCase()
       if (crypto === 'adm') {
         return store.state.balanceActualUntil > currentTime.value
       }
       return store.state[crypto].balanceActualUntil > currentTime.value
     })
-  )
+
+    // It is computed twice a second, and a new array would render the wallets again every time
+    const isSame =
+      previous?.length === next.length && next.every((isActual, i) => isActual === previous[i])
+    return isSame ? previous : next
+  })
 
   const updateBalance = async () => {
     await store.dispatch('requestBalanceUpdate')
@@ -43,8 +53,9 @@ export function useBalanceCheck() {
     }
   })
 
-  watch(areCoinNodesOnline, async (newValue) => {
-    if (newValue) {
+  watch(onlineCoins, async (coins, previousCoins) => {
+    // The balance of a coin stays unknown until its own nodes are back, not the ones of any coin
+    if (coins.some((coin) => !previousCoins.includes(coin))) {
       await updateBalance()
     }
   })
@@ -61,5 +72,5 @@ export function useBalanceCheck() {
     Visibility.unbind(Number(visibilityId.value))
   })
 
-  return computed(() => coinsBalanceActual.value)
+  return coinsBalanceActual
 }
