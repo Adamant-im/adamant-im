@@ -4,6 +4,7 @@ export type FileData = {
   cid: string
   name: string
   type: string
+  /** Object URL of the original file */
   content: string
   isImage: boolean
   file: File
