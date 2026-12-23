@@ -2,6 +2,7 @@ import { computed, defineComponent, PropType, unref } from 'vue'
 import { useStore } from 'vuex'
 import { useQuery } from '@tanstack/vue-query'
 
+import { useAttachmentPublicKey } from '@/components/AChat/hooks/useAttachmentPublicKey'
 import { getSessionId } from '@/lib/accountSession'
 import { FileAsset } from '@/lib/adamant-api/asset'
 import { NormalizedChatMessageTransaction } from '@/lib/chat/helpers'
@@ -13,13 +14,7 @@ const INLINE_PREVIEW_MAX_SIZE = 10 * 1024 * 1024
 export const AChatFileLoader = defineComponent(
   (props, { slots }) => {
     const store = useStore()
-    const myAddress = computed(() => store.state.address)
-
-    const publicKey = computed(() => {
-      return props.transaction.senderId === myAddress.value
-        ? props.transaction.recipientPublicKey
-        : props.transaction.senderPublicKey
-    })
+    const publicKey = useAttachmentPublicKey(() => props.transaction)
 
     const width = computed(() => {
       if (isLocalFile(props.file)) {

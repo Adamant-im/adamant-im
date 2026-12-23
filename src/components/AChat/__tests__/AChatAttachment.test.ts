@@ -1,19 +1,49 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest'
-import { flushPromises, mount } from '@vue/test-utils'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { enableAutoUnmount, flushPromises, mount } from '@vue/test-utils'
 import { QueryClient, VueQueryPlugin } from '@tanstack/vue-query'
 import { createI18n } from 'vue-i18n'
 import { createStore } from 'vuex'
 
-// Imported by the crypto helpers of the chat, and not needed here
-vi.mock('@/store', () => ({ default: { state: { options: {} }, getters: {} } }))
+// The key cache of the root store, read by the lib code
+vi.mock('@/store', async () => {
+  const { reactive } = await import('vue')
+  const state = reactive({ options: {}, publicKeys: {} as Record<string, string> })
+
+  return {
+    default: { state, getters: { publicKey: (address: string) => state.publicKeys[address] } }
+  }
+})
 
 import AChatAttachment from '../AChatAttachment/AChatAttachment.vue'
 import { AChatFileLoader } from '../AChatAttachment/AChatFileLoader'
+import AChatImageModal from '../AChatAttachment/AChatImageModal.vue'
+import AChatImageModalItem from '../AChatAttachment/AChatImageModalItem.vue'
 import { startNewSession } from '@/lib/accountSession'
+import adamant from '@/lib/adamant'
 import { normalizeMessage } from '@/lib/chat/helpers/normalizeMessage'
+import rootStore from '@/store'
 
-const ME = 'U1111111111111111111'
-const PARTNER = 'U2222222222222222222'
+/** Real key pairs: an ADM address is derived from the public key */
+const createAccount = (seed: number) => {
+  const keypair = adamant.makeKeypair(new Uint8Array(32).fill(seed)) as {
+    publicKey: Buffer
+    privateKey: Buffer
+  }
+  const publicKey = keypair.publicKey.toString('hex')
+
+  return {
+    publicKey,
+    privateKey: keypair.privateKey,
+    address: adamant.getAddressFromPublicKey(publicKey) as string
+  }
+}
+
+const me = createAccount(1)
+const partner = createAccount(2)
+const stranger = createAccount(3)
+const ME = me.address
+const PARTNER = partner.address
+const cachedKeys = (rootStore as any).state.publicKeys as Record<string, string>
 const file = { id: 'bafkreia', nonce: 'ab', size: 10, name: 'report', extension: 'pdf' }
 const image = { id: 'bafkreib', nonce: 'cd', size: 20, name: 'photo', extension: 'png' }
 
@@ -43,8 +73,8 @@ const receive = (message: unknown, changes = {}) =>
     type: 8,
     senderId: PARTNER,
     recipientId: ME,
-    senderPublicKey: 'partner key',
-    recipientPublicKey: 'my key',
+    senderPublicKey: partner.publicKey,
+    recipientPublicKey: me.publicKey,
     timestamp: 1,
     confirmations: 1,
     height: 1,
@@ -78,10 +108,14 @@ const mountLoader = (transaction: any, loaderFile: any) =>
     global: { plugins: createPlugins() }
   })
 
+// A component left from another test would react to the changes of the key cache
+enableAutoUnmount(afterEach)
+
 beforeEach(() => {
   queryClient = new QueryClient()
   getAttachmentUrl.mockReset().mockResolvedValue('blob:url')
   getImageUrl.mockReset()
+  Object.keys(cachedKeys).forEach((address) => delete cachedKeys[address])
 })
 
 describe('file list received in a message', () => {
@@ -147,7 +181,10 @@ describe('AChatFileLoader', () => {
     getAttachmentUrl.mockRejectedValue(new Error('Failed to decrypt'))
     const forgedNonce = mountLoader(incoming, { ...image, nonce: 'ef' })
     const otherSender = mountLoader(
-      receive({ files: [image] }, { senderPublicKey: 'other key' }),
+      receive(
+        { files: [image] },
+        { senderId: stranger.address, senderPublicKey: stranger.publicKey }
+      ),
       image
     )
     await flushPromises()
@@ -155,9 +192,9 @@ describe('AChatFileLoader', () => {
     expect(forgedNonce.text()).toBe('none')
     expect(otherSender.text()).toBe('none')
     expect(getAttachmentUrl.mock.calls.map(([payload]) => payload)).toEqual([
-      { cid: 'bafkreib', publicKey: 'partner key', nonce: 'cd', size: 20 },
-      { cid: 'bafkreib', publicKey: 'partner key', nonce: 'ef', size: 20 },
-      { cid: 'bafkreib', publicKey: 'other key', nonce: 'cd', size: 20 }
+      { cid: 'bafkreib', publicKey: partner.publicKey, nonce: 'cd', size: 20 },
+      { cid: 'bafkreib', publicKey: partner.publicKey, nonce: 'ef', size: 20 },
+      { cid: 'bafkreib', publicKey: stranger.publicKey, nonce: 'cd', size: 20 }
     ])
   })
 
@@ -179,13 +216,13 @@ describe('AChatFileLoader', () => {
     const transaction = receive({ files: [image] }, { senderId: ME, recipientId: PARTNER })
     const local = { file: { cid: 'local cid', encoded: { nonce: 'n' }, file: new File([], 'a') } }
 
-    const wrapper = mountLoader({ ...transaction, recipientPublicKey: 'partner key' }, local)
+    const wrapper = mountLoader({ ...transaction, recipientPublicKey: partner.publicKey }, local)
     await flushPromises()
 
     expect(wrapper.text()).toBe('blob:local')
     expect(getImageUrl).toHaveBeenCalledWith({
       cid: 'local cid',
-      publicKey: 'partner key',
+      publicKey: partner.publicKey,
       nonce: 'n'
     })
     expect(getAttachmentUrl).not.toHaveBeenCalled()
@@ -230,7 +267,7 @@ describe('AChatFileLoader', () => {
     // Inline auto-load is capped at 10 MiB
     expect(getAttachmentUrl).toHaveBeenCalledWith({
       cid: 'bafkreipreview12mb',
-      publicKey: 'partner key',
+      publicKey: partner.publicKey,
       nonce: 'preview-nonce',
       size: 10 * 1024 * 1024
     })
@@ -241,5 +278,105 @@ describe('AChatFileLoader', () => {
     await flushPromises()
 
     expect(wrapper.find('.modal-open-stub').text()).toBe(`bafkreifull12mb:${twelveMb}`)
+  })
+})
+
+describe('key of the files in a message', () => {
+  const content = new Uint8Array([1, 2, 3, 4])
+
+  /** `/api/chats/get` returns `recipientPublicKey: null` */
+  const sent = (changes = {}) =>
+    receive(
+      { files: [image] },
+      {
+        senderId: ME,
+        recipientId: PARTNER,
+        senderPublicKey: me.publicKey,
+        recipientPublicKey: null,
+        ...changes
+      }
+    )
+
+  const mountModalItem = (transaction: any) =>
+    mount(AChatImageModalItem as any, {
+      props: { transaction, file: image },
+      global: { plugins: createPlugins(), stubs: { VCarouselItem: true } }
+    })
+
+  const downloadFromModal = async (transaction: any) => {
+    const wrapper = mount(AChatImageModal as any, {
+      props: { transaction, files: [image], index: 0, modal: true },
+      global: { plugins: createPlugins(), stubs: { VDialog: true } }
+    })
+    // The link of the browser download is not followed in the tests
+    const click = vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => {})
+    await (wrapper.vm as any).downloadFile()
+    click.mockRestore()
+  }
+
+  const places = [
+    ['preview', (transaction: any) => mountLoader(transaction, image)],
+    ['image viewer', mountModalItem],
+    ['download', downloadFromModal]
+  ] as const
+
+  it.each(places)('decrypts a sent file without the key of the recipient: %s', async (_n, open) => {
+    cachedKeys[PARTNER] = partner.publicKey
+    const encoded = adamant.encodeBinary(content, partner.publicKey, me.privateKey)
+    const decrypted: unknown[] = []
+    getAttachmentUrl.mockImplementation(async ({ publicKey }) => {
+      decrypted.push(
+        adamant.decodeBinary(
+          new Uint8Array(encoded.binary),
+          publicKey,
+          me.privateKey,
+          encoded.nonce
+        )
+      )
+      return 'blob:url'
+    })
+
+    await open(sent())
+    await flushPromises()
+
+    expect(decrypted).toEqual([content])
+  })
+
+  it.each(places)('uses the key carried by a received message: %s', async (_name, open) => {
+    await open(receive({ files: [image] }))
+    await flushPromises()
+
+    expect(getAttachmentUrl.mock.calls.map(([payload]) => payload.publicKey)).toEqual([
+      partner.publicKey
+    ])
+  })
+
+  it.each(places)('ignores a key that belongs to another address: %s', async (_name, open) => {
+    cachedKeys[PARTNER] = partner.publicKey
+    await open(sent({ recipientPublicKey: stranger.publicKey }))
+    await open(receive({ files: [image] }, { senderPublicKey: stranger.publicKey }))
+
+    cachedKeys[PARTNER] = stranger.publicKey
+    await open(sent())
+    await flushPromises()
+
+    const keys = getAttachmentUrl.mock.calls.map(([payload]) => payload.publicKey)
+    expect(keys).toContain(partner.publicKey)
+    expect(keys).not.toContain(stranger.publicKey)
+  })
+
+  it('loads the preview once the key of the recipient becomes known', async () => {
+    getAttachmentUrl.mockImplementation(async ({ publicKey }) => {
+      if (!publicKey) throw new TypeError('No key')
+      return 'blob:url'
+    })
+    const wrapper = mountLoader(sent(), image)
+    await flushPromises()
+    expect(wrapper.text()).toBe('none')
+
+    cachedKeys[PARTNER] = partner.publicKey
+    await flushPromises()
+
+    expect(wrapper.text()).toBe('blob:url')
   })
 })

@@ -6,6 +6,7 @@
 import { defineComponent, PropType, ref, onMounted, computed } from 'vue'
 import { useStore } from 'vuex'
 
+import { useAttachmentPublicKey } from '@/components/AChat/hooks/useAttachmentPublicKey'
 import { NormalizedChatMessageTransaction } from '@/lib/chat/helpers'
 import { FileAsset } from '@/lib/adamant-api/asset'
 
@@ -31,11 +32,7 @@ export default defineComponent({
 
     const width = computed(() => props.file.resolution?.[0])
     const height = computed(() => props.file.resolution?.[1])
-    const publicKey = computed(() =>
-      props.transaction.senderId === store.state.address
-        ? props.transaction.recipientPublicKey
-        : props.transaction.senderPublicKey
-    )
+    const publicKey = useAttachmentPublicKey(() => props.transaction)
 
     const getFileFromStorage = async () => {
       const { id, nonce, size } = props.file

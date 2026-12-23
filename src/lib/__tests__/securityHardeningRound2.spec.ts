@@ -8,7 +8,9 @@ import { createI18n } from 'vue-i18n'
 import { createStore } from 'vuex'
 import nacl from 'tweetnacl'
 
-vi.mock('@/store', () => ({ default: { state: { options: {} }, getters: {} } }))
+vi.mock('@/store', () => ({
+  default: { state: { options: {} }, getters: { publicKey: () => undefined } }
+}))
 vi.unmock('@/lib/idb/state')
 
 import adamant from '@/lib/adamant'
