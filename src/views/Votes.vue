@@ -55,9 +55,9 @@
 
         <v-card-text :class="`${summaryDialogClass}__dialog-body`">
           <div :class="`${summaryDialogClass}__dialog-summary`">
-            {{ t('votes.upvotes') }}: <strong>{{ numOfUpvotes }}</strong
-            >,&nbsp; {{ t('votes.downvotes') }}: <strong>{{ numOfDownvotes }}</strong
-            >,&nbsp; {{ t('votes.total_new_votes') }}:
+            {{ t('votes.upvotes') }}: <strong>{{ numOfUpvotes }}</strong>,&nbsp;
+            {{ t('votes.downvotes') }}: <strong>{{ numOfDownvotes }}</strong>,&nbsp;
+            {{ t('votes.total_new_votes') }}:
             <strong>{{ numOfUpvotes + numOfDownvotes }} / {{ VOTE_REQUEST_LIMIT }}</strong
             >,&nbsp; {{ t('votes.total_votes') }}:
             <strong>{{ totalVotes }} / {{ delegates.length }}</strong>
@@ -95,6 +95,7 @@ import { mdiMagnify } from '@mdi/js'
 import { DelegateDto } from '@/lib/schema/client'
 import SettingsTableShell from '@/components/common/SettingsTableShell.vue'
 import SafeHtml from '@/components/common/SafeHtml'
+import { logger } from '@/utils/devTools/logger'
 
 const VOTE_REQUEST_LIMIT = 30
 const summaryDialogClass = 'delegates-summary-dialog'
@@ -147,7 +148,7 @@ watch(search, (newValue) => {
 
 const showPagination = computed(() => search.value.length === 0)
 const reviewButtonDisabled = computed(() => {
-  return numOfUpvotes.value + numOfDownvotes.value === 0
+  return waitingForConfirmation.value || numOfUpvotes.value + numOfDownvotes.value === 0
 })
 
 onMounted(() => {
@@ -174,8 +175,8 @@ const validateVotes = () => {
 
   return true
 }
-const sendVotes = () => {
-  if (!validateVotes()) {
+const sendVotes = async () => {
+  if (waitingForConfirmation.value || !validateVotes()) {
     return
   }
 
@@ -198,14 +199,17 @@ const sendVotes = () => {
   waitingForConfirmation.value = true
   dialog.value = false
 
-  store.dispatch('delegates/voteForDelegates', {
-    votes: [...upVotes, ...downVotes],
-    address: store.state.address
-  })
-
-  store.dispatch('snackbar/show', {
-    message: t('votes.sent')
-  })
+  try {
+    await store.dispatch('delegates/voteForDelegates', {
+      votes: allVotes,
+      address: store.state.address
+    })
+    store.dispatch('snackbar/show', { message: t('votes.sent') })
+  } catch (error) {
+    waitingForConfirmation.value = false
+    logger.log('Votes', 'warn', error)
+    store.dispatch('snackbar/show', { message: t('errors.something_went_wrong') })
+  }
 }
 const showConfirmationDialog = () => {
   dialog.value = true
