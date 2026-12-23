@@ -133,7 +133,8 @@ import currency from '@/filters/currencyAmountWithSymbol'
 import formatDate from '@/filters/dateBrief'
 import { formatChatPreviewMessage } from '@/lib/markdown'
 import { isAdamantChat, isWelcomeChat } from '@/lib/chat/meta/utils'
-import { NormalizedChatMessageTransaction } from '@/lib/chat/helpers'
+import type { NormalizedChatMessageTransaction } from '@/lib/chat/helpers'
+import { getAttachmentPreviewText } from '@/lib/chat/helpers/getAttachmentPreviewText'
 import { isStringEqualCI } from '@/lib/textHelpers'
 import { tsColor, tsIcon, TransactionStatus as TS } from '@/lib/constants'
 import { useChatName } from '@/components/AChat/hooks/useChatName'
@@ -181,16 +182,9 @@ const isTransferType = computed(
     props.transaction.type !== 'attachment'
 )
 const isAttachment = computed(() => props.transaction.type === 'attachment')
-const attachmentText = computed(() => {
-  if (!isAttachment.value) return ''
-  const filesCount = props.transaction.asset.files.length
-
-  if (props.transaction.message) {
-    return `[${t('chats.file', filesCount)}]: ${props.transaction.message}`
-  }
-
-  return `${t('chats.attached')}: ${t('chats.file', filesCount)}`
-})
+const attachmentText = computed(() =>
+  isAttachment.value ? getAttachmentPreviewText(props.transaction, t) : ''
+)
 const isReaction = computed(() => props.transaction.type === 'reaction')
 
 const reactedText = computed(() => {

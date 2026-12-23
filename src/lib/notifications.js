@@ -4,15 +4,15 @@ import Notify from 'notifyjs'
 import Visibility from 'visibilityjs'
 import currency from '@/filters/currencyAmountWithSymbol'
 import { formatMessageBasic } from '@/lib/markdown'
+import { getAttachmentPreviewText } from '@/lib/chat/helpers/getAttachmentPreviewText'
 import { isAdamantChat } from '@/lib/chat/meta/utils'
+import { isStringEqualCI } from '@/lib/textHelpers'
 import { joinUrl } from '@/lib/urlFormatter.js'
 import { logger } from '@/utils/devTools/logger'
 
-let _this
-
 class Notification {
   constructor(ctx) {
-    _this = ctx
+    this.ctx = ctx
     this.t =
       typeof ctx.$t === 'function'
         ? (...args) => ctx.$t(...args)
@@ -32,6 +32,8 @@ class Notification {
 
   get lastUnread() {
     const transaction = this.store.getters['chat/lastUnreadMessage']
+
+    if (!transaction) return null
 
     // don't show remove reaction
     if (transaction.type === 'reaction' && !transaction.asset.react_message) {
@@ -84,13 +86,15 @@ class PushNotification extends Notification {
     if (this.lastUnread.type === 'reaction') {
       const emoji = this.lastUnread.asset.react_message
       message = `${this.t('chats.partner_reacted')} ${emoji}`
+    } else if (this.lastUnread.type === 'attachment') {
+      message = getAttachmentPreviewText(this.lastUnread, this.t)
     } else if (this.lastUnread.type !== 'message') {
       message = `${this.t('chats.received_label')} ${currency(
         this.lastUnread.amount,
         this.lastUnread.type
       )}`
     } else {
-      message = this.lastUnread.message
+      message = this.lastUnread.i18n ? this.t(this.lastUnread.message) : this.lastUnread.message
     }
     const processedMessage = this.store.state.options.formatMessages
       ? formatMessageBasic(message)
@@ -102,6 +106,16 @@ class PushNotification extends Notification {
     this.store.commit('notification/increaseDesktopActivateClickCount')
   }
 
+  openChat(partnerId) {
+    const { name, params } = this.ctx.$route
+
+    if (name === 'Chat' && isStringEqualCI(params.partnerId, partnerId)) {
+      this.increaseCounter()
+    } else {
+      this.router.push({ name: 'Chat', params: { partnerId } })
+    }
+  }
+
   notify(messageArrived) {
     try {
       Notify.requestPermission(
@@ -110,6 +124,8 @@ class PushNotification extends Notification {
           if (messageArrived && this.tabHidden) {
             if (this.lastUnread) {
               const tag = this.lastUnread.id
+              // The last unread message may be from another chat by the time of the click
+              const partnerId = this.partnerAddress
               // Message not shown yet
               if (tag !== this.tag) {
                 const notification = new Notify(this.t('app_title'), {
@@ -117,12 +133,7 @@ class PushNotification extends Notification {
                   closeOnClick: true,
                   icon: joinUrl(import.meta.env.BASE_URL, '/img/icons/android-chrome-192x192.png'),
                   notifyClick: () => {
-                    if (_this.$route.name !== 'Chat') {
-                      this.router.push({
-                        name: 'Chat',
-                        params: { partnerId: this.partnerAddress }
-                      })
-                    } else this.increaseCounter()
+                    this.openChat(partnerId)
                     window.focus()
                   },
                   tag,
@@ -167,7 +178,10 @@ class SoundNotification extends Notification {
 
   notify(messageArrived) {
     if (messageArrived && this.lastUnread) {
-      this.audio.play()
+      // Browsers refuse to play a sound until the user has interacted with the page
+      this.audio
+        .play()
+        ?.catch((error) => logger.log('notifications', 'info', 'Unable to play a sound', error))
     }
   }
 }
